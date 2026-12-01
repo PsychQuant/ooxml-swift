@@ -17,7 +17,7 @@ import XCTest
 /// The type is reused rather than invented: `TableCellMargins` already backs
 /// the table-level `<w:tblCellMar>` and has the same four-twips shape.
 ///
-/// Downstream impact: PsychQuant/macdoc#142, PsychQuant/ntu-claude-plugins#16.
+/// Downstream impact: PsychQuant/macdoc#142, PsychQuantAdmin/ntu-claude-plugins#16.
 final class TcMarRoundTripTests: XCTestCase {
 
     private var tempDir: URL!

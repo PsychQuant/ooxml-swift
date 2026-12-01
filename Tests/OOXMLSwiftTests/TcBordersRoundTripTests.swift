@@ -22,7 +22,7 @@ import XCTest
 /// Same shape as #84 (`DocxReader` never populates `sectionProperties`),
 /// #219 and #221.
 ///
-/// Downstream impact: PsychQuant/macdoc#142, PsychQuant/ntu-claude-plugins#16
+/// Downstream impact: PsychQuant/macdoc#142, PsychQuantAdmin/ntu-claude-plugins#16
 /// (official submission forms rendered border-less after a single
 /// `replace_text`).
 final class TcBordersRoundTripTests: XCTestCase {

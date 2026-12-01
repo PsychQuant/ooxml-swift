@@ -21,7 +21,7 @@ import XCTest
 ///
 /// Third instance of the same reader-gap family as #99 (`tcBorders`) and
 /// #101 (`tcMar`). Downstream: PsychQuant/macdoc#142,
-/// PsychQuant/ntu-claude-plugins#16.
+/// PsychQuantAdmin/ntu-claude-plugins#16.
 final class SectPrRoundTripTests: XCTestCase {
 
     private var tempDir: URL!
