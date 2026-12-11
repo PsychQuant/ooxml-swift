@@ -100,6 +100,52 @@ final class Issue259PreserveSpaceTests: XCTestCase {
         XCTAssertEqual(elements.map { $0.space }, [nil])
     }
 
+    /// Two whitespace characters in a row inside the text also need the
+    /// attribute (the typed serializer's rule), in a plain paragraph and in a
+    /// formatted run.
+    func testInteriorDoubleSpaceIsPreserved() throws {
+        let document = WordDocument {
+            Section(id: "main") {
+                Paragraph(id: "00000001") {
+                    "a  b"
+                }
+                Paragraph(id: "00000002") {
+                    "x"
+                    Run("c  d", bold: true)
+                }
+            }
+        }
+        let elements = try textElements(document)
+        XCTAssertEqual(elements.map { $0.text }, ["a  b", "x", "c  d"])
+        XCTAssertEqual(elements.map { $0.space }, ["preserve", nil, "preserve"])
+    }
+
+    /// Written to a .docx and read back, the edge spaces are still there.
+    func testEdgeSpacesSurviveSaveAndRead() throws {
+        let document = WordDocument {
+            Section(id: "main") {
+                Paragraph(id: "00000001") {
+                    "before "
+                    Run("italic", italics: true)
+                    " after"
+                }
+                Paragraph(id: "00000002") {
+                    "  indented"
+                }
+            }
+        }
+        var materialized = OOXMLSwift.WordDocument.emptyAuthoringDocument()
+        try materialized.apply(operations: try document.buildLog().entries.map(\.op))
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("issue259-\(UUID().uuidString).docx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try DocxWriter.write(materialized, to: url)
+
+        let reread = try DocxReader.read(from: url)
+        let texts = reread.getParagraphs().map { $0.runs.map(\.text).joined() }
+        XCTAssertEqual(texts, ["before italic after", "  indented"])
+    }
+
     func testStructuredInlineAndHyperlinkTextIsPreserved() throws {
         let document = WordDocument {
             Section(id: "main") {

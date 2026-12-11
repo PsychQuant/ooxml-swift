@@ -39,7 +39,9 @@ public struct WordDocument {
     /// - style define-on-first-use: the first paragraph referencing a
     ///   `WordStyle` emits one `defineStyle`; later references don't
     /// - plain paragraph (String-only body) → `appendParagraph` carrying the
-    ///   joined text
+    ///   joined text; when that text needs `xml:space="preserve"` (edge
+    ///   whitespace, or two whitespace characters in a row) →
+    ///   `appendParagraph(text: "")` + a one-run `setRuns` (#259)
     /// - body with formatted `Run`s → `appendParagraph(text: "")` +
     ///   `setRuns` with the full ordered run list
     /// - inline atoms → canonical run-targeted `insertTab`/`insertBreak`/
