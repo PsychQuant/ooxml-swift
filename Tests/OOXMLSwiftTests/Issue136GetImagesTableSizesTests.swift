@@ -80,6 +80,20 @@ final class Issue136GetImagesTableSizesTests: XCTestCase {
         XCTAssertEqual(size(of: "rId5", in: doc), [50, 40])
     }
 
+    /// A drawing in the result runs of a simple field (`<w:fldSimple>`).
+    func testImageInsideSimpleFieldReportsItsSize() {
+        var doc = WordDocument()
+        doc.images = [image("rId5")]
+        var para = Paragraph(text: "before")
+        para.fieldSimples = [
+            FieldSimple(
+                instr: " INCLUDEPICTURE \"a.png\" ",
+                runs: paragraph(imageId: "rId5", widthPx: 90, heightPx: 60).runs)
+        ]
+        doc.body.children = [.table(table(cellParagraphs: [para]))]
+        XCTAssertEqual(size(of: "rId5", in: doc), [90, 60])
+    }
+
     func testTopLevelImageStillReportsItsSize() {
         var doc = WordDocument()
         doc.images = [image("rId5"), image("rId6")]
