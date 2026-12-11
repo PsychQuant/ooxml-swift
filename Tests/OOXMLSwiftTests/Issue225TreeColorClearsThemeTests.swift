@@ -155,4 +155,53 @@ final class Issue225TreeColorClearsThemeTests: XCTestCase {
         XCTAssertEqual(attributeNames(color), ["w:val"])
         XCTAssertEqual(color.attributeValue(prefix: "w", localName: "val"), "FF0000")
     }
+
+    /// The value already equals the new colour; the theme attributes still go.
+    func testSettingSameColorValueStillDropsThemeColor() throws {
+        let (base, runID) = makeBody(rPrChildren: [
+            colorNode(attributes: [attr("val", "FF0000"), attr("themeColor", "accent2"), attr("themeShade", "BF")])
+        ])
+        var log = OperationLog()
+        log.append(.setRunFormat(target: runID, format: RunFormatPayload(color: "FF0000")), source: .swift)
+
+        let result = try OperationReducer.materialize(log: log, base: base)
+        let color = try XCTUnwrap(rPrChild("color", result, runID: runID))
+        XCTAssertEqual(attributeNames(color), ["w:val"])
+        XCTAssertEqual(color.attributeValue(prefix: "w", localName: "val"), "FF0000")
+    }
+
+    /// Same rule on a tree parsed from bytes and written back: the serialized
+    /// `<w:color>` carries the new value and no theme attribute, and the rest
+    /// of the run is untouched.
+    func testParsedTreeRoundTripDropsThemeAttributes() throws {
+        let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        let source = "<w:document xmlns:w=\"\(w)\"><w:body><w:p><w:r><w:rPr>"
+            + "<w:b/><w:color w:val=\"2F5496\" w:themeColor=\"accent1\" w:themeShade=\"BF\"/><w:sz w:val=\"28\"/>"
+            + "</w:rPr><w:t>hello</w:t></w:r></w:p></w:body></w:document>"
+        let base = try XmlTreeReader.parse(Data(source.utf8))
+        func firstElement(_ name: String, in node: XmlNode) -> XmlNode? {
+            if node.kind == .element && node.localName == name { return node }
+            for child in node.children {
+                if let found = firstElement(name, in: child) { return found }
+            }
+            return nil
+        }
+        let run = try XCTUnwrap(firstElement("r", in: base.root))
+        let runUUID = UUID()
+        run.libraryUUID = runUUID
+
+        var log = OperationLog()
+        log.append(
+            .setRunFormat(target: ElementID(libraryUUID: runUUID), format: RunFormatPayload(color: "FF0000")),
+            source: .swift)
+        let result = try OperationReducer.materialize(log: log, base: base)
+        let xml = String(decoding: try XmlTreeWriter.serialize(result), as: UTF8.self)
+
+        XCTAssertTrue(xml.contains("<w:color w:val=\"FF0000\"/>"), xml)
+        XCTAssertFalse(xml.contains("themeColor"), xml)
+        XCTAssertFalse(xml.contains("themeShade"), xml)
+        XCTAssertTrue(xml.contains("<w:b/>"), xml)
+        XCTAssertTrue(xml.contains("<w:sz w:val=\"28\"/>"), xml)
+        XCTAssertTrue(xml.contains("<w:t>hello</w:t>"), xml)
+    }
 }
