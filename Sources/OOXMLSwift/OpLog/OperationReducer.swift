@@ -1933,7 +1933,20 @@ public enum OperationReducer {
             setValuedRunProperty("sz", value: String(size), in: run)
         }
         if let color = format.color {
-            setValuedRunProperty("color", value: color, in: run)
+            // PsychQuant/ooxml-swift#225: an existing `<w:color>` is reused,
+            // so a theme colour already on it stayed, and Word gives
+            // `w:themeColor` precedence over `w:val` (ECMA-376 §17.3.2.6):
+            // `<w:color w:val="FF0000" w:themeColor="text1"/>` still renders
+            // as text1. Setting a literal colour drops the theme triple, the
+            // rule `RunProperties.color`'s setter follows on the typed path
+            // (#223). The payload carries no theme colour, so there is no
+            // "the edit itself sets one" case to keep.
+            let node = upsertRunProperty("color", in: run)
+            node.setAttribute(prefix: "w", localName: "val", value: color)
+            node.attributes.removeAll {
+                $0.prefix == "w"
+                    && ["themeColor", "themeTint", "themeShade"].contains($0.localName)
+            }
         }
         removeEmptyRunProperties(from: run)
     }

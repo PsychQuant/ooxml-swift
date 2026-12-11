@@ -8,6 +8,11 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **tree／op-log 路徑改顏色時，一併移除 `<w:color>` 上的 theme 色**（#225）。`.setRunFormat` 的顏色原本只改既有 `<w:color>` 的 `w:val`，節點上的 `w:themeColor`／`w:themeTint`／`w:themeShade` 留著；Word 以 theme 色優先，所以原本帶 theme 色的 run 改色後畫面上沒有變化。現在設 `w:val` 時移除這三個屬性，與 typed 路徑 `RunProperties.color` 的規則（#223）一致。
+  - `<w:u>` 上底線自己的 theme 色不受影響；不改顏色的 `.setRunFormat` 也不動 theme 色。
+
 ## [3.22.0] - 2026-11-10
 
 ### Fixed
