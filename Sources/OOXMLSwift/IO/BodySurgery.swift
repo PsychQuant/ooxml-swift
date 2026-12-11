@@ -353,7 +353,7 @@ enum BodySurgery {
         // One block serializes to one element; anything else cannot be
         // repaired by editing a single start tag.
         guard elements.count == 1, xml.first == "<" else { return nil }
-        guard let nameEnd = xml.dropFirst().firstIndex(where: { $0 == " " || $0 == "/" || $0 == ">" || $0 == "\n" || $0 == "\t" || $0 == "\r" })
+        guard let nameEnd = xml.dropFirst().firstIndex(where: { $0 == "/" || $0 == ">" || $0.isXMLWhitespace })
         else { return nil }
         let addition = needed.map { " xmlns:\($0.0)=\"\($0.1)\"" }.joined()
         return String(xml[..<nameEnd]) + addition + String(xml[nameEnd...])

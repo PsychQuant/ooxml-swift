@@ -1825,8 +1825,10 @@ public enum OperationReducer {
     /// (its whitespace was interior), so it cannot be inherited.
     private static func setFragmentText(_ t: XmlNode, _ text: String) {
         t.children = [XmlNode.text(text)]
-        let isXMLWhitespace: (Character) -> Bool = { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" }
-        if let first = text.first, let last = text.last, isXMLWhitespace(first) || isXMLWhitespace(last) {
+        // Per Unicode scalar, not per `Character`: Swift reads CR LF as one
+        // `Character`, so a fragment that starts or ends with CRLF would
+        // otherwise go without the attribute (#256).
+        if let first = text.first, let last = text.last, first.isXMLWhitespace || last.isXMLWhitespace {
             t.setAttribute(prefix: "xml", localName: "space", value: "preserve")
         }
     }
