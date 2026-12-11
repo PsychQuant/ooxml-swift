@@ -8,6 +8,13 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **檔案裡的 id 是 `Int.max` 時，配新的 id 不再讓行程結束**（#232）。留言、腳註、尾註、content control、編號定義的配號都是「檔案裡最大的 id + 1」；id 來自檔案，最大值是 `Int.max` 時整數溢位會 trap，宿主行程（例如 che-word-mcp）連同所有開著的文件一起結束。PsychQuant/che-word-mcp#275 只處理了 revision id。
+  - `nextCommentId()`、`nextFootnoteId()`、`nextEndnoteId()`、`allocateSdtId()`、`Numbering.nextAbstractNumId`、`Numbering.nextNumId` 改用同一條規則：最大的 id 小於 `Int.max / 2` 時仍是 `max + 1`（id 都不是負數時，配出來的值與以前相同；全部是負數時現在從 1 開始，`abstractNumId` 從 0）。有 id 大於等於 `Int.max / 2` 時，不把這些 id 算進最大值，從其餘 id 的最大值之後接著配，並跳過已經被使用的值。
+  - 同一個寫法的另外兩處一併處理：讀檔時校正書籤計數器（書籤 id 是 `Int.max` 的檔案以前一讀就 trap，現在略過這種 id，計數器從一般範圍的最大 id 之後開始），以及 `rId` 配號（`rId9223372036854775807`；寫檔時與編輯時新增關聯都經過同一個配號器）。
+  - `addHeaderOfType`、`cloneHeaderForSection` 用檔名 `headerN.xml` 的 `N` 算下一個索引，也改用同一條規則。
+
 ## [3.22.0] - 2026-11-10
 
 ### Fixed
