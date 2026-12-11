@@ -11,7 +11,8 @@ import Foundation
 /// Added in v0.12.0.
 internal final class RelationshipIdAllocator {
 
-    /// Next integer to allocate. Starts at `max(observed) + 1`.
+    /// Next integer to allocate. Starts at `max(observed) + 1` (or the
+    /// smallest unused number when an observed one is near `Int.max`, #232).
     private var nextId: Int
 
     /// Already-observed integers (for fast `reserve` collision detection).
@@ -56,7 +57,10 @@ internal final class RelationshipIdAllocator {
         }
 
         self.observed = observed
-        self.nextId = (observed.max() ?? 0) + 1
+        // #232: the numbers come from the file; `rId<Int.max>` made `+ 1`
+        // trap. `allocate()` skips anything in `observed`, so starting low
+        // is safe.
+        self.nextId = IdAllocation.nextId(after: Array(observed), whenEmpty: 1, floor: 1)
     }
 
     /// Allocate a new collision-free rId.
@@ -77,7 +81,9 @@ internal final class RelationshipIdAllocator {
     func reserve(_ id: String) {
         if let n = Self.numericSuffix(of: id) {
             observed.insert(n)
-            if n >= nextId {
+            // #232: an id near the ceiling stays reserved but does not
+            // move the counter (`n + 1` trapped at Int.max).
+            if n >= nextId, n < IdAllocation.ceiling {
                 nextId = n + 1
             }
         }

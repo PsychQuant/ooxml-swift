@@ -5353,59 +5353,54 @@ extension WordDocument {
     /// - Note: 目前未實作 per-session 快取；每次呼叫都做全文件掃描。
     ///   對小型文件（< 100 SDTs）效能可接受；大型文件可在 task 3.x 完成後加上快取。
     public func allocateSdtId() -> Int {
-        var maxId = 0
+        var ids: [Int] = []
         for child in body.children {
-            maxId = max(maxId, Self.extractMaxSdtIdFromBodyChild(child))
+            Self.collectSdtIds(fromBodyChild: child, into: &ids)
         }
-        return maxId + 1
+        // #232: ids come from the file; one at Int.max made `+ 1` trap.
+        return IdAllocation.nextId(after: ids, whenEmpty: 1, floor: 1)
     }
 
-    /// Recursive scan of a BodyChild for the maximum SDT id. Handles
+    /// Recursive scan of a BodyChild for every SDT id. Handles
     /// paragraph-level SDTs (v0.15.0+ structured + legacy rawXML) and
     /// block-level SDTs (task 3.4). Tables traversed for paragraphs inside
     /// cells.
-    private static func extractMaxSdtIdFromBodyChild(_ child: BodyChild) -> Int {
+    private static func collectSdtIds(fromBodyChild child: BodyChild, into ids: inout [Int]) {
         switch child {
         case .bookmarkMarker, .rawBlockElement:
             // Body-level markers contain no SDTs (#212).
-            return 0
+            return
         case .paragraph(let paragraph):
-            var maxId = 0
             for run in paragraph.runs {
                 guard let raw = run.rawXML, raw.contains("<w:sdt>") else { continue }
-                maxId = max(maxId, extractMaxSdtId(from: raw))
+                collectSdtIds(fromRawXML: raw, into: &ids)
             }
             for control in paragraph.contentControls {
-                maxId = max(maxId, extractMaxSdtIdFromControl(control))
+                collectSdtIds(fromControl: control, into: &ids)
             }
-            return maxId
         case .table(let table):
-            var maxId = 0
             for row in table.rows {
                 for cell in row.cells {
                     for para in cell.paragraphs {
-                        maxId = max(maxId, extractMaxSdtIdFromBodyChild(.paragraph(para)))
+                        collectSdtIds(fromBodyChild: .paragraph(para), into: &ids)
                     }
                 }
             }
-            return maxId
         case .contentControl(let control, let children):
-            var maxId = control.sdt.id ?? 0
+            if let id = control.sdt.id { ids.append(id) }
             for c in children {
-                maxId = max(maxId, extractMaxSdtIdFromBodyChild(c))
+                collectSdtIds(fromBodyChild: c, into: &ids)
             }
-            return maxId
         }
     }
 
-    /// Recursively scan a ContentControl tree for the maximum SDT id.
+    /// Recursively scan a ContentControl tree for every SDT id.
     /// Task 3.0 helper; replaces rawXML-only scan.
-    private static func extractMaxSdtIdFromControl(_ control: ContentControl) -> Int {
-        var maxId = control.sdt.id ?? 0
+    private static func collectSdtIds(fromControl control: ContentControl, into ids: inout [Int]) {
+        if let id = control.sdt.id { ids.append(id) }
         for child in control.children {
-            maxId = max(maxId, extractMaxSdtIdFromControl(child))
+            collectSdtIds(fromControl: child, into: &ids)
         }
-        return maxId
     }
 
     // MARK: - Style Mutations (#44 styles-sections-numbering-foundations Phase 3)
@@ -6228,17 +6223,17 @@ extension WordDocument {
     /// 從一段包含 SDT 的 rawXML 中抽出所有 `<w:id w:val="N"/>` 的最大值。
     /// 因為 rawXML 以 `<w:sdt>` 為界，所有 `<w:id w:val=>` 都屬於 SDT 家族
     /// （Bookmark / Comment 使用不同屬性形式，不會誤判）。
-    private static func extractMaxSdtId(from xml: String) -> Int {
-        var maxId = 0
+    private static func collectSdtIds(fromRawXML xml: String, into ids: inout [Int]) {
         let pattern = #"<w:id w:val=\"(\d+)\"\s*/>"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return 0 }
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return }
         let range = NSRange(xml.startIndex..., in: xml)
+        var found: [Int] = []
         regex.enumerateMatches(in: xml, range: range) { match, _, _ in
             guard let match = match,
                   let valueRange = Range(match.range(at: 1), in: xml),
                   let value = Int(xml[valueRange]) else { return }
-            maxId = max(maxId, value)
+            found.append(value)
         }
-        return maxId
+        ids.append(contentsOf: found)
     }
 }
