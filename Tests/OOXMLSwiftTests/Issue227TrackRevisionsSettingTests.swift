@@ -250,6 +250,29 @@ final class Issue227TrackRevisionsSettingTests: XCTestCase {
         XCTAssertEqual(try savedSettingsXML(doc), source)
     }
 
+    /// A file that carries both spellings keeps only the canonical one when
+    /// settings.xml is rewritten.
+    func testRewriteWithBothElementsKeepsOnlyTrackRevisions() throws {
+        var doc = try read(#"<w:trackRevisions/><w:trackChanges/><w:defaultTabStop w:val="720"/>"#)
+        XCTAssertTrue(doc.isTrackChangesEnabled(), "fixture precondition")
+        doc.setEvenAndOddHeaders(true)
+
+        let xml = try savedSettingsXML(doc)
+        XCTAssertFalse(xml.contains("<w:trackChanges"))
+        XCTAssertEqual(try settingsChildNames(xml), ["trackRevisions", "defaultTabStop", "evenAndOddHeaders"])
+    }
+
+    /// An explicit "off" element is dropped when settings.xml is rewritten for
+    /// another reason; absent means off, so the state is the same.
+    func testRewriteDropsExplicitlyOffTrackRevisions() throws {
+        var doc = try read(#"<w:trackRevisions w:val="0"/><w:defaultTabStop w:val="720"/>"#)
+        doc.setEvenAndOddHeaders(true)
+
+        let xml = try savedSettingsXML(doc)
+        XCTAssertEqual(try settingsChildNames(xml), ["defaultTabStop", "evenAndOddHeaders"])
+        XCTAssertFalse(try XmlTreeReader.parse(Data(xml.utf8)).root.settingsTrackRevisionsEnabled)
+    }
+
     // MARK: - Round trip
 
     func testEnableSaveReadRoundTrip() throws {

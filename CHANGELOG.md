@@ -12,9 +12,9 @@ All notable changes to ooxml-swift will be documented in this file.
 
 - **追蹤修訂的設定改用 `<w:trackRevisions/>` 讀寫**（#227）。以前讀寫的是 `<w:trackChanges/>`，WordprocessingML 沒有這個元素（設定是 `w:trackRevisions`，ECMA-376 Part 1 §17.15.1.90）。結果是兩個方向都看不到對方：Word 存成審閱模式的文件讀進來是「沒有追蹤」，`enableTrackChanges()` 之後存的檔案在 Word 裡追蹤修訂是關的。
   - 讀：`<w:trackRevisions>` 存在時由它的值決定（`w:val="0"`／`false`／`off` 是關）；不存在時才看舊的 `<w:trackChanges>`，所以舊版存的檔案仍讀成有追蹤。
-  - 寫：寫 `<w:trackRevisions/>`，放在 `CT_Settings` 規定的位置（`revisionView` 之後、`doNotTrackMoves` 之前）。排序用的後繼元素表依 `wml.xsd` 補齊；以前 66 個裡少了 28 個，來源檔裡旗標之後第一個出現的元素不在表裡時會插錯位置。
-  - **行為改變**：Word 存成審閱模式的文件，`isTrackChangesEnabled()` 現在是 true；以前因為讀成 false 而丟出 `trackChangesNotEnabled` 的操作，現在會執行並產生 revision。
-  - 舊檔的轉換：只有 `<w:trackChanges/>` 的檔案，`settings.xml` 下一次被重寫時（改追蹤設定或 `evenAndOddHeaders`）會換成 `<w:trackRevisions/>`。沒有動到設定就存檔的話不會重寫，舊元素留著。
+  - 寫：寫 `<w:trackRevisions/>`，放在 `CT_Settings` 規定的位置（`revisionView` 之後、`doNotTrackMoves` 之前）。`trackRevisions` 排序用的後繼元素表依 `wml.xsd` 補齊；以前 66 個裡少了 28 個，來源檔裡旗標之後第一個出現的元素不在表裡時會插錯位置。`evenAndOddHeaders` 的那張表這次沒有動。
+  - **行為改變**：Word 存成審閱模式的文件，`isTrackChangesEnabled()` 現在是 true；以前因為讀成 false 而丟出 `trackChangesNotEnabled` 的操作，現在會執行並產生 revision。這種文件沒有呼叫過 `enableTrackChanges(author:)`，revision 的作者是預設的 `Unknown`。
+  - 舊檔的轉換：只有 `<w:trackChanges/>` 的檔案，`settings.xml` 下一次被重寫時（改追蹤設定或 `evenAndOddHeaders`）會換成 `<w:trackRevisions/>`。用 `DocxWriter.write(_:to:)` 存檔而沒有動到設定時不會重寫，舊元素留著；`DocxWriter.writeData(_:)` 每次都重寫所有 part，舊元素一律換掉。`settings.xml` 被重寫而追蹤是關的時候，明寫為關的 `<w:trackRevisions w:val="0"/>` 會被拿掉（沒有這個元素就是關）。
 
 ## [3.22.0] - 2026-11-10
 
