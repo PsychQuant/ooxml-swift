@@ -23,11 +23,21 @@ final class Issue232IdAllocatorCeilingTests: XCTestCase {
         XCTAssertEqual(IdAllocation.nextId(after: [-5], whenEmpty: 1, floor: 1), 1)
     }
 
-    func testIdAtIntMaxGivesSmallestUnusedInsteadOfTrapping() {
+    func testIdAtIntMaxContinuesAfterLargestOrdinaryIdInsteadOfTrapping() {
         XCTAssertEqual(IdAllocation.nextId(after: [Int.max], whenEmpty: 1, floor: 1), 1)
         XCTAssertEqual(IdAllocation.nextId(after: [1, 2, Int.max], whenEmpty: 1, floor: 1), 3)
         XCTAssertEqual(IdAllocation.nextId(after: [0, 1, Int.max], whenEmpty: 0, floor: 0), 2)
-        XCTAssertEqual(IdAllocation.nextId(after: [1, 3, Int.max - 1], whenEmpty: 1, floor: 1), 2)
+        // Continues after the largest ordinary id; the gap at 2 is not reused.
+        XCTAssertEqual(IdAllocation.nextId(after: [1, 3, Int.max - 1], whenEmpty: 1, floor: 1), 4)
+        // Only reserved low ids below the ceiling: the floor still applies.
+        XCTAssertEqual(IdAllocation.nextId(after: [-1, 0, Int.max], whenEmpty: 1, floor: 1), 1)
+        // The id right after the largest ordinary one is itself in use.
+        XCTAssertEqual(
+            IdAllocation.nextId(
+                after: [IdAllocation.ceiling - 1, IdAllocation.ceiling, Int.max],
+                whenEmpty: 1, floor: 1),
+            IdAllocation.ceiling + 1
+        )
         // Just below the ceiling is still `max + 1`; at the ceiling it is not.
         XCTAssertEqual(
             IdAllocation.nextId(after: [IdAllocation.ceiling - 1], whenEmpty: 1, floor: 1),
@@ -171,6 +181,45 @@ final class Issue232IdAllocatorCeilingTests: XCTestCase {
         XCTAssertEqual(doc.allocateSdtId(), 42)
     }
 
+    /// The id of a content control that is kept as raw XML on a run is found
+    /// by the text scan, not through the typed tree.
+    func testAllocateSdtIdWithRawXMLControlAtIntMax() {
+        var doc = WordDocument()
+        var run = Run(text: "")
+        run.rawXML = "<w:sdt><w:sdtPr><w:id w:val=\"\(Int.max)\"/></w:sdtPr><w:sdtContent/></w:sdt>"
+        var other = Run(text: "")
+        other.rawXML = "<w:sdt><w:sdtPr><w:id w:val=\"5\"/></w:sdtPr><w:sdtContent/></w:sdt>"
+        var para = Paragraph()
+        para.runs = [run, other]
+        doc.appendParagraph(para)
+        XCTAssertEqual(doc.allocateSdtId(), 6)
+    }
+
+    // MARK: - Header file index
+
+    /// The next header index comes from the `N` in `headerN.xml`.
+    func testAddAndCloneHeaderWithHeaderFileIndexAtIntMax() throws {
+        var doc = WordDocument()
+        doc.headers = [
+            Header(id: "rId8", paragraphs: [Paragraph(text: "a")], type: .default,
+                   originalFileName: "header2.xml"),
+            Header(id: "rId9", paragraphs: [Paragraph(text: "b")], type: .first,
+                   originalFileName: "header\(Int.max).xml"),
+        ]
+        XCTAssertEqual(try doc.addHeaderOfType(text: "even", type: .even), "header3.xml")
+        XCTAssertEqual(
+            try doc.cloneHeaderForSection(sourceFileName: "header2.xml", targetSectionIndex: 0, type: .default),
+            "header4.xml"
+        )
+    }
+
+    func testAddHeaderIndexUnchangedForOrdinaryFileNames() throws {
+        var doc = WordDocument()
+        XCTAssertEqual(try doc.addHeaderOfType(text: "first", type: .first), "header1.xml")
+        doc.headers.append(Header(id: "rId9", type: .default, originalFileName: "header6.xml"))
+        XCTAssertEqual(try doc.addHeaderOfType(text: "even", type: .even), "header7.xml")
+    }
+
     // MARK: - Relationship ids
 
     func testRelationshipIdAllocatorWithRIdAtIntMax() {
@@ -183,6 +232,7 @@ final class Issue232IdAllocatorCeilingTests: XCTestCase {
         let allocator = RelationshipIdAllocator(originalRelsXML: rels)
         XCTAssertEqual(allocator.allocate(), "rId2")
         allocator.reserve("rId\(Int.max - 1)")
+        allocator.reserve("rId\(Int.max)")
         allocator.reserve("rId3")
         XCTAssertEqual(allocator.allocate(), "rId4")
     }

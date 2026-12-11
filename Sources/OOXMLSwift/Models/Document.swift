@@ -5626,7 +5626,9 @@ extension WordDocument {
             let stripped = fn.replacingOccurrences(of: "header", with: "").replacingOccurrences(of: ".xml", with: "")
             return Int(stripped)
         }
-        let nextIdx = (usedIndices.max() ?? 0) + 1
+        // #232: the index comes from a file name; `header<Int.max>.xml` made
+        // `+ 1` trap.
+        let nextIdx = IdAllocation.nextId(after: usedIndices, whenEmpty: 1, floor: 1)
         let rId = "rId\(1000 + nextIdx)"  // simple synthetic rId; conflict-checked elsewhere
         let header = Header(
             id: rId,
@@ -5667,7 +5669,9 @@ extension WordDocument {
             let stripped = h.fileName.replacingOccurrences(of: "header", with: "").replacingOccurrences(of: ".xml", with: "")
             return Int(stripped)
         }
-        let nextIdx = (usedIndices.max() ?? 0) + 1
+        // #232: the index comes from a file name; `header<Int.max>.xml` made
+        // `+ 1` trap.
+        let nextIdx = IdAllocation.nextId(after: usedIndices, whenEmpty: 1, floor: 1)
         let rId = "rId\(1000 + nextIdx)"
         let cloned = Header(
             id: rId,
