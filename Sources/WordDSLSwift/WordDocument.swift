@@ -39,7 +39,9 @@ public struct WordDocument {
     /// - style define-on-first-use: the first paragraph referencing a
     ///   `WordStyle` emits one `defineStyle`; later references don't
     /// - plain paragraph (String-only body) → `appendParagraph` carrying the
-    ///   joined text
+    ///   joined text; when that text needs `xml:space="preserve"` (edge
+    ///   whitespace, or two whitespace characters in a row) →
+    ///   `appendParagraph(text: "")` + a one-run `setRuns` (#259)
     /// - body with formatted `Run`s → `appendParagraph(text: "")` +
     ///   `setRuns` with the full ordered run list
     /// - inline atoms → canonical run-targeted `insertTab`/`insertBreak`/
@@ -109,10 +111,9 @@ public struct WordDocument {
                             cell.paragraphs.map { paragraph in
                                 let runs = paragraph.children.compactMap { child -> RunPayload? in
                                     switch child {
-                                    case .text(let text): return RunPayload(text: text)
+                                    case .text(let text): return Self.runPayload(text)
                                     case .run(let run):
-                                        return RunPayload(text: run.text, bold: run.bold,
-                                                          italic: run.italic, color: run.color)
+                                        return Self.runPayload(run)
                                     default: return nil
                                     }
                                 }
@@ -219,12 +220,19 @@ public struct WordDocument {
                 }
                 let target = ElementID(rawString: "w14:paraId=\(paragraph.id)")
 
+                // A plain-text paragraph whose text needs `xml:space="preserve"`
+                // cannot ride appendParagraph's text (the reducer stamps that
+                // `<w:t>` bare), so it takes the one-run setRuns spelling, the
+                // same one ReverseExtractor uses for such a run (#259).
+                let plainText = texts.joined()
+                let plainNeedsPreserve = !hasFormattedRuns && !hasStructuredInline
+                    && OOXMLSwift.Run.needsXMLSpacePreserve(plainText)
                 log.append(.appendParagraph(
                     in: nil,
                     paragraph: paragraphPayload(
                         paragraph,
-                        text: (hasFormattedRuns || hasStructuredInline)
-                            ? "" : texts.joined())), source: .swift)
+                        text: (hasFormattedRuns || hasStructuredInline || plainNeedsPreserve)
+                            ? "" : plainText)), source: .swift)
 
                 if hasStructuredInline {
                     var relationships: [OOXMLSwift.Operation] = []
@@ -245,16 +253,33 @@ public struct WordDocument {
                 } else if hasFormattedRuns {
                     let runs: [RunPayload] = paragraph.children.compactMap {
                         switch $0 {
-                        case .text(let s): return RunPayload(text: s)
+                        case .text(let s): return Self.runPayload(s)
                         case .run(let r):
-                            return RunPayload(text: r.text, bold: r.bold,
-                                              italic: r.italic, color: r.color)
+                            return Self.runPayload(r)
                         default: return nil
                         }
                     }
                     log.append(.setRuns(target: target, runs: runs), source: .swift)
+                } else if plainNeedsPreserve {
+                    log.append(.setRuns(target: target, runs: [Self.runPayload(plainText)]),
+                               source: .swift)
                 }
 
+    }
+
+    /// A run payload for DSL text. Sets `preserveSpace` when the text starts
+    /// or ends with whitespace (or holds two in a row), by the rule the typed
+    /// serializer uses (`OOXMLSwift.Run.needsXMLSpacePreserve`). Without
+    /// `xml:space="preserve"` Word drops the edge whitespace of a `<w:t>`, so
+    /// "before " + italic + " after" renders as "beforeitalicafter" (#259).
+    static func runPayload(_ text: String) -> RunPayload {
+        RunPayload(text: text,
+                   preserveSpace: OOXMLSwift.Run.needsXMLSpacePreserve(text) ? true : nil)
+    }
+
+    static func runPayload(_ run: Run) -> RunPayload {
+        RunPayload(text: run.text, bold: run.bold, italic: run.italic, color: run.color,
+                   preserveSpace: OOXMLSwift.Run.needsXMLSpacePreserve(run.text) ? true : nil)
     }
 
     private func paragraphText(_ paragraph: Paragraph) -> String {
@@ -308,11 +333,9 @@ public struct WordDocument {
         for child in children {
             switch child {
             case .text(let text):
-                appendRun(RunPayload(text: text))
+                appendRun(Self.runPayload(text))
             case .run(let run):
-                appendRun(RunPayload(
-                    text: run.text, bold: run.bold,
-                    italic: run.italic, color: run.color))
+                appendRun(Self.runPayload(run))
             case .bookmark(let bookmark):
                 let id = nextBookmarkID
                 nextBookmarkID += 1
@@ -346,10 +369,9 @@ public struct WordDocument {
                     atomOperations: &atomOperations)
                 let runs = hyperlink.children.compactMap { item -> RunPayload? in
                     switch item {
-                    case .text(let text): return RunPayload(text: text)
+                    case .text(let text): return Self.runPayload(text)
                     case .run(let run):
-                        return RunPayload(text: run.text, bold: run.bold,
-                                          italic: run.italic, color: run.color)
+                        return Self.runPayload(run)
                     default: return nil
                     }
                 }
