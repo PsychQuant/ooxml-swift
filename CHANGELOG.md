@@ -8,6 +8,19 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`replaceContentControlContent` 依 namespace 判斷結構元素，並拒絕解析不了的片段**（#254）：寫入前的檢查原本是對片段原文找 `<w:sdt`、`<w:body`、`<w:sectPr` 三個子字串，看的是 prefix 的文字。片段改用另一個綁到 WordprocessingML namespace 的 prefix（例如 `<x:sdt xmlns:x="…/wordprocessingml/2006/main">`），或用預設 namespace，結構元素就能寫進 `<w:sdtContent>`；以結束標籤開頭之類不平衡的片段也照樣寫入，`document.xml` 因此不是 well-formed。
+  - 現在把片段放進一個合成的外層元素再做 namespace-aware 解析。外層宣告 `documentRootAttributes` 裡所有的 `xmlns` 與 `xmlns:*`，root 沒有宣告 `w` 時補上 transitional 的 WordprocessingML namespace。
+  - namespace 是 WordprocessingML（transitional 或 strict）且 local name 是 `sdt`、`body`、`sectPr` 的元素，不論在哪一層、用哪個 prefix，都丟 `WordError.disallowedElement`。錯誤裡的名稱維持 `w:sdt`、`w:body`、`w:sectPr`，回報的是文件順序上的第一個。開頭的 XML 宣告仍然回 `disallowedElement("<?xml")`。
+  - 解析失敗丟既有的 `WordError.parseError`，沒有新增 error case：不平衡的標籤、root 與片段都沒有宣告的 prefix、不合法的限定名稱（例如 `w:a:b`）、片段中間的 XML 宣告、未定義的 entity。prefix 沒有宣告時，訊息會寫出是哪一個 prefix，呼叫端要在片段裡自己宣告。
+  - **行為改變**：
+    - `w:sdtPr`、`w:sdtContent`、`w:sdtEndPr`、`w:bodyDiv` 這類只是名稱開頭相同的元素不再被誤擋；註解、CDATA、文字、屬性值裡出現的 `<w:sdt` 也不再被當成元素。
+    - 過去會被收下的不平衡片段與未宣告 prefix 的片段現在被拒絕，那種片段寫進文件本來就不是 well-formed。
+    - 先看整個片段能不能解析，再回報結構元素：沒有關閉的 `<w:sdt>` 以前回 `disallowedElement("w:sdt")`，現在回 `parseError`。
+  - 程式建立的文件（`documentRootAttributes` 是空的）以 writer 實際寫出的 root open tag 當作 namespace 脈絡，所以 `r:`、`w14:` 這些 writer 會宣告的 prefix 在片段裡可以直接使用。
+  - doc comment 原本把這項檢查稱為 whitelist，改成實際的規則：只擋三個結構元素的禁止清單，加上片段必須能解析。
+
 ## [3.22.0] - 2026-11-10
 
 ### Fixed

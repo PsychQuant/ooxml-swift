@@ -5980,14 +5980,34 @@ extension WordDocument {
     }
 
     /// Replace the entire `<w:sdtContent>` region of a ContentControl with
-    /// the supplied XML fragment. Validates the input against an element
-    /// whitelist before applying.
+    /// the supplied XML fragment.
+    ///
+    /// The fragment is checked before it is applied. It is parsed
+    /// (namespace-aware) as the content of an element that carries the
+    /// namespace declarations of the document root (`documentRootAttributes`;
+    /// `w` is bound to the transitional WordprocessingML namespace when the
+    /// root does not declare it, and a document built in code gets the
+    /// declarations the writer emits for it). Two things are refused:
+    ///
+    /// - A structural element: `sdt`, `body` or `sectPr` in the
+    ///   WordprocessingML namespace (transitional or strict), at any depth and
+    ///   under any prefix. This is a deny list of three elements judged by
+    ///   namespace URI and local name, not an allow list: every other element
+    ///   passes, including `w:sdtPr` and `w:sdtContent`.
+    /// - A fragment that does not parse in that context: unbalanced tags (for
+    ///   example a fragment that starts with an end tag), a prefix that
+    ///   neither the document root nor the fragment declares, or any other
+    ///   ill-formed XML. A fragment that uses a prefix the document root does
+    ///   not declare has to declare it itself.
     ///
     /// - Throws: `WordError.contentControlNotFound(id)` when not found.
-    ///   `WordError.disallowedElement(name)` when `contentXML` contains
-    ///   `<w:sdt>`, `<w:body>`, `<w:sectPr>`, or an XML declaration.
+    ///   `WordError.disallowedElement(name)` when `contentXML` contains a
+    ///   structural element (`name` is `w:sdt`, `w:body` or `w:sectPr`
+    ///   whatever prefix the fragment used) or starts with an XML declaration
+    ///   (`name` is `<?xml`). `WordError.parseError(message)` when
+    ///   `contentXML` does not parse.
     public mutating func replaceContentControlContent(id: Int, contentXML: String) throws {
-        if let bad = Self.disallowedElement(in: contentXML) {
+        if let bad = try Self.disallowedElement(in: contentXML, rootAttributes: documentRootAttributes) {
             throw WordError.disallowedElement(bad)
         }
         let result = try mutateContentControl(id: id) { control in
@@ -6196,26 +6216,71 @@ extension WordDocument {
         return false
     }
 
-    /// Detect disallowed elements in user-supplied content XML.
-    /// Returns the offending element name, or nil if input is acceptable.
-    /// Used by `replaceContentControlContent` whitelist check.
-    private static func disallowedElement(in xml: String) -> String? {
+    /// Check user-supplied content XML for `replaceContentControlContent`
+    /// (PsychQuant/ooxml-swift#254).
+    ///
+    /// Returns the name of the first structural element (`w:sdt`, `w:body`,
+    /// `w:sectPr`, reported under the `w:` prefix whatever prefix the fragment
+    /// used) or `<?xml` for a leading XML declaration; nil when the fragment
+    /// is acceptable. Throws `WordError.parseError` when the fragment does not
+    /// parse in the document's namespace context.
+    ///
+    /// The fragment is parsed as the content of a synthetic element, so the
+    /// parser sees it the way it will sit in `document.xml`: elements are
+    /// matched by namespace URI and local name, and comments, CDATA, text and
+    /// attribute values are never mistaken for markup. A fragment cannot step
+    /// out of that element: closing it early leaves either a second root
+    /// element or an unmatched end tag, and both fail the parse.
+    private static func disallowedElement(in xml: String, rootAttributes: [String: String]) throws -> String? {
         let trimmed = xml.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("<?xml") {
             return "<?xml"
         }
-        // Each entry: (literal prefix to detect, name reported in the error).
-        // Element names in errors are without leading "<" so callers can match
-        // by element local name (e.g., "w:sdt" matches the SDT spec wording).
-        let banned: [(detect: String, name: String)] = [
-            ("<w:sdt", "w:sdt"),
-            ("<w:body", "w:body"),
-            ("<w:sectPr", "w:sectPr"),
-        ]
-        for entry in banned where xml.contains(entry.detect) {
-            return entry.name
+        let wrapped = contentFragmentContextOpenTag(rootAttributes) + xml + "</w:document>"
+        let scanner = ContentFragmentScanner()
+        let parser = XMLParser(data: Data(wrapped.utf8))
+        parser.shouldProcessNamespaces = true
+        parser.shouldReportNamespacePrefixes = true
+        parser.shouldResolveExternalEntities = false
+        parser.delegate = scanner
+        let parsed = parser.parse()
+
+        if let problem = scanner.nameProblem {
+            throw WordError.parseError("content XML could not be parsed: \(problem)")
         }
-        return nil
+        // `parse()` alone is not the verdict: swift-corelibs-foundation returns
+        // true for a tag mismatch and only reports the error to the delegate.
+        if !parsed || scanner.parserError != nil || scanner.sawSecondRoot {
+            let detail = (scanner.parserError ?? parser.parserError)
+                .map { ZipHelper.displayName(String(describing: $0)) } ?? "unknown parser error"
+            throw WordError.parseError(
+                "content XML could not be parsed as a well-formed fragment "
+                + "(unbalanced tags or other malformed markup): \(detail)")
+        }
+        return scanner.structuralElement
+    }
+
+    /// Open tag of the element a replacement fragment is parsed inside: every
+    /// `xmlns` / `xmlns:*` declaration of the document root, plus the
+    /// transitional WordprocessingML binding for `w` when the root does not
+    /// declare it. A document built in code has no captured root attributes;
+    /// the writer gives it `DocxWriter.wordCanonicalRootOpenTag`, so that tag
+    /// is the context. Names the writer would refuse are left out (the writer
+    /// reports them when the document is written).
+    private static func contentFragmentContextOpenTag(_ rootAttributes: [String: String]) -> String {
+        if rootAttributes.isEmpty {
+            return DocxWriter.wordCanonicalRootOpenTag
+        }
+        var declarations = rootAttributes.filter { $0.key == "xmlns" || $0.key.hasPrefix("xmlns:") }
+        if declarations["xmlns:w"] == nil {
+            declarations["xmlns:w"] = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        }
+        var tag = "<w:document"
+        for (name, value) in declarations.sorted(by: { $0.key < $1.key }) {
+            guard (try? DocxReader.validateAttrName(name, context: "document root")) != nil else { continue }
+            tag += " \(name)=\"\(escapeXMLAttribute(value))\""
+        }
+        return tag + ">"
     }
 
     private static func escapeContentControlText(_ s: String) -> String {
@@ -6240,5 +6305,110 @@ extension WordDocument {
             maxId = max(maxId, value)
         }
         return maxId
+    }
+}
+
+/// SAX delegate behind `WordDocument.replaceContentControlContent`'s fragment
+/// check (PsychQuant/ooxml-swift#254). Namespace processing is on and prefix
+/// mappings are reported, so it sees each element's namespace URI and local
+/// name and keeps the in-scope prefix table itself. Nothing aborts the parse:
+/// the whole fragment has to be well-formed before a structural element is
+/// reported.
+private final class ContentFragmentScanner: NSObject, XMLParserDelegate {
+    private static let structuralLocalNames: Set<String> = ["sdt", "body", "sectPr"]
+
+    /// First structural element in document order, as `w:<local name>`.
+    private(set) var structuralElement: String?
+    /// First element or attribute name that cannot be resolved: a prefix no
+    /// declaration in scope binds, or a name that is not a qualified name.
+    /// libxml2 only records an unbound prefix and `XMLParser.parse()` can
+    /// still succeed, while the reader treats it as fatal, so it is judged
+    /// here.
+    private(set) var nameProblem: String?
+    /// First error the parser reported once the synthetic outer element had
+    /// opened. One reported before that is about the document root's own
+    /// declarations, not about the fragment.
+    private(set) var parserError: Error?
+    /// An element opened after the synthetic outer element had closed.
+    private(set) var sawSecondRoot = false
+
+    private var scopes: [String: [String]] = [:]
+    private var depth = 0
+    private var rootOpened = false
+    private var rootClosed = false
+
+    func parser(_ parser: XMLParser, didStartMappingPrefix prefix: String, toURI namespaceURI: String) {
+        scopes[prefix, default: []].append(namespaceURI)
+    }
+
+    func parser(_ parser: XMLParser, didEndMappingPrefix prefix: String) {
+        _ = scopes[prefix]?.popLast()
+    }
+
+    func parser(_ parser: XMLParser, parseErrorOccurred parseError: Error) {
+        if rootOpened, parserError == nil { parserError = parseError }
+    }
+
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+                qualifiedName: String?, attributes: [String: String]) {
+        if depth == 0, rootClosed { sawSecondRoot = true }
+        depth += 1
+        guard rootOpened else {
+            rootOpened = true                           // the synthetic outer element itself
+            return
+        }
+
+        let qualified = qualifiedName ?? elementName
+        if nameProblem == nil {
+            nameProblem = problem(in: qualified, isAttribute: false)
+        }
+        if nameProblem == nil {
+            // Sorted so the same fragment always reports the same attribute.
+            nameProblem = attributes.keys.sorted().lazy
+                .compactMap { self.problem(in: $0, isAttribute: true) }.first
+        }
+
+        guard structuralElement == nil else { return }
+        // Namespace processing on: `elementName` is the local name.
+        let local = Self.split(elementName).local
+        guard Self.structuralLocalNames.contains(local) else { return }
+        // The URI the parser reports, and the one the in-scope declarations
+        // give the element's prefix (no prefix: the default namespace).
+        let candidates = [namespaceURI, scopes[Self.split(qualified).prefix ?? ""]?.last]
+        if candidates.contains(where: { $0.map(PackageInspector.wordprocessingNamespaces.contains) ?? false }) {
+            structuralElement = "w:\(local)"
+        }
+    }
+
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName: String?) {
+        depth -= 1
+        if depth == 0 { rootClosed = true }
+    }
+
+    private static func split(_ name: String) -> (prefix: String?, local: String) {
+        guard let colon = name.firstIndex(of: ":") else { return (nil, name) }
+        return (String(name[..<colon]), String(name[name.index(after: colon)...]))
+    }
+
+    /// What is wrong with an element or attribute name, if anything. An
+    /// unprefixed name is never a problem (an unprefixed attribute has no
+    /// namespace; an unprefixed element takes the default one, if any).
+    private func problem(in name: String, isAttribute: Bool) -> String? {
+        let (prefix, local) = Self.split(name)
+        guard let prefix else { return nil }
+        if prefix.isEmpty || local.isEmpty || local.contains(":") {
+            return "\(isAttribute ? "attribute" : "element") name '\(ZipHelper.displayName(name))' is not a valid qualified name"
+        }
+        // `xml:` is bound implicitly and never reported as a mapping. `xmlns:`
+        // declarations arrive as mapping events, not as attributes, when
+        // namespace processing is on.
+        if prefix == "xml" || (isAttribute && prefix == "xmlns") { return nil }
+        return scopes[prefix]?.last == nil ? Self.undeclared(prefix, in: name) : nil
+    }
+
+    private static func undeclared(_ prefix: String, in name: String) -> String {
+        let shownPrefix = ZipHelper.displayName(prefix)
+        return "namespace prefix '\(shownPrefix)' (used by '\(ZipHelper.displayName(name))') is declared neither "
+            + "on the document root nor in the fragment; declare it in the fragment itself (xmlns:\(shownPrefix)=\"…\")"
     }
 }
