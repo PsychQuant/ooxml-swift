@@ -499,9 +499,10 @@ public struct DocxReader {
             // the source document — possibly Word itself — already enabled,
             // instead of silently reverting flags the typed model never saw.
             if let settingsRoot = document.xmlTrees["word/settings.xml"]?.root {
-                document.revisions.settings.enabled = settingsRoot.children.contains {
-                    $0.kind == .element && $0.localName == "trackChanges" && $0.settingsOnOffValue
-                }
+                // #227: `w:trackRevisions` is the WordprocessingML element
+                // (what Word writes); the legacy `w:trackChanges` spelling is
+                // tolerated. See `settingsTrackRevisionsEnabled`.
+                document.revisions.settings.enabled = settingsRoot.settingsTrackRevisionsEnabled
                 document.evenAndOddHeaders = settingsRoot.children.contains {
                     $0.kind == .element && $0.localName == "evenAndOddHeaders" && $0.settingsOnOffValue
                 }
