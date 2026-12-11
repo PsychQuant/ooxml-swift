@@ -8,6 +8,13 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`getImages()` 回報表格、內容控制項、超連結裡圖片的實際尺寸**（#136）。尺寸查找原本只看頂層 body 段落的 run，表格儲存格（含巢狀表格）、區塊層內容控制項、超連結裡的圖片一律是 `0x0`，和 body 沒有引用的圖片分不出來。現在先走訪一次 `word/document.xml` 的所有段落建索引再查表。
+  - header／footer／註腳不在走訪範圍：它們有各自的 rels，同一個 rId 指的是別的東西。
+  - 同一張圖被引用多次時的取法不變（段落內取第一個，段落之間取文件順序最後一個）。
+  - 還沒有涵蓋的：tree-backed 讀法（`wireTreeBackedViews: true`）下段落的 `runs` 不帶 `drawing`，尺寸仍是 `0x0`。
+
 ## [3.22.0] - 2026-11-10
 
 ### Fixed
