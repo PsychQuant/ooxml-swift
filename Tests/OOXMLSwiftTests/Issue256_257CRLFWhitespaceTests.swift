@@ -83,7 +83,26 @@ final class Issue256_257CRLFWhitespaceTests: XCTestCase {
         XCTAssertEqual(plain.map(space), [nil, nil, nil])
     }
 
+    /// A space followed by a combining mark is one `Character` whose first
+    /// scalar is still a space. The edge is judged per scalar, so the
+    /// fragment that starts with it gets the attribute.
+    func testSplitFragmentEdgedBySpacePlusCombiningMarkGetsPreserve() throws {
+        let runs = try splitRuns("Hello world \u{0301}today", bolding: "world")
+        XCTAssertEqual(runs.map(text), ["Hello ", "world", " \u{0301}today"])
+        XCTAssertEqual(space(runs[2]), "preserve", "starts with U+0020 U+0301")
+    }
+
     // MARK: - #257 WhitespaceOverlay
+
+    /// A self-closing `<w:t` with CRLF before the slash is counted, and the
+    /// element after it keeps its own index.
+    func testOverlayCountsSelfClosingTextElementWithCRLF() {
+        let xml = "<w:p><w:r><w:t\r\n/></w:r><w:r><w:t xml:space=\"preserve\"> </w:t></w:r></w:p>"
+        XCTAssertEqual(WhitespaceOverlay.countWtElements(in: xml), 2)
+        let overlay = WhitespaceOverlay(scanning: Data(xml.utf8))
+        XCTAssertNil(overlay.text(forElementSequenceIndex: 0))
+        XCTAssertEqual(overlay.text(forElementSequenceIndex: 1), " ")
+    }
 
     /// `<w:t` followed by CRLF is still a `<w:t>` start tag. Missing it shifts
     /// every later sequence index by one, so the second element's whitespace

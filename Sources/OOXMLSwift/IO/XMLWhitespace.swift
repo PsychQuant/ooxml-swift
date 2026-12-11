@@ -11,11 +11,17 @@ extension Character {
     /// U+00A0, U+3000 and the other Unicode spaces, which XML treats as
     /// ordinary text.
     var isXMLWhitespace: Bool {
-        unicodeScalars.allSatisfy { scalar in
-            switch scalar.value {
-            case 0x20, 0x09, 0x0A, 0x0D: return true
-            default: return false
-            }
+        unicodeScalars.allSatisfy(\.isXMLWhitespace)
+    }
+}
+
+extension Unicode.Scalar {
+    /// Whether this scalar is XML 1.0 whitespace (U+0020, U+0009, U+000A,
+    /// U+000D).
+    var isXMLWhitespace: Bool {
+        switch value {
+        case 0x20, 0x09, 0x0A, 0x0D: return true
+        default: return false
         }
     }
 }
