@@ -8,6 +8,16 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **`<w:rFonts>` 帶 `w:cs` 的文件可以升級成 typed 腳本，不再整份落 raw**（#260）：reverse 讀到 run 或段落標記的 `<w:rFonts>` 帶 `w:cs`（或 `w:cstheme`）時，原本以 `rFonts-attr` 放棄整個 `word/document.xml`。typed model 的 writer 設字型時寫出的正是四個屬性都有的 `<w:rFonts w:ascii=… w:hAnsi=… w:eastAsia=… w:cs=…/>`，所以 che-word-mcp 自己產生、只設過字型的文件，匯出的腳本只剩一行 JSON。
+  - `RunPayload` 新增三個選填欄位：`fontCs`（`w:cs`）、`fontCsTheme`（`w:cstheme`）、`fontAttributeOrder`（`<w:rFonts>` 屬性在來源裡的順序）。三者都放在 `init` 參數的最後、預設 `nil`，既有呼叫端不必改。
+  - 只加欄位不夠：typed writer 的屬性順序是 `ascii hAnsi eastAsia cs`，reducer 固定寫 `ascii eastAsia hAnsi …`（Word 的順序），重建後位元組不同，文件會改以 `byte-mismatch` 落 raw。所以 reverse 在來源順序與 reducer 的固定順序不同時，把來源順序記進 `fontAttributeOrder`，reducer 照這個順序寫回；順序相同時不記。
+  - reducer 的固定順序改為 `ascii eastAsia hAnsi cs hint asciiTheme eastAsiaTheme hAnsiTheme cstheme`：原有七個屬性的相對順序不變，`cs` 放在 `hAnsi` 之後（Word 的位置），`cstheme` 放在最後。不帶 `w:cs`、順序本來就相符的文件，payload、腳本與重建出的位元組都和以前相同；舊的腳本與 JSONL 沒有這三個 key，照常解碼。
+  - `fontAttributeOrder` 只決定順序：清單沒列到但有值的屬性仍會寫出（接在後面、依固定順序），清單裡沒有值的、不認得的、重複的名稱不產生任何屬性。
+  - **行為改變**：`<w:rFonts>` 屬性順序和 reducer 不同、但不帶 `w:cs` 的文件（例如 `ascii hAnsi eastAsia`），以前是 `byte-mismatch`，現在也會升級。
+  - 範圍：記錄的只有 `<w:rFonts>` 的屬性順序，`<w:rPr>` 子元素的順序仍須與 reducer 相同。九個屬性以外的 `<w:rFonts>` 屬性照舊以 `rFonts-attr` 落 raw。`appendParagraph` 的 op 快速路徑沒有改：帶 `rFonts.cs` 或 `rFonts.csTheme` 的 run 仍走 typed 路徑，寫出的位元組與以前相同。
+
 ## [3.22.0] - 2026-11-10
 
 ### Fixed
