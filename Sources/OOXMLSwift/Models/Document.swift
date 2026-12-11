@@ -2080,25 +2080,40 @@ public struct WordDocument: Equatable {
     public func getImages() -> [(id: String, fileName: String, widthPx: Int, heightPx: Int)] {
         var result: [(id: String, fileName: String, widthPx: Int, heightPx: Int)] = []
 
-        // 從 images 和 body 中收集圖片資訊
-        for image in images {
-            // 找對應的 Drawing 來取得尺寸
-            var widthPx = 0
-            var heightPx = 0
-
-            for child in body.children {
-                if case .paragraph(let para) = child {
-                    for run in para.runs {
-                        if let drawing = run.drawing, drawing.imageId == image.id {
-                            widthPx = drawing.widthInPixels
-                            heightPx = drawing.heightInPixels
-                            break
-                        }
-                    }
-                }
+        // #136: 尺寸查找原本只看頂層 body 段落的 run，表格儲存格（含巢狀表格）、
+        // 區塊層內容控制項、超連結、簡單功能變數裡的圖片一律回 0x0，與「rels 有、body 無」的
+        // 孤兒無法區分。改成先走訪一次 body 建 imageId → Drawing 的索引。
+        //
+        // 只走 `word/document.xml`：`images` 的 id 是 document.xml.rels 的
+        // rId，header／footer／註腳各有自己的 rels，同一個 rId 在那裡指的是
+        // 別的東西。同一張圖被引用多次時沿用原本的取法：段落內取第一個，
+        // 段落之間取文件順序最後一個。
+        var drawingsByImageId: [String: Drawing] = [:]
+        DocumentWalker.walkAllParagraphs(in: self) { para, partKey in
+            guard partKey == DocumentWalker.bodyPartKey else { return }
+            var firstInParagraph: [String: Drawing] = [:]
+            // 段落直屬的 run，再加上超連結與簡單功能變數（`<w:fldSimple>`）裡
+            // 的 run。段落層內容控制項與 `<mc:AlternateContent>` 的內容仍是
+            // 原始 XML 字串，這裡看不到。
+            let runs = para.runs
+                + para.hyperlinks.flatMap { $0.runs }
+                + para.fieldSimples.flatMap { $0.runs }
+            for run in runs {
+                guard let drawing = run.drawing,
+                      firstInParagraph[drawing.imageId] == nil else { continue }
+                firstInParagraph[drawing.imageId] = drawing
             }
+            drawingsByImageId.merge(firstInParagraph) { _, later in later }
+        }
 
-            result.append((id: image.id, fileName: image.fileName, widthPx: widthPx, heightPx: heightPx))
+        for image in images {
+            let drawing = drawingsByImageId[image.id]
+            result.append((
+                id: image.id,
+                fileName: image.fileName,
+                widthPx: drawing?.widthInPixels ?? 0,
+                heightPx: drawing?.heightInPixels ?? 0
+            ))
         }
 
         return result
