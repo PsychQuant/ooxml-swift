@@ -1610,6 +1610,13 @@ public struct DocxWriter {
         "listSeparator",
     ]
 
+    /// `w:documentProtection` (ECMA-376 Part 1 §17.15.1.29) comes right
+    /// after `doNotTrackMoves` and `doNotTrackFormatting`, which are the only
+    /// elements between it and `trackRevisions`.
+    private static let documentProtectionSuccessors: Set<String> =
+        trackRevisionsSuccessors.subtracting(
+            ["doNotTrackMoves", "doNotTrackFormatting", "documentProtection"])
+
     private static let evenAndOddHeadersSuccessors: Set<String> = [
         "bookFoldRevPrinting", "bookFoldPrinting", "bookFoldPrintingSheets",
         "drawingGridHorizontalSpacing", "drawingGridVerticalSpacing",
@@ -1625,8 +1632,9 @@ public struct DocxWriter {
     /// settings.xml is tree-backed. When the document carries a parsed
     /// settings tree, dirty-settings serialization starts from that tree —
     /// preserving every child the typed model does not understand — and only
-    /// syncs the two typed flags (`<w:trackRevisions/>`,
-    /// `<w:evenAndOddHeaders/>`) whose mutation APIs are the only way
+    /// syncs the typed settings (`<w:trackRevisions/>`,
+    /// `<w:evenAndOddHeaders/>`, and since PsychQuant/ooxml-swift#113
+    /// `<w:documentProtection>`) whose mutation APIs are the only way
     /// settings.xml becomes dirty. Scratch mode (no source archive, hence no
     /// tree) falls back to the minimal template plus the enabled flags.
     ///
@@ -1649,6 +1657,7 @@ public struct DocxWriter {
                 on: copy.root, localName: "trackRevisions",
                 enabled: document.revisions.settings.enabled,
                 successors: trackRevisionsSuccessors)
+            syncDocumentProtection(on: copy.root, protection: document.documentProtection)
             syncSettingsFlag(
                 on: copy.root, localName: "evenAndOddHeaders",
                 enabled: document.evenAndOddHeaders,
@@ -1662,9 +1671,18 @@ public struct DocxWriter {
             ? "\n    <w:trackRevisions/>" : ""
         let evenAndOddLine = document.evenAndOddHeaders
             ? "\n    <w:evenAndOddHeaders/>" : ""
+        // #113: serialized by the tree writer, the same code that emits the
+        // element on the tree-backed path above (attribute escaping included).
+        let documentProtectionLine = try document.documentProtection.map { protection -> String in
+            let element = protection.makeSettingsElement(
+                prefix: "w", namespaceURI: wordprocessingMLNamespace, attributePrefix: "w")
+            let data = try XmlTreeWriter.serialize(
+                XmlTree(root: element, sourceBytes: Data(), synthesizedProlog: []))
+            return "\n    " + String(decoding: data, as: UTF8.self)
+        } ?? ""
         let xml = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">\(trackRevisionsLine)
+        <w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">\(trackRevisionsLine)\(documentProtectionLine)
             <w:defaultTabStop w:val="720"/>\(evenAndOddLine)
             <w:characterSpacingControl w:val="doNotCompress"/>
             <w:compat>
@@ -1719,6 +1737,54 @@ public struct DocxWriter {
             }
         } else if let idx = existingIdx {
             root.children.remove(at: idx)
+        }
+    }
+
+    private static let wordprocessingMLNamespace =
+        "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+    /// PsychQuant/ooxml-swift#113: brings `<w:documentProtection>` on a
+    /// `<w:settings>` root in line with the typed value.
+    ///
+    /// - Same value as the element already holds: nothing is touched.
+    /// - Different value: the element is updated where it stands; attributes
+    ///   that did not change (the password hash, in particular) stay as read.
+    /// - No element yet: one is inserted at its `CT_Settings` position.
+    /// - `nil`: the element is removed.
+    private static func syncDocumentProtection(on root: XmlNode, protection: DocumentProtection?) {
+        func isProtection(_ node: XmlNode) -> Bool {
+            node.kind == .element && node.localName == DocumentProtection.settingsElementName
+        }
+        guard let protection else {
+            if root.children.contains(where: isProtection) {
+                root.children.removeAll(where: isProtection)
+            }
+            return
+        }
+
+        // The part's own binding of the WordprocessingML namespace: the root
+        // element's prefix (`w` in practice), which is also what the
+        // attributes of its children are qualified with. A root in the
+        // default namespace has no prefix; attributes cannot use the default
+        // namespace, so look for a prefix declared for the same URI.
+        let attributePrefix = root.prefix
+            ?? root.attributes.first {
+                $0.prefix == "xmlns" && $0.value == root.namespaceURI
+            }?.localName
+            ?? "w"
+
+        if let existing = root.children.first(where: isProtection) {
+            protection.update(settingsElement: existing, attributePrefix: attributePrefix)
+            return
+        }
+        let element = protection.makeSettingsElement(
+            prefix: root.prefix, namespaceURI: root.namespaceURI, attributePrefix: attributePrefix)
+        if let insertAt = root.children.firstIndex(where: {
+            $0.kind == .element && documentProtectionSuccessors.contains($0.localName)
+        }) {
+            root.children.insert(element, at: insertAt)
+        } else {
+            root.children.append(element)
         }
     }
 

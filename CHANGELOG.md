@@ -8,6 +8,13 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **`word/settings.xml` 的 `<w:documentProtection>` 有了型別模型，可以讀取、設定、移除**（#113）：以前這個元素只留在原樣保存的設定樹裡，呼叫端看不到文件有沒有限制編輯，也沒有 API 能加上或拿掉限制。新增 `WordDocument.documentProtection: DocumentProtection?`（`nil` 表示沒有這個元素）與值型別 `DocumentProtection`，欄位是 `edit`（`none`／`readOnly`／`comments`／`trackedChanges`／`forms`，不認得的值以 `.unknown(原字串)` 保留）、`formatting`、`enforcement`；其餘屬性（密碼雜湊用的 `w:hashValue`、`w:saltValue`、`w:spinCount`、`w:algorithmName`，以及舊式的 `w:hash`、`w:salt`、`w:crypt*`）依原順序放在唯讀的 `preservedAttributes`，寫回時原樣輸出。
+  - 讀：依元素的 local name 比對，Strict 命名空間的設定檔一樣讀得到；開關值 `1`／`true`／`on` 與 `0`／`false`／`off` 都認得。屬性不存在時 `edit` 是 `.none`，`formatting` 與 `enforcement` 是 false。讀取不會把 `settings.xml` 標成已修改。
+  - 寫：值沒有變就不動這個元素。沒有動到設定的存檔，`settings.xml` 逐位元組不變；因為其他設定（追蹤修訂、`evenAndOddHeaders`）而重寫時，元素的屬性、順序與值照舊。值有變時只改有變的屬性，密碼雜湊留著。原本沒有元素時，插在 `CT_Settings` 規定的位置（`doNotTrackFormatting` 之後、`autoFormatOverride` 之前）。設為 `nil` 時移除元素。
+  - 不計算也不驗證密碼雜湊：`DocumentProtection(edit:formatting:enforcement:)` 建出來的保護沒有密碼。把這樣的值指定給有密碼的文件，會換掉整個元素，雜湊也一併拿掉。`hasPasswordHash` 可以查元素是否帶有雜湊。
+
 ### Fixed
 
 - **追蹤修訂的設定改用 `<w:trackRevisions/>` 讀寫**（#227）。以前讀寫的是 `<w:trackChanges/>`，WordprocessingML 沒有這個元素（設定是 `w:trackRevisions`，ECMA-376 Part 1 §17.15.1.90）。結果是兩個方向都看不到對方：Word 存成審閱模式的文件讀進來是「沒有追蹤」，`enableTrackChanges()` 之後存的檔案在 Word 裡追蹤修訂是關的。
