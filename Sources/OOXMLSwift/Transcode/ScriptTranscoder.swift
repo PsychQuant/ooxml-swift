@@ -576,9 +576,46 @@ public enum ScriptImporter {
     /// scripts of the same shape; anything else throws
     /// `TranscodeError.unsupportedSyntax` with a 1-based location.
     public static func parse(source: String) throws -> OperationLog {
+        try parseWithOrigins(source: source).log
+    }
+
+    /// Where a log entry came from in the script source (#261). Lets a
+    /// caller that replays the log name the script line of a failing
+    /// operation.
+    struct OpOrigin: Equatable {
+        /// 1-based line the entry came from. For a `Paragraph(…) { … }`
+        /// block, the line that opens it.
+        var line: Int
+        /// True when the entry's op ID is the `op_id` written on a
+        /// `// @op` line; false when the importer generated it.
+        var opIDWrittenInScript: Bool
+    }
+
+    /// `parse(source:)` plus, per entry op ID, the script line it came from.
+    /// Keyed by op ID because the slot passes at the end rebuild the log;
+    /// they keep every entry's ID. A script that repeats an `op_id` keeps the
+    /// first line for it.
+    static func parseWithOrigins(
+        source: String
+    ) throws -> (log: OperationLog, origins: [UUID: OpOrigin]) {
         var log = OperationLog()
         var scopeStack: [Scope] = [.top]
         var paragraph: ParagraphState?
+        var origins: [UUID: OpOrigin] = [:]
+        var originsRecorded = 0
+        var lineWroteOpID = false
+        var blockOpeningLine: Int?
+        // Entries appended since the last call came from `line`, or from the
+        // block that `line` closed.
+        func recordOrigins(line: Int) {
+            for entry in log.entries[originsRecorded...] where origins[entry.opID] == nil {
+                origins[entry.opID] = OpOrigin(line: blockOpeningLine ?? line,
+                                               opIDWrittenInScript: lineWroteOpID)
+            }
+            originsRecorded = log.entries.count
+            lineWroteOpID = false
+            blockOpeningLine = nil
+        }
 
         // Slotted-template state (Phase D task 4.1): parameter names declared
         // by `func makeDocument(…)` and their call-site argument values.
@@ -594,6 +631,9 @@ public enum ScriptImporter {
 
         let lines = source.components(separatedBy: "\n")
         for (idx, rawLine) in lines.enumerated() {
+            // Whatever the previous line appended belongs to that line
+            // (`idx` is its 1-based number).
+            recordOrigins(line: idx)
             let lineNo = idx + 1
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             let column = (rawLine.count - rawLine.drop(while: { $0 == " " }).count) + 1
@@ -603,9 +643,10 @@ public enum ScriptImporter {
             // Raw op escape — decode via the JSONL codec (canonical shapes).
             if line.hasPrefix("// @op ") {
                 let json = String(line.dropFirst("// @op ".count))
-                let entry = try decodeRawOp(json: json, line: lineNo)
+                let (entry, wroteOpID) = try decodeRawOp(json: json, line: lineNo)
                 log.append(entry.op, source: entry.source,
                            opID: entry.opID, at: entry.timestamp)
+                lineWroteOpID = wroteOpID
                 continue
             }
             if line.hasPrefix("//") { continue }               // ordinary comment
@@ -674,6 +715,7 @@ public enum ScriptImporter {
                     for atom in p.pendingAtoms {
                         log.append(atom, source: .swift)
                     }
+                    blockOpeningLine = p.line
                     paragraph = nil
                     if scopeStack.last == .paragraph { scopeStack.removeLast() }
                 } else if case .component(let cid)? = scopeStack.last {
@@ -788,6 +830,8 @@ public enum ScriptImporter {
                 reason: "construct outside the canonical .mdocx transcoder grammar: \(line.prefix(60))")
         }
 
+        recordOrigins(line: lines.count)
+
         guard scopeStack == [.top] else {
             throw TranscodeError.unsupportedSyntax(
                 line: lines.count, column: 1, reason: "unterminated block at end of source")
@@ -808,7 +852,7 @@ public enum ScriptImporter {
             log = try RawChannelSlotSurgery.apply(
                 log, rawSlots: rawChannelSlots, bindings: slotBindings)
         }
-        return log
+        return (log, origins)
     }
 
     // MARK: helpers
@@ -964,7 +1008,10 @@ public enum ScriptImporter {
         }
     }
 
-    private static func decodeRawOp(json: String, line: Int) throws -> LogEntry {
+    /// `wroteOpID` is true when the line carried its own `op_id`.
+    private static func decodeRawOp(
+        json: String, line: Int
+    ) throws -> (entry: LogEntry, wroteOpID: Bool) {
         guard let data = json.data(using: .utf8),
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let opType = obj["op_type"] as? String else {
@@ -993,7 +1040,8 @@ public enum ScriptImporter {
             } else {
                 timestamp = Date()
             }
-            return LogEntry(opID: opID, op: op, source: source, timestamp: timestamp)
+            return (LogEntry(opID: opID, op: op, source: source, timestamp: timestamp),
+                    obj["op_id"] is String)
         } catch {
             if let transcode = error as? TranscodeError { throw transcode }
             throw TranscodeError.malformedRawOp(line: line, reason: "cannot decode op '\(opType)': \(error)")

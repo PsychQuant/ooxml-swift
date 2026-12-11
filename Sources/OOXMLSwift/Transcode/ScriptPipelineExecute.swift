@@ -49,6 +49,35 @@ public enum ScriptPipelineError: LocalizedError {
     }
 }
 
+/// Rewrites every run-only op ID in a replay failure message as the script's
+/// own reference for that operation (#261): the `op_id` when the script wrote
+/// one, and the script line either way. Text that names no replayed op is
+/// returned unchanged.
+func describingScriptOperations(
+    in message: String,
+    replayOpIDs: [UUID],
+    log: OperationLog,
+    origins: [UUID: ScriptImporter.OpOrigin]
+) -> String {
+    var result = message
+    for (index, replayID) in replayOpIDs.enumerated() where index < log.entries.count {
+        let token = replayID.uuidString
+        guard result.contains(token) else { continue }
+        let scriptID = log.entries[index].opID
+        let reference: String
+        switch origins[scriptID] {
+        case let origin? where origin.opIDWrittenInScript:
+            reference = "\(scriptID.uuidString) (script line \(origin.line))"
+        case let origin?:
+            reference = "at script line \(origin.line)"
+        case nil:
+            reference = "#\(index + 1) of \(log.entries.count) in the script"
+        }
+        result = result.replacingOccurrences(of: token, with: reference)
+    }
+    return result
+}
+
 /// `.mdocx.swift` script → rebuilt docx. When `verifyAgainst` names a
 /// reference docx, the rebuilt XML part set is compared for Stage-B byte
 /// equality and the verdict (with broken part paths) rides the result.
@@ -122,7 +151,7 @@ public func scriptPipelineExecute(
     }
 
     let source = try String(contentsOf: scriptURL, encoding: .utf8)
-    let log = try ScriptImporter.parse(source: source)
+    let (log, origins) = try ScriptImporter.parseWithOrigins(source: source)
 
     // Pin the reference BEFORE any write (see ordering contract above).
     var reference: [String: Data]?
@@ -132,7 +161,19 @@ public func scriptPipelineExecute(
     }
 
     var document = WordDocument.emptyAuthoringDocument()
-    try document.apply(operations: log.entries.map(\.op))
+    // #261: the replay runs under op IDs generated here, as it always has
+    // (IDs derived from them, such as a comment's paraId, are unchanged). A
+    // failure names the op by that run-only ID, which appears nowhere in the
+    // script, so the ID is translated back to the script's own `op_id` and
+    // line before the error leaves this function.
+    let replayOpIDs = log.entries.map { _ in UUID() }
+    do {
+        try document.apply(operations: log.entries.map(\.op), opIDs: replayOpIDs)
+    } catch EditError.operationLogFailure(let underlying) {
+        throw EditError.operationLogFailure(
+            underlying: describingScriptOperations(
+                in: underlying, replayOpIDs: replayOpIDs, log: log, origins: origins))
+    }
     if let formattingProfile {
         try document.applyFormattingProfile(formattingProfile, context: .existingDocument)
     }
