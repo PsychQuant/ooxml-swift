@@ -26,8 +26,9 @@ public enum ReverseExtractor {
     /// A form the extraction/rebuild could not represent, located for the
     /// measurement report (`ooxml-script-transcode`, «Form-gap measurement»;
     /// Decision 1). `xmlPath` is the breadcrumb to the first offending node
-    /// or attribute for an extraction bail, or `byte@<offset> src=… out=…`
-    /// for a trial-rebuild byte-mismatch. `contentClass` is the bail tag.
+    /// or attribute for an extraction bail, or `byte@<offset> src-len=…
+    /// out-len=… path=… at=…` for a trial-rebuild byte-mismatch (structure
+    /// only, no document content — #94). `contentClass` is the bail tag.
     public struct FormGap: Equatable {
         public let partPath: String
         public let xmlPath: String
@@ -264,20 +265,12 @@ public enum ReverseExtractor {
         return .upgraded(ops)
     }
 
-    /// Locates the first byte divergence between source and rebuilt, with a
-    /// small context window each side so the differing form is identifiable.
+    /// Locates the first byte divergence between source and rebuilt by
+    /// structure only: offset, lengths, element path and the kind of markup
+    /// at the offset. It quotes neither document (#94) — the result is printed
+    /// in form-gap reports and test failure logs.
     static func byteMismatchLocator(source: Data, rebuilt: Data) -> String {
-        let a = [UInt8](source)
-        let b = [UInt8](rebuilt)
-        let n = min(a.count, b.count)
-        var i = 0
-        while i < n, a[i] == b[i] { i += 1 }
-        func window(_ bytes: [UInt8], _ at: Int) -> String {
-            let lo = max(0, at - 24)
-            let hi = min(bytes.count, at + 24)
-            return String(decoding: bytes[lo..<hi], as: UTF8.self)
-        }
-        return "byte@\(i) src=…\(window(a, i))… out=…\(window(b, i))…"
+        ByteMismatchLocator.describe(source: source, rebuilt: rebuilt)
     }
 
     /// The root attribute set `emptyAuthoringDocument` emits — a source root
