@@ -10,11 +10,12 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
-- **`XmlTreeReader` 接受 XML 1.0 允許的非 ASCII 名稱字元**（#126）：元素名稱、屬性名稱、命名空間前綴與 PI target 以前只認 ASCII，遇到合法的 Unicode 名稱（例如 `<é.math:oMath xmlns:é.math="…">`）就在第一個 UTF-8 位元組丟出 `unexpectedCharacter`。`document.xml` 含這種名稱的檔案，`DocxReader.read` 讀不進來，存檔時 writer 重新剖析序列化結果也會失敗。
+- **`XmlTreeReader` 接受 XML 1.0 允許的非 ASCII 名稱字元**（#126）：元素名稱、屬性名稱、命名空間前綴與 PI target 以前只認 ASCII，遇到合法的 Unicode 名稱（例如 `<é.math:oMath xmlns:é.math="…">`）就在第一個 UTF-8 位元組丟出 `unexpectedCharacter`。`document.xml` 內文含這種名稱的檔案，`DocxReader.read` 讀不進來，存檔時 writer 重新剖析序列化結果也會失敗。
   - reader 現在在名稱裡逐一解碼 UTF-8 scalar，依 XML 1.0 第五版的 `NameStartChar`、`NameChar` 範圍判斷。ASCII 名稱走原本的路徑，行為不變。位移與 `sourceRange` 仍以位元組計；名稱存成解碼後的字串，重新輸出時與來源位元組相同。
   - 仍然會被拒絕的：不在上述範圍內的字元（例如 `×`、全形空白）；只能出現在非首位的字元放在名稱開頭（例如組合符號 U+0301、`·`）；名稱裡不合法的 UTF-8（沒有前導位元組的 continuation byte、截斷、overlong、surrogate、超過 U+10FFFF）。
   - 名稱改為逐碼位比較：結尾標籤必須與起始標籤逐碼位相同，命名空間前綴也逐碼位區分。Swift 的 `String ==` 把 `é` 的合成形（U+00E9）與分解形（U+0065 U+0301）視為相等，XML 不這樣比。前綴與 local name 改以 `:` 這個碼位切分；原本以 `Character` 找冒號，冒號後面接 U+200D 這類會併入同一個字位的名稱字元時找不到。
   - **行為改變**：名稱裡出現不合法的 UTF-8 時，`unexpectedCharacter` 回報的字元是 U+FFFD，位移指向第一個出錯的位元組，`errorDescription` 會寫明可能是 UTF-8 編碼的問題。以前回報的是把該位元組當成 Latin-1 讀出來的字元（例如 `Ã`）。其他位置遇到非 ASCII 字元時，回報的是整個字元，不再是它的第一個位元組。PI target 後面不留空白、直接接不合法 UTF-8 的 PI，以前會被接受，現在是錯誤。
+  - 已知限制：非 ASCII 前綴宣告在 part 根元素（`<w:document>`、頁首、頁尾、註腳、尾註的根）上時，`DocxReader.read` 仍然拒絕。根元素屬性名稱另有一道只收 ASCII 的檢查（`DocxReader.validateAttrName`，XML 強化時加的），這次沒有動。宣告在內層元素上的可以讀。
   - 範圍：只改 reader 讀名稱的部分。文字節點與屬性值裡不合法的 UTF-8 仍以 U+FFFD 取代。`XmlNode`、`XmlAttribute` 上以 `String ==` 比對名稱的查詢（例如 `attributeValue(prefix:localName:)`）仍然不分合成形與分解形。
 
 ## [3.22.0] - 2026-11-10
