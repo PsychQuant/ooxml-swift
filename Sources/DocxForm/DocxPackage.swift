@@ -215,19 +215,58 @@ public enum DocxPackage {
         }
     }
 
+    /// Prefix of the private staging directory `rewriteDocument` creates next
+    /// to the output when the caller names none. It names the library, not a
+    /// caller (#240).
+    public static let defaultStagingPrefix = ".docx-form-"
+
+    /// Longest staging prefix accepted, in UTF-8 bytes. With the 36-character
+    /// UUID after it the directory name stays far below the 255-byte limit of
+    /// one path component.
+    static let maxStagingPrefixBytes = 64
+
+    /// Name of the staging directory for one rewrite: `prefix` followed by a
+    /// fresh UUID. The prefix becomes part of one path component, so it is
+    /// refused when it is empty, longer than `maxStagingPrefixBytes`, or holds
+    /// a `/` or a NUL (either would move or cut the path); a caller's prefix
+    /// can therefore never place the directory anywhere but next to the output.
+    static func stagingDirectoryName(prefix: String) throws -> String {
+        guard !prefix.isEmpty else {
+            throw DocxPackageError.writeFailed("暫存目錄前綴不可為空")
+        }
+        guard prefix.utf8.count <= maxStagingPrefixBytes else {
+            throw DocxPackageError.writeFailed("暫存目錄前綴超過 \(maxStagingPrefixBytes) 個位元組")
+        }
+        guard !prefix.unicodeScalars.contains(where: { $0 == "/" || $0 == "\0" }) else {
+            throw DocxPackageError.writeFailed("暫存目錄前綴不可包含 / 或 NUL")
+        }
+        return prefix + UUID().uuidString
+    }
+
     /// Reads `input`, replaces `word/document.xml` with `transform`'s result,
     /// and writes the package to `output` atomically. Without `force` an
     /// existing output is refused before any work and again just before the
     /// rename. On any failure the output path is left as it was.
+    ///
+    /// `limit` and `maxEntries` are passed to `read` unchanged, so a caller
+    /// that takes its paths from an untrusted source can accept less than the
+    /// defaults (#240). `stagingPrefix` names the private directory created
+    /// next to the output while the package is written; it is removed before
+    /// this function returns, and only an interrupted process leaves it
+    /// behind. An unusable prefix is refused before anything is read or
+    /// written.
     public static func rewriteDocument(input: URL, output: URL, force: Bool,
+                                       limit: Int64 = maxTotalBytes, maxEntries: Int = maxEntries,
+                                       stagingPrefix: String = defaultStagingPrefix,
                                        transform: (_ documentXML: Data, _ entries: [Entry]) throws -> Data) throws {
         let fm = FileManager.default
+        let stagingName = try stagingDirectoryName(prefix: stagingPrefix)
         if !force, pathExists(output.path) { throw DocxPackageError.outputExists(output.path) }
         // The permission bits are taken once, before the package is read, and
         // only the rwx bits: setuid, setgid and sticky are never copied.
         let mode = (try? fm.attributesOfItem(atPath: input.path)[.posixPermissions] as? NSNumber)
             .map { $0.intValue & 0o777 }
-        let entries = try read(from: input)
+        let entries = try read(from: input, limit: limit, maxEntries: maxEntries)
         guard let document = entries.first(where: { $0.path == documentPart }) else {
             throw DocxPackageError.missingPart(documentPart)
         }
@@ -242,7 +281,7 @@ public enum DocxPackage {
         // users while it is written, and the file inside has a short fixed
         // name, so a long output name cannot push it past the name limit. It
         // sits on the output's filesystem, so the final rename stays atomic.
-        let staging = output.deletingLastPathComponent().appendingPathComponent(".macdoc-form-\(UUID().uuidString)")
+        let staging = output.deletingLastPathComponent().appendingPathComponent(stagingName)
         guard mkdir(staging.path, 0o700) == 0 else {
             throw DocxPackageError.writeFailed(String(cString: strerror(errno)))
         }
