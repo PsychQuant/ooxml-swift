@@ -56,6 +56,10 @@ internal struct RelationshipDescriptor: Equatable {
 ///    - If `rel.type ∉ typedManagedTypes` → preserve verbatim (theme/webSettings/etc.).
 /// 3. For each typed-model rel whose ID is NOT in original → append as new.
 ///
+/// Exception to "emit the typed rel" in step 2 (PsychQuant/ooxml-swift#246):
+/// for a type in `targetOnlyTypes` the original row is emitted verbatim while
+/// the typed model still names the same target for it.
+///
 /// Added in v0.13.1 (closes che-word-mcp#35).
 internal struct RelationshipsOverlay {
 
@@ -73,10 +77,20 @@ internal struct RelationshipsOverlay {
     ///   - typedManagedTypes: relationship type URLs the typed model owns. An
     ///     original rel matching this set BUT not in `typedRels` is interpreted
     ///     as a deletion (e.g., `delete_header` removed this rel).
+    ///   - targetOnlyTypes: managed types of which the typed model carries the
+    ///     id and the target and nothing else (hyperlinks: a
+    ///     `HyperlinkReference` is an id and a URL). While the typed rel still
+    ///     names the same target as the original row, the original row is
+    ///     emitted verbatim — its own `TargetMode` (or the absence of one),
+    ///     attribute order and escaping — instead of a row rebuilt from the
+    ///     typed model, which would have to invent everything but the target
+    ///     (PsychQuant/ooxml-swift#246). Once the target differs, the typed
+    ///     rel is emitted as for any other managed type.
     /// - Returns: Complete XML document for `word/_rels/document.xml.rels`.
     func merge(
         typedRels: [RelationshipDescriptor],
-        typedManagedTypes: Set<String>
+        typedManagedTypes: Set<String>,
+        targetOnlyTypes: Set<String> = []
     ) -> String {
         var merged: [RelationshipDescriptor] = []
         // First-wins, never `Dictionary(uniqueKeysWithValues:)` (#139): that
@@ -96,7 +110,12 @@ internal struct RelationshipsOverlay {
         for rel in originalRels {
             if typedManagedTypes.contains(rel.type) {
                 if let typed = typedById[rel.id] {
-                    merged.append(typed)
+                    // #246: both sides are decoded, so this compares targets,
+                    // not spellings; `rel` then goes out through its
+                    // `verbatimAttributesXML`, exactly like an unmanaged row.
+                    let untouched = targetOnlyTypes.contains(rel.type)
+                        && typed.type == rel.type && typed.target == rel.target
+                    merged.append(untouched ? rel : typed)
                     emittedIds.insert(rel.id)
                 }
                 // Typed model deleted this managed rel — drop.

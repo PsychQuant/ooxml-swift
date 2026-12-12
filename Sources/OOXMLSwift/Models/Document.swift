@@ -34,7 +34,13 @@ public struct WordDocument: Equatable {
     public var headers: [Header]
     public var footers: [Footer]
     public var images: [ImageReference]              // 圖片資源
-    public var hyperlinkReferences: [HyperlinkReference] = []  // 超連結關係（用於 .rels）
+    /// 超連結關係（用於 .rels）。
+    ///
+    /// The hyperlink relationships of `word/_rels/document.xml.rels`. For a
+    /// document read from disk, `DocxReader` fills it with the source's
+    /// hyperlink rows (PsychQuant/ooxml-swift#246); the writer treats an
+    /// entry missing from here as a deleted relationship.
+    public var hyperlinkReferences: [HyperlinkReference] = []
     public var comments: CommentsCollection = CommentsCollection()   // 註解集合
     public var revisions: RevisionsCollection = RevisionsCollection() // 修訂集合
     public var footnotes: FootnotesCollection = FootnotesCollection() // 腳註集合
@@ -2107,11 +2113,20 @@ public struct WordDocument: Equatable {
     // MARK: - Hyperlink Operations
 
     /// 取得下一個可用的超連結關係 ID
+    ///
+    /// PsychQuant/ooxml-swift#246: this used to be a count
+    /// (`4 + headers + footers + images + hyperlinkReferences`), which knows
+    /// nothing about the ids a package read from disk already uses: with the
+    /// hyperlink relationships of the source now listed in
+    /// `hyperlinkReferences`, the count lands on one of them (or on an
+    /// unmanaged relationship such as theme / webSettings) as soon as the
+    /// source ids are not the dense run the count assumes. It now goes
+    /// through the same allocator as headers, footers and images, which
+    /// reserves every id of the source rels and of the typed model. For a
+    /// document built from scratch the first hyperlink is still `rId4`
+    /// (`rId5` when numbering exists) and later ones follow on.
     private var nextHyperlinkRelationshipId: String {
-        // 基本 ID 從 rId4 開始
-        let baseId = numbering.abstractNums.isEmpty ? 4 : 5
-        let usedCount = headers.count + footers.count + images.count + hyperlinkReferences.count
-        return "rId\(baseId + usedCount)"
+        return nextRelationshipId
     }
 
     /// 插入外部超連結
@@ -2322,7 +2337,15 @@ public struct WordDocument: Equatable {
     private mutating func removeHyperlinkRelTarget(rId: String, partKey: String) {
         switch partKey {
         case "word/document.xml":
-            hyperlinkReferences.removeAll { $0.relationshipId == rId }
+            // PsychQuant/ooxml-swift#246: two `<w:hyperlink>` elements of a
+            // document read from disk may share one relationship. The
+            // hyperlink has already been removed from the body at this
+            // point; the relationship goes only when no other body hyperlink
+            // still points at it, or the survivor would be left with an
+            // `r:id` nothing declares.
+            if !bodyHyperlinkUses(relationshipId: rId) {
+                hyperlinkReferences.removeAll { $0.relationshipId == rId }
+            }
         case "word/footnotes.xml":
             footnotes.relationships.relationships.removeAll { $0.id == rId }
         case "word/endnotes.xml":
@@ -2346,9 +2369,27 @@ public struct WordDocument: Equatable {
         // never gets cleaned up. Safe because rId scoping is per-part —
         // an orphan document.hyperlinkReferences entry for an rId that
         // matches a container's deleted rel is the migration case.
-        if partKey != "word/document.xml" {
+        //
+        // PsychQuant/ooxml-swift#246: only for a document that was not read
+        // from disk. For one that was, `hyperlinkReferences` now mirrors the
+        // hyperlink rows of its own `word/_rels/document.xml.rels`, and an
+        // entry with the same id as a header's deleted relationship is the
+        // body's own relationship in another part's id space — sweeping it
+        // would drop a row `word/document.xml` still points at.
+        if partKey != "word/document.xml" && preservedArchive == nil {
             hyperlinkReferences.removeAll { $0.relationshipId == rId }
         }
+    }
+
+    /// Whether a hyperlink of the main document part (`word/document.xml`,
+    /// including table cells and content controls) points at `rId`.
+    private func bodyHyperlinkUses(relationshipId rId: String) -> Bool {
+        var used = false
+        DocumentWalker.walkAllParagraphs(in: self) { para, partKey in
+            guard !used, partKey == DocumentWalker.bodyPartKey else { return }
+            used = para.hyperlinks.contains { $0.relationshipId == rId }
+        }
+        return used
     }
 
     // MARK: - §8.3 helpers (v0.19.5+ #56 R5 P1 #3)
