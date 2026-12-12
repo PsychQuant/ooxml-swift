@@ -179,9 +179,13 @@ final class UpdateAllFieldsIsolationSemanticsTests: XCTestCase {
 
     // MARK: - Dirty marking
 
-    func testOnlyPartsWhoseCachedValueChangedAreMarkedModified() {
+    func testFirstPassMarksRewrittenPartsAndSecondPassMarksNothing() {
         var doc = makeDocument()
+        doc.modifiedParts.removeAll()
         doc.updateAllFields(isolatePerContainer: true)
+        // First pass: the fixture's cached values are all stale, so the parts
+        // that hold them are marked.
+        XCTAssertFalse(doc.modifiedParts.isEmpty, "the first pass rewrote cached values")
         doc.modifiedParts.removeAll()
 
         // Second pass: every cached value is already right.

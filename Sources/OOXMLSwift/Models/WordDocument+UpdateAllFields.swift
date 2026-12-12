@@ -99,9 +99,10 @@ extension WordDocument {
         // `isTopLevel: false` for all container walks (matches body-side
         // semantic at line ~64: SDT/table-internal headings don't reset
         // chapter counters; same logic applies to container-internal headings).
-        // Each container instance gets a fresh `containerHeadingCount` dict —
-        // headers/footers may have their own outline that must not pollute
-        // body's chapter counter.
+        // Each header and each footer gets a fresh `containerHeadingCount`
+        // dict; the footnotes and the endnotes use one per family (see the
+        // two seeds below). Headers/footers may have their own outline that
+        // must not pollute body's chapter counter.
         var dirtyHeaderFiles: Set<String> = []
         for i in 0..<headers.count {
             var headerCounters: [String: Int] = isolatePerContainer ? [:] : counters
