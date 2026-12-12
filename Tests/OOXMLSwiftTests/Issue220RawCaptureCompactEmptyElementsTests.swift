@@ -115,11 +115,13 @@ final class Issue220RawCaptureCompactEmptyElementsTests: XCTestCase {
                        "all three math rPr blocks keep the source form: \(xml)")
     }
 
-    /// Other raw carriers on the same code path: tracked insertion wrapper,
-    /// smart tag, and a block-level content control's content.
+    /// Other raw carriers on the same code path: a smart tag, a tracked
+    /// insertion wrapper whose child is not a plain run, and a block-level
+    /// content control's content.
     func testOtherRawCarriersKeepEmptyElementsSelfClosing() throws {
         let body = "<w:p><w:r><w:t>甲</w:t></w:r>"
             + #"<w:smartTag w:uri="urn:x" w:element="e"><w:r><w:rPr><w:b/><w:rFonts w:ascii="Arial"/></w:rPr><w:t>乙</w:t></w:r></w:smartTag>"#
+            + #"<w:ins w:id="1" w:author="a"><w:smartTag w:uri="urn:x" w:element="f"><w:r><w:rPr><w:u w:val="single"/><w:strike/></w:rPr><w:t>丁</w:t></w:r></w:smartTag></w:ins>"#
             + "</w:p>"
             + #"<w:sdt><w:sdtPr><w:id w:val="7"/></w:sdtPr><w:sdtContent><w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:rPr><w:i/></w:rPr><w:t>丙</w:t></w:r></w:p></w:sdtContent></w:sdt>"#
         let url = try buildDocx(documentXML: document(body: body))
@@ -133,11 +135,14 @@ final class Issue220RawCaptureCompactEmptyElementsTests: XCTestCase {
         let xml = try writtenDocumentXML(doc)
         XCTAssertTrue(xml.contains("甲甲"), xml)
         XCTAssertTrue(xml.contains(#"<w:rPr><w:b/><w:rFonts w:ascii="Arial"/></w:rPr>"#), xml)
+        XCTAssertTrue(xml.contains(#"<w:rPr><w:u w:val="single"/><w:strike/></w:rPr>"#), xml)
+        XCTAssertTrue(xml.contains("丁"), xml)
         try assertNoExpandedEmptyElements(xml)
     }
 
-    /// An element that has content is untouched, including whitespace-only
-    /// text that must be preserved.
+    /// An element that has content is untouched (here text with an inner
+    /// space under `xml:space="preserve"`). Whitespace-only text is not
+    /// covered: whether Foundation keeps it differs between platforms.
     func testNonEmptyElementsAreUnchanged() throws {
         let url = try buildDocx(documentXML: document(
             body: #"<w:p><w:smartTag w:uri="urn:x" w:element="e"><w:r><w:t xml:space="preserve">a b</w:t></w:r></w:smartTag></w:p>"#))
