@@ -307,11 +307,26 @@ final class Issue95ScriptSlotDirectivesFailLoudlyTests: XCTestCase {
                        mentions: ["AAAA1111"])
     }
 
-    func testTwoDirectivesForOneSlotNameThrow() throws {
-        let original = try exportedScript()
-        let script = edit(original, "// @slot heading P2", "// @slot heading P2\n// @slot heading P1")
-        assertRejected(script, line: lineNumber(of: "// @slot heading P1", in: script),
-                       mentions: ["`heading`"])
+    /// One slot name may be bound to several paragraphs by separate
+    /// directives; every one of them takes the call-site value. This worked
+    /// before #95 and is not one of the silent failures the issue lists, so
+    /// it keeps working.
+    func testOneSlotNameOnTwoDirectivesFillsBothParagraphs() throws {
+        var log = threeFormLog()
+        log.append(.appendParagraph(in: nil, paragraph: ParagraphPayload(
+            text: "", paraId: "P3", indentFirstLineChars: 100)), source: .swift)
+        log.append(.setRuns(target: ElementID(rawString: "w14:paraId=P3"), runs: [
+            RunPayload(text: "別の見出し", bold: true),
+        ]), source: .swift)
+        var script = try ScriptExporter.exportSwift(log: log, slots: slots)
+        script = edit(script, "// @slot heading P2", "// @slot heading P2\n// @slot heading P3")
+        script = edit(script, "    heading: \"原見出し\",", "    heading: \"新見出し\",")
+        let ops = try ScriptImporter.parse(source: script).entries.map(\.op)
+        for paraId in ["P2", "P3"] {
+            XCTAssertTrue(ops.contains(.setRuns(target: ElementID(rawString: "w14:paraId=\(paraId)"), runs: [
+                RunPayload(text: "新見出し", bold: true),
+            ])), "\(paraId) takes the slot value: \(ops)")
+        }
     }
 
     func testDirectiveForAParagraphTheScriptDoesNotContainThrows() throws {

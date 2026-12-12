@@ -993,11 +993,9 @@ public enum ScriptImporter {
                     line: found.line, column: 1,
                     reason: "paragraph \(found.paraId) is already bound to slot `\(earlier.name)` by the \(earlier.spelling) directive on line \(earlier.line)")
             }
-            if let earlier = directives.first(where: { $0.name == found.name }) {
-                throw TranscodeError.unsupportedSyntax(
-                    line: found.line, column: 1,
-                    reason: "slot `\(found.name)` is already bound to paragraph \(earlier.paraId) by the \(earlier.spelling) directive on line \(earlier.line)")
-            }
+            // One slot name on several directives is allowed: each names its
+            // own paragraph and all of them take the same call-site value, as
+            // they did before #95.
             directives.append(found)
         }
         return directives

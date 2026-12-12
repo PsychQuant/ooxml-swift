@@ -11,7 +11,7 @@ All notable changes to ooxml-swift will be documented in this file.
 ### Fixed
 
 - **腳本匯入時，slot 指示行寫錯或對不上就報錯，不再略過**（#95）：`ScriptImporter.parse(source:)` 以前遇到下列情況都照常回傳結果，只是 slot 沒有套用；現在一律丟出 `TranscodeError.unsupportedSyntax`，附上行號與相關的 slot 名稱或 paraId。
-  - 指示行本身：`// @slot` 少了名稱或 paraId（`// @slot-raw` 原本就會報錯）；兩行指示行綁到同一個 paraId，或用了同一個 slot 名稱；`// @` 開頭但不是 `op`、`slot`、`slot-raw` 的行。`// @` 這個前綴保留給指示行，讀不懂就拒絕，不再當成一般註解。只寫 `// @op`、後面沒有 JSON 的行改丟 `malformedRawOp`。
+  - 指示行本身：`// @slot` 少了名稱或 paraId（`// @slot-raw` 原本就會報錯）；兩行指示行綁到同一個 paraId（同一個 slot 名稱綁到不同段落仍然可以，每個段落都套用同一個值）；`// @` 開頭但不是 `op`、`slot`、`slot-raw` 的行。`// @` 這個前綴保留給指示行，讀不懂就拒絕，不再當成一般註解。只寫 `// @op`、後面沒有 JSON 的行改丟 `malformedRawOp`。
   - 三處名稱要對得上：`makeDocument` 的每個參數都要有呼叫處的引數，並且要有 `// @slot`／`// @slot-raw` 指示行綁定它，或有段落內文引用它，否則報錯並寫出參數名；指示行寫的名稱、呼叫處的引數都必須是 `makeDocument` 的參數；參數或引數不可重複。
   - `// @slot` 指到的段落在腳本裡沒有可替換的文字（沒有該 paraId 的頂層 `appendParagraph`，也沒有帶 run 的 `setRuns`）時報錯，以前是原樣通過。
   - 匯出端同步修正一處，讓匯出的腳本符合上述規則：被指定為 slot 的段落如果是 `source: .word` 的單純段落，以前會輸出一個沒有任何東西使用的參數；現在改用 `// @slot` 指示行，沒有可替換文字時丟 `slotDesignationFailure`。其餘匯出結果不變，既有的正規腳本照常可以匯入。
