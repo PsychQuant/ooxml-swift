@@ -46,6 +46,35 @@ final class Issue26FieldParserNestedContainersTests: XCTestCase {
         "<w:hyperlink w:anchor=\"target\">\(inner)</w:hyperlink>"
     }
 
+    private static let beginRun = "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>"
+    private static let separateRun = "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>"
+    private static let endRun = "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>"
+
+    private func instructionRun(_ piece: String) -> String {
+        "<w:r><w:instrText xml:space=\"preserve\">\(piece)</w:instrText></w:r>"
+    }
+
+    /// A field whose instruction is split over several `<w:instrText>` runs,
+    /// as Word writes it after an edit inside the field code.
+    private func splitFieldRuns(_ pieces: [String], cached: String) -> String {
+        Self.beginRun + pieces.map(instructionRun).joined() + Self.separateRun
+            + "<w:r><w:t>\(cached)</w:t></w:r>" + Self.endRun
+    }
+
+    private func inlineSDT(_ inner: String, id: Int = 26) -> String {
+        "<w:sdt><w:sdtPr><w:id w:val=\"\(id)\"/></w:sdtPr><w:sdtContent>\(inner)</w:sdtContent></w:sdt>"
+    }
+
+    /// A paragraph built through the API whose only child is an inline
+    /// content control with the given content string.
+    private func paragraphWithControl(content: String) -> Paragraph {
+        var para = Paragraph()
+        para.contentControls = [
+            ContentControl(sdt: StructuredDocumentTag(id: 2603, tag: "seq"), content: content)
+        ]
+        return para
+    }
+
     private func makeDocx(paragraphs: [String]) throws -> URL {
         let body = paragraphs.map { "<w:p>\($0)</w:p>" }.joined()
         let documentXML = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
@@ -73,10 +102,11 @@ final class Issue26FieldParserNestedContainersTests: XCTestCase {
     /// Reads a one-paragraph document and returns that paragraph.
     private func readParagraph(_ inner: String) throws -> Paragraph {
         let doc = try DocxReader.read(from: makeDocx(paragraphs: [inner]))
-        guard case .paragraph(let paragraph) = try XCTUnwrap(doc.body.children.first) else {
-            throw XCTSkip("fixture did not produce a paragraph")
-        }
-        return paragraph
+        let first = try XCTUnwrap(doc.body.children.first, "the reader returned no body child")
+        var paragraph: Paragraph?
+        if case .paragraph(let read) = first { paragraph = read }
+        // A reader regression must fail the test, not skip it.
+        return try XCTUnwrap(paragraph, "the reader did not return a paragraph: \(first)")
     }
 
     private func sequenceIdentifier(_ field: ParsedField) -> String? {
@@ -197,6 +227,181 @@ final class Issue26FieldParserNestedContainersTests: XCTestCase {
         let fields = FieldParser.parse(paragraph: para)
         XCTAssertEqual(fields.map(\.instrText), [" SEQ Figure \\* ARABIC ", " SEQ Table \\* ARABIC "])
         XCTAssertEqual(fields.map(\.location), [.contentControl(index: 0), .contentControl(index: 0)])
+    }
+
+    // MARK: - Inline content control: one result per field, not per instrText
+
+    func testInstructionSplitOverSeveralRunsInAnInlineSDTIsOneField() throws {
+        let para = try readParagraph(
+            textRun("Figure ") + inlineSDT(splitFieldRuns([" SEQ Figure ", "\\* ARABIC "], cached: "9"))
+        )
+        XCTAssertEqual(para.contentControls.count, 1, "fixture: the reader types the inline SDT")
+
+        let fields = FieldParser.parse(paragraph: para)
+        XCTAssertEqual(fields.map(\.instrText), [" SEQ Figure \\* ARABIC "])
+        let field = try XCTUnwrap(fields.first)
+        XCTAssertEqual(sequenceIdentifier(field), "Figure")
+        XCTAssertEqual(field.location, .contentControl(index: 0))
+        XCTAssertEqual(field.startRunIdx, -1)
+        XCTAssertEqual(field.endRunIdx, -1)
+        XCTAssertNil(field.cachedResultRunIdx)
+    }
+
+    func testTwoSplitFieldsInOneInlineSDTAreTwoFields() throws {
+        let para = try readParagraph(inlineSDT(
+            splitFieldRuns([" SEQ Figure ", "\\* ARABIC "], cached: "1")
+                + textRun(" and ")
+                + splitFieldRuns([" SEQ ", "Table", " \\* ARABIC "], cached: "2")
+        ))
+
+        let fields = FieldParser.parse(paragraph: para)
+        XCTAssertEqual(fields.map(\.instrText), [" SEQ Figure \\* ARABIC ", " SEQ Table \\* ARABIC "])
+        XCTAssertEqual(fields.compactMap(sequenceIdentifier), ["Figure", "Table"])
+    }
+
+    /// A field nested in another field's span is its own field: its pieces
+    /// do not join the outer instruction, and the outer pieces on both sides
+    /// of it stay one instruction. The outer field comes first (it begins
+    /// first).
+    func testFieldNestedInAnotherFieldInAnInlineSDTIsItsOwnField() throws {
+        let nested = splitFieldRuns([" SEQ Figure ", "\\* ARABIC "], cached: "3")
+        let para = try readParagraph(inlineSDT(
+            Self.beginRun + instructionRun(" IF ") + nested + instructionRun(" = 3 yes no ")
+                + Self.separateRun + "<w:r><w:t>yes</w:t></w:r>" + Self.endRun
+        ))
+
+        let fields = FieldParser.parse(paragraph: para)
+        XCTAssertEqual(fields.map(\.instrText), [" IF  = 3 yes no ", " SEQ Figure \\* ARABIC "])
+        XCTAssertEqual(fields.map(\.location), [.contentControl(index: 0), .contentControl(index: 0)])
+        XCTAssertEqual(fields.compactMap(sequenceIdentifier), ["Figure"])
+    }
+
+    /// `<w:instrText>` that no begin…end span encloses keeps the rule of a
+    /// baked run: one result per element.
+    func testInstrTextOutsideAnyFieldCharSpanInAContentControlIsOneResultPerElement() {
+        let stray = "<w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:instrText> NUMPAGES </w:instrText></w:r>"
+        XCTAssertEqual(
+            FieldParser.parse(paragraph: paragraphWithControl(content: stray)).map(\.instrText),
+            [" PAGE ", " NUMPAGES "]
+        )
+
+        // A span and a stray element side by side, in document order.
+        let mixed = "<w:r><w:instrText> PAGE </w:instrText></w:r>"
+            + splitFieldRuns([" SEQ Figure ", "\\* ARABIC "], cached: "1")
+            + "<w:r><w:instrText> NUMPAGES </w:instrText></w:r>"
+        XCTAssertEqual(
+            FieldParser.parse(paragraph: paragraphWithControl(content: mixed)).map(\.instrText),
+            [" PAGE ", " SEQ Figure \\* ARABIC ", " NUMPAGES "]
+        )
+    }
+
+    /// A `begin` whose `end` is not in the control's content is not a span:
+    /// its pieces are reported one per element, as before.
+    func testBeginWithoutEndInAContentControlKeepsOneResultPerElement() {
+        let unclosed = Self.beginRun + instructionRun(" SEQ Figure ") + instructionRun("\\* ARABIC ")
+        XCTAssertEqual(
+            FieldParser.parse(paragraph: paragraphWithControl(content: unclosed)).map(\.instrText),
+            [" SEQ Figure ", "\\* ARABIC "]
+        )
+    }
+
+    // MARK: - Self-closing <w:instrText/> carries no instruction text
+
+    private static let emptyInstructionRun = "<w:r><w:instrText xml:space=\"preserve\"/></w:r>"
+
+    /// Inline content control content.
+    func testSelfClosingInstrTextInAContentControlDoesNotSwallowWhatFollows() {
+        let content = Self.beginRun + Self.emptyInstructionRun + instructionRun(" SEQ Figure \\* ARABIC ")
+            + Self.separateRun + "<w:r><w:t>1</w:t></w:r>" + Self.endRun
+        let fields = FieldParser.parse(paragraph: paragraphWithControl(content: content))
+        XCTAssertEqual(fields.map(\.instrText), [" SEQ Figure \\* ARABIC "])
+        XCTAssertEqual(fields.compactMap(sequenceIdentifier), ["Figure"])
+
+        // Outside a span, and with nothing but a self-closing element.
+        let stray = "<w:r><w:instrText/></w:r><w:r><w:t>text</w:t></w:r>"
+            + "<w:r><w:instrText> PAGE </w:instrText></w:r>"
+        XCTAssertEqual(
+            FieldParser.parse(paragraph: paragraphWithControl(content: stray)).map(\.instrText),
+            [" PAGE "]
+        )
+        let onlyEmpty = Self.beginRun + "<w:r><w:instrText/></w:r>" + Self.endRun
+        XCTAssertEqual(FieldParser.parse(paragraph: paragraphWithControl(content: onlyEmpty)), [])
+    }
+
+    /// Baked form: the whole field in one `Run.rawXML`.
+    func testSelfClosingInstrTextInABakedRunDoesNotSwallowWhatFollows() {
+        var run = Run(text: "")
+        run.rawXML = Self.beginRun + Self.emptyInstructionRun + instructionRun(" SEQ Figure \\* ARABIC ")
+            + Self.separateRun + "<w:r><w:t>1</w:t></w:r>" + Self.endRun
+        var para = Paragraph()
+        para.runs = [run]
+
+        let fields = FieldParser.parse(paragraph: para)
+        XCTAssertEqual(fields.map(\.instrText), [" SEQ Figure \\* ARABIC "])
+        XCTAssertEqual(fields.compactMap(sequenceIdentifier), ["Figure"])
+        XCTAssertEqual(fields.map(\.startRunIdx), [0])
+        XCTAssertEqual(fields.map(\.location), [.paragraphRun])
+
+        // An element whose name only starts with `instrText` is not one.
+        run.rawXML = Self.beginRun + "<w:r><w:instrTextFoo>x</w:instrTextFoo></w:r>"
+            + instructionRun(" SEQ Table \\* ARABIC ")
+            + Self.separateRun + "<w:r><w:t>1</w:t></w:r>" + Self.endRun
+        para.runs = [run]
+        XCTAssertEqual(FieldParser.parse(paragraph: para).map(\.instrText), [" SEQ Table \\* ARABIC "])
+    }
+
+    /// Canonical form: one fldChar per run, the instruction run carrying a
+    /// self-closing element ahead of the real one.
+    func testSelfClosingInstrTextInACanonicalRunDoesNotSwallowWhatFollows() {
+        func rawRun(_ rawXML: String, text: String = "") -> Run {
+            var run = Run(text: text)
+            run.rawXML = rawXML
+            return run
+        }
+        var para = Paragraph()
+        para.runs = [
+            rawRun("<w:fldChar w:fldCharType=\"begin\"/>"),
+            rawRun("<w:instrText xml:space=\"preserve\"/>"
+                + "<w:instrText xml:space=\"preserve\"> SEQ Figure \\* ARABIC </w:instrText>"),
+            rawRun("<w:fldChar w:fldCharType=\"separate\"/>"),
+            rawRun("<w:t>1</w:t>", text: "1"),
+            rawRun("<w:fldChar w:fldCharType=\"end\"/>"),
+        ]
+
+        let fields = FieldParser.parse(paragraph: para)
+        XCTAssertEqual(fields.map(\.instrText), [" SEQ Figure \\* ARABIC "])
+        XCTAssertEqual(fields.compactMap(sequenceIdentifier), ["Figure"])
+        XCTAssertEqual(fields.map(\.startRunIdx), [0])
+        XCTAssertEqual(fields.map(\.endRunIdx), [4])
+        XCTAssertEqual(fields.map(\.cachedResultRunIdx), [3])
+    }
+
+    // MARK: - A field that straddles a container
+
+    /// Pins CURRENT behaviour, it does not state what is wanted: a field
+    /// that begins and ends in direct runs and has its result run inside a
+    /// `<w:hyperlink>` is reported once, as a direct-run field, with no
+    /// cached result run (the result is not in `Paragraph.runs`); the
+    /// hyperlink reports nothing.
+    func testFieldWithItsResultInsideAHyperlinkIsADirectRunFieldWithoutCachedRun() throws {
+        let para = try readParagraph(
+            Self.beginRun + instructionRun(" SEQ Figure \\* ARABIC ") + Self.separateRun
+                + hyperlink("<w:r><w:t>7</w:t></w:r>")
+                + Self.endRun
+        )
+        XCTAssertEqual(para.runs.count, 4, "fixture: begin, instruction, separate, end")
+        XCTAssertEqual(para.hyperlinks.count, 1)
+        XCTAssertEqual(para.hyperlinks[0].runs.map(\.text), ["7"])
+
+        let fields = FieldParser.parse(paragraph: para)
+        XCTAssertEqual(fields.count, 1)
+        let field = try XCTUnwrap(fields.first)
+        XCTAssertEqual(field.instrText, " SEQ Figure \\* ARABIC ")
+        XCTAssertEqual(sequenceIdentifier(field), "Figure")
+        XCTAssertEqual(field.location, .paragraphRun)
+        XCTAssertEqual(field.startRunIdx, 0)
+        XCTAssertEqual(field.endRunIdx, 3)
+        XCTAssertNil(field.cachedResultRunIdx)
     }
 
     // MARK: - Mixed paragraphs
