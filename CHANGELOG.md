@@ -8,6 +8,14 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **寫出的 part 用到 `w14:` 這類前綴、根元素卻沒有宣告時，寫出前在根元素補上 `xmlns` 宣告**（#90）：來源的 `document.xml` 根元素沒有 `xmlns:w14`（pandoc、python-docx、LibreOffice 產生的檔案常見）時，`appendParagraph` 走 op-log 路徑新增的段落帶 `w14:paraId`，存出的 `document.xml` 命名空間不合法（expat 回報 unbound prefix）。以 `golden-corpus/vml-rich.docx` 重現：讀檔、`appendParagraph`、存檔，新段落有 `w14:paraId`，根元素沒有宣告。同一類問題另有三處：API 建立的頁首、頁尾放進帶 `w14:paraId` 的段落；文件根元素的補宣告判斷看不到巢狀表格裡的段落；也看不到 raw block element 的 XML。
+  - 現在由同一個 helper（`NamespaceDeclarationRepair`）在寫出前檢查序列化後的內容：元素名或屬性名用到的前綴，在使用處沒有任何宣告，而且是 `WordDocument.standardWordNamespaces` 已知的前綴（`w14`、`w15`、`mc`、`wp`、`a`、`pic`、`m`、`v`、`o`、`w10` 等）時，在根元素最後一個 `xmlns` 宣告後面補上。套用位置：`DocxWriter` 寫出的每個 XML part（typed writer、保留來源根元素的 surgical writer、op-log 更新過的 tree 都經過同一處）；`writeAuthoringPackage` 的 `document.xml`、`styles.xml`、`comments.xml`；`Header`、`Footer`、`FootnotesCollection`、`EndnotesCollection` 的 `toXML()`。
+  - 判斷依解析後的結構，不是字串比對：文字內容、屬性值、註解裡的「w14:」不算使用；前綴已在較內層元素宣告（surgical writer 與 graft 路徑宣告在段落本身）也不算缺漏。沒有缺漏的 part 位元組不變；根元素已有宣告時不會重複加；`mc:Ignorable` 不新增也不修改。
+  - **行為改變**：來源檔本身就有未宣告的前綴時，該 part 被重寫的那次存檔會順帶補上宣告。overlay 模式下沒有改動的 part 仍原樣保留。
+  - 已知限制：表裡沒有的前綴（`w16cid`、`w16se`、`wp14` 等）不會補；宣告只加在寫出的位元組上，記憶體中的 tree 不變；`getAllParagraphs()` 的走訪範圍不變（仍不進巢狀表格）。
+
 ## [3.22.0] - 2026-11-10
 
 ### Fixed

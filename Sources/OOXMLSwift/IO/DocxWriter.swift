@@ -415,7 +415,7 @@ public struct DocxWriter {
             let fileURL = tempDir.appendingPathComponent(part)
             try FileManager.default.createDirectory(
                 at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try XmlTreeWriter.serialize(tree).write(to: fileURL)
+            try NamespaceDeclarationRepair.serialize(tree).write(to: fileURL)
         }
         // Use the caller's freshness flags: the local typed-to-tree bridge
         // above must not disguise a typed style edit as an authoritative op.
@@ -430,7 +430,14 @@ public struct DocxWriter {
     ///   (parse -> xmlTrees[part] -> mark fresh) and re-emit from the tree.
     /// Either way the bytes that reach the package come out of
     /// XmlTreeWriter.serialize and the local document copy's tree matches
-    /// what was written.
+    /// what was written, except for the one thing
+    /// `NamespaceDeclarationRepair` adds on the way out
+    /// (PsychQuant/ooxml-swift#90): an `xmlns:*` declaration on the root
+    /// start tag for a prefix the part uses and nothing binds. This is the
+    /// chokepoint for every part written here, whichever path produced it:
+    /// the typed writers, the surgical document writer (source root tag
+    /// kept) and a reducer-refreshed tree (an appended paragraph carries
+    /// `w14:paraId` whether or not the source root declared `w14`).
     private static func finalizePartFromTree(
         _ part: String, document: inout WordDocument, tempDir: URL
     ) throws {
@@ -438,7 +445,7 @@ public struct DocxWriter {
         if document.treeFreshParts.contains(part), let tree = document.xmlTrees[part] {
             try FileManager.default.createDirectory(
                 at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try XmlTreeWriter.serialize(tree).write(to: fileURL)
+            try NamespaceDeclarationRepair.serialize(tree).write(to: fileURL)
             return
         }
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
@@ -446,7 +453,7 @@ public struct DocxWriter {
         let tree = try XmlTreeReader.parse(bytes)
         document.xmlTrees[part] = tree
         document.treeFreshParts.insert(part)
-        try XmlTreeWriter.serialize(tree).write(to: fileURL)
+        try NamespaceDeclarationRepair.serialize(tree).write(to: fileURL)
     }
 
     /// v1.0 task 6.2 — the tree is the ONLY write path. Every XML part a
@@ -461,7 +468,7 @@ public struct DocxWriter {
             guard FileManager.default.fileExists(atPath: fileURL.path) else { continue }
             let bytes = try Data(contentsOf: fileURL)
             let tree = try XmlTreeReader.parse(bytes)
-            try XmlTreeWriter.serialize(tree).write(to: fileURL)
+            try NamespaceDeclarationRepair.serialize(tree).write(to: fileURL)
         }
     }
 
@@ -1307,6 +1314,11 @@ public struct DocxWriter {
         // authoring chokepoints now stamp w14:paraId — emitting that without
         // the declaration reproduces the v3.12.0 "unbound prefix" failure
         // mode. Augment the declaration only; paragraphs are never backfilled.
+        // This guard only sees paragraphs `getAllParagraphs()` reaches (not
+        // nested tables, not raw block elements; PsychQuant/ooxml-swift#90).
+        // It stays because it puts the declaration in the tag's sorted
+        // position for the case it sees; whatever it misses is declared by
+        // `NamespaceDeclarationRepair` in `finalizePartFromTree`.
         var rootAttrs = document.documentRootAttributes
         if !rootAttrs.isEmpty, rootAttrs["xmlns:w14"] == nil,
            document.getAllParagraphs().contains(where: { $0.w14ParaId != nil || $0.w14TextId != nil }) {

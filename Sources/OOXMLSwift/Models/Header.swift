@@ -164,7 +164,9 @@ extension Header {
             xml += "<w:p/>"
         }
         xml += "</w:hdr>"
-        return xml
+        // PsychQuant/ooxml-swift#90: a child may use a prefix the root does
+        // not declare (a caller-preset `w14:paraId` under the default root).
+        return NamespaceDeclarationRepair.declaringUnboundPrefixes(in: xml)
     }
 
     /// 轉換為含頁碼的頁首 XML
