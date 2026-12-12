@@ -506,6 +506,12 @@ public struct DocxReader {
                 document.evenAndOddHeaders = settingsRoot.children.contains {
                     $0.kind == .element && $0.localName == "evenAndOddHeaders" && $0.settingsOnOffValue
                 }
+                // #113: `<w:documentProtection>` is read into the typed
+                // model. Through the storage, not the public setter: reading
+                // must not mark settings.xml dirty.
+                document.documentProtectionStorage = settingsRoot.children
+                    .first { $0.kind == .element && $0.localName == DocumentProtection.settingsElementName }
+                    .map(DocumentProtection.init(settingsElement:))
             }
         }
     }
