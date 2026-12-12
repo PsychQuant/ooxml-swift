@@ -6251,14 +6251,27 @@ extension WordDocument {
     ///
     /// Any other content is text the writer escapes. It cannot change the
     /// structure of `document.xml` and is not parsed; it keeps the literal
-    /// check it always had (`literalStructuralName`).
+    /// check it always had (`literalStructuralName`). One shape of it is still
+    /// refused with `parseError`: content that starts with an end tag.
     private static func disallowedElement(in xml: String, rootAttributes: [String: String]) throws -> String? {
         let trimmed = xml.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("<?xml") {
             return "<?xml"
         }
         guard ContentControl.isMarkupContent(xml) else {
-            return literalStructuralName(in: xml)
+            if let name = literalStructuralName(in: xml) {
+                return name
+            }
+            // Content that opens with an end tag can only be a fragment cut in
+            // the wrong place (the issue's own example, `</w:p><w:p>`). The
+            // writer would escape it into visible text, which no caller means,
+            // so it is refused like any other unbalanced fragment.
+            if trimmed.hasPrefix("</") {
+                throw WordError.parseError(
+                    "content XML could not be parsed as a well-formed fragment "
+                    + "(unbalanced tags or other malformed markup): the content starts with an end tag")
+            }
+            return nil
         }
         let wrapped = contentFragmentContextOpenTag(rootAttributes) + xml + "</w:document>"
         let scanner = ContentFragmentScanner()

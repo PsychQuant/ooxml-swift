@@ -369,7 +369,6 @@ final class Issue254ContentControlNamespaceCheckTests: XCTestCase {
     /// `document.xml`, and it is accepted as in 3.22.0.
     func testContentThatDoesNotStartWithAWElementIsWrittenAsText() throws {
         let cases = [
-            "</w:p><w:p>",
             " <w:p><w:r><w:t>x</w:t></w:r></w:p>",
             "<x:r xmlns:x=\"\(Self.transitional)\"><x:t>x</x:t></x:r>",
             "<zz:thing/>",
@@ -386,6 +385,24 @@ final class Issue254ContentControlNamespaceCheckTests: XCTestCase {
             let written = xml[start...].dropLast(close.count)
             XCTAssertFalse(written.contains("<"), "\(text): \(xml)")
             XCTAssertTrue(written.contains("&lt;"), "\(text): \(xml)")
+        }
+    }
+
+    /// The issue's own example: content that starts with an end tag. The
+    /// writer would escape it into visible text, so `document.xml` would stay
+    /// well-formed, but it can only be a fragment cut in the wrong place and
+    /// is refused, and nothing is stored.
+    func testContentStartingWithAnEndTagIsRejected() {
+        for text in ["</w:p><w:p>", "  </w:p><w:p>", "</w:r>", "</x:anything>"] {
+            XCTAssertFalse(ContentControl.isMarkupContent(text), text)
+            var doc = makeDoc()
+            XCTAssertThrowsError(try doc.replaceContentControlContent(id: 100000, contentXML: text), text) { error in
+                guard case WordError.parseError(let message) = error else {
+                    return XCTFail("expected parseError, got \(error)")
+                }
+                XCTAssertTrue(message.contains("end tag"), message)
+            }
+            XCTAssertEqual(content(of: doc), Self.original, text)
         }
     }
 

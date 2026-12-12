@@ -15,7 +15,7 @@ All notable changes to ooxml-swift will be documented in this file.
   - 片段放進一個合成的外層元素再做 namespace-aware 解析。外層的 namespace 宣告取自 writer 替這份文件寫出的 `<w:document>` open tag：`documentRootAttributes` 裡所有的 `xmlns` 與 `xmlns:*`，加上 root 沒有宣告時 writer 一定會補的 `w`（transitional 的 WordprocessingML namespace）與 `r`。
   - 結構元素是 local name 為 `sdt`、`body`、`sectPr`，而且符合下列任一條件的元素：namespace 是 WordprocessingML（transitional 或 strict），不論用哪個 prefix；或者字面上寫成 `w:` prefix，不論 `w` 綁到哪個 namespace。這種元素不論在哪一層都丟 `WordError.disallowedElement`。保留字面 `w:` 這一條，是因為本套件的 reader 只看 local name 辨認元素，`<w:sdt xmlns:w="urn:…">` 寫進去之後，下次讀回來就是一個巢狀的內容控制項。錯誤裡的名稱維持 `w:sdt`、`w:body`、`w:sectPr`，回報的是文件順序上的第一個。開頭的 XML 宣告仍然回 `disallowedElement("<?xml")`。
   - 片段解析失敗丟既有的 `WordError.parseError`，沒有新增 error case：不平衡的標籤、寫出後的 root 與片段都沒有宣告的 prefix、不合法的限定名稱（例如 `w:a:b`）、片段中間的 XML 宣告、未定義的 entity。prefix 沒有宣告時，訊息會寫出是哪一個 prefix，呼叫端要在片段裡自己宣告。
-  - 純文字不做 XML 解析：`Tom & Jerry`、`a < b` 這類內容和以前一樣收下，寫出時由 writer 跳脫。文字裡出現 `<w:sdt`、`<w:body`、`<w:sectPr` 字樣時，和以前一樣回 `disallowedElement`。不是以 `<w:` 開頭的標記（開頭有空白、以結束標籤開頭、第一個元素用別的 prefix）對 writer 來說也是文字，會被跳脫成看得見的文字，不會破壞 `document.xml`，所以照舊收下；要寫入標記，內容必須以 `<w:` 開頭。
+  - 純文字不做 XML 解析：`Tom & Jerry`、`a < b` 這類內容和以前一樣收下，寫出時由 writer 跳脫。文字裡出現 `<w:sdt`、`<w:body`、`<w:sectPr` 字樣時，和以前一樣回 `disallowedElement`。不是以 `<w:` 開頭的標記（開頭有空白、第一個元素用別的 prefix）對 writer 來說也是文字，會被跳脫成看得見的文字，不會破壞 `document.xml`，所以照舊收下；要寫入標記，內容必須以 `<w:` 開頭。唯一的例外是以結束標籤開頭的內容（例如 `</w:p><w:p>`）：那只可能是切錯位置的片段，現在回 `parseError`，不再被當成文字寫進去。
   - **行為改變**（只發生在以 `<w:` 開頭的片段）：
     - `w:sdtPr`、`w:sdtContent`、`w:sdtEndPr`、`w:bodyDiv` 這類只是名稱開頭相同的元素不再被誤擋；註解、CDATA、文字、屬性值裡出現的 `<w:sdt` 也不再被當成元素。
     - 過去會被收下的不平衡片段與未宣告 prefix 的片段現在被拒絕，那種片段寫進文件本來就不是 well-formed。
