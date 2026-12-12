@@ -125,7 +125,9 @@ extension WordDocument {
             guard let docTree = xmlTrees["word/document.xml"] else {
                 throw WordError.parseError("authoring package requires a word/document.xml tree")
             }
-            try write(try XmlTreeWriter.serialize(docTree), "word/document.xml")
+            // PsychQuant/ooxml-swift#90: an appended paragraph carries
+            // `w14:paraId` whether or not the source root declared `w14`.
+            try write(try NamespaceDeclarationRepair.serialize(docTree), "word/document.xml")
         }
 
         // word/styles.xml — from the tree unless carried verbatim.
@@ -133,11 +135,11 @@ extension WordDocument {
         let hasComments = xmlTrees["word/comments.xml"] != nil
             || carriedParts["word/comments.xml"] != nil
         if carriedParts["word/styles.xml"] == nil, let stylesTree = xmlTrees["word/styles.xml"] {
-            try write(try XmlTreeWriter.serialize(stylesTree), "word/styles.xml")
+            try write(try NamespaceDeclarationRepair.serialize(stylesTree), "word/styles.xml")
         }
         if carriedParts["word/comments.xml"] == nil,
            let commentsTree = xmlTrees["word/comments.xml"] {
-            try write(try XmlTreeWriter.serialize(commentsTree), "word/comments.xml")
+            try write(try NamespaceDeclarationRepair.serialize(commentsTree), "word/comments.xml")
         }
 
         // [Content_Types].xml — synthesized only if not carried verbatim.
