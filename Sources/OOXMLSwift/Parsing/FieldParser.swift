@@ -17,6 +17,10 @@ import Foundation
 // single `Run.rawXML`. FieldParser accepts both forms:
 //   (a) the 5 runs as 5 separate elements in `paragraph.runs`, OR
 //   (b) one run whose `rawXML` contains the full 5-run block.
+//
+// PsychQuant/ooxml-swift#26: the same scan also covers the runs of a
+// `<w:hyperlink>` and of an `<mc:AlternateContent>` fallback, `<w:fldSimple>`
+// and inline content controls; `ParsedField.location` tells them apart.
 
 /// Value layer for a parsed field — one case per recognized `FieldCode` type
 /// plus `.unknown` for graceful fallback.
@@ -51,6 +55,37 @@ extension ParsedFieldValue: Equatable {
     }
 }
 
+/// Where in its paragraph a parsed field lives (PsychQuant/ooxml-swift#26).
+///
+/// A field's runs are not always direct children of `<w:p>`. The run indices
+/// of a `ParsedField` are relative to the run array its location names, so a
+/// caller that rewrites runs MUST check the location first: only
+/// `.paragraphRun` indices point into `Paragraph.runs`.
+public enum ParsedFieldLocation: Equatable {
+    /// Direct `<w:r>` children of the paragraph. Run indices point into
+    /// `Paragraph.runs`.
+    case paragraphRun
+    /// Runs inside `<w:hyperlink>`. Run indices point into
+    /// `Paragraph.hyperlinks[hyperlinkIndex].runs`.
+    case hyperlinkRun(hyperlinkIndex: Int)
+    /// A `<w:fldSimple>`: `Paragraph.fieldSimples[index]`. The field has no
+    /// `fldChar` runs, so `startRunIdx` and `endRunIdx` are `-1`;
+    /// `cachedResultRunIdx` points into `fieldSimples[index].runs` (the
+    /// rendered result), `nil` when no run there carries text.
+    case fieldSimple(index: Int)
+    /// Runs inside the `<mc:Fallback>` of an `<mc:AlternateContent>`. Run
+    /// indices point into
+    /// `Paragraph.alternateContents[alternateContentIndex].fallbackRuns`.
+    /// `<mc:Choice>` is not parsed: it renders the same content, and
+    /// reporting both branches would count one field twice.
+    case alternateContentFallbackRun(alternateContentIndex: Int)
+    /// Inside the inline content control `Paragraph.contentControls[index]`,
+    /// or inside a content control nested in it. The content is stored as an
+    /// XML string, not as runs, so `startRunIdx` and `endRunIdx` are `-1` and
+    /// `cachedResultRunIdx` is `nil`.
+    case contentControl(index: Int)
+}
+
 /// One recognized field span inside a paragraph, with run-index location info
 /// so CRUD tools can modify specific runs.
 public struct ParsedField: Equatable {
@@ -60,42 +95,77 @@ public struct ParsedField: Equatable {
             && lhs.cachedResultRunIdx == rhs.cachedResultRunIdx
             && lhs.instrText == rhs.instrText
             && lhs.field == rhs.field
+            && lhs.location == rhs.location
     }
 
-    /// Index of the run containing `<w:fldChar fldCharType="begin">`.
+    /// Index of the run containing `<w:fldChar fldCharType="begin">`, in the
+    /// run array named by `location` (`-1` where the location has none).
     public let startRunIdx: Int
-    /// Index of the run containing `<w:fldChar fldCharType="end">`.
+    /// Index of the run containing `<w:fldChar fldCharType="end">`, in the
+    /// run array named by `location` (`-1` where the location has none).
     public let endRunIdx: Int
-    /// Index of the run containing `<w:t>cached</w:t>` between separate and end.
+    /// Index of the run containing `<w:t>cached</w:t>` between separate and
+    /// end, in the run array named by `location`.
     /// May be `nil` if the field has no cached result run.
     public let cachedResultRunIdx: Int?
     /// Raw instrText string (without the enclosing `<w:instrText>` tags).
     public let instrText: String
     /// Parsed field value, dispatched from instrText.
     public let field: ParsedFieldValue
+    /// Which part of the paragraph holds this field, and therefore which run
+    /// array the three indices above refer to.
+    public let location: ParsedFieldLocation
 
     public init(
         startRunIdx: Int,
         endRunIdx: Int,
         cachedResultRunIdx: Int?,
         instrText: String,
-        field: ParsedFieldValue
+        field: ParsedFieldValue,
+        location: ParsedFieldLocation = .paragraphRun
     ) {
         self.startRunIdx = startRunIdx
         self.endRunIdx = endRunIdx
         self.cachedResultRunIdx = cachedResultRunIdx
         self.instrText = instrText
         self.field = field
+        self.location = location
     }
 }
 
 public enum FieldParser {
 
-    /// Parse all field spans in the given paragraph's runs. Returns one
+    /// Parse all field spans in the given paragraph. Returns one
     /// `ParsedField` per recognized field. Unknown field types produce
     /// `.unknown(instrText:)` cases — callers never lose data.
     ///
-    /// Two-phase scan (PsychQuant/che-word-mcp#271):
+    /// Besides the paragraph's direct runs, fields are reported from the four
+    /// places a field's runs can sit one level down (PsychQuant/ooxml-swift#26):
+    /// `<w:hyperlink>` runs, `<w:fldSimple>`, the `<mc:Fallback>` runs of
+    /// `<mc:AlternateContent>` and inline content controls (`<w:sdt>`).
+    /// `ParsedField.location` says which; the run indices of a field are
+    /// relative to that location's run array (see `ParsedFieldLocation`).
+    ///
+    /// Order, two cases. In both, the direct-run fields are found by walking
+    /// `Paragraph.runs` in array order.
+    /// - The paragraph has no hyperlink, no `fldSimple`, no AlternateContent
+    ///   and no inline content control: the direct-run fields are returned
+    ///   as found, in `Paragraph.runs` array order (the pre-#26 result).
+    ///   `DocxReader` appends runs in source order, so for a paragraph as
+    ///   read this is also the order `Paragraph.toXML()` emits. The two can
+    ///   differ once a caller inserts or moves runs: the writer emits a run
+    ///   that has no source position after the positioned ones, wherever it
+    ///   sits in the array.
+    /// - The paragraph has at least one of those four containers, with or
+    ///   without a field in it: the order `Paragraph.toXML()` emits the
+    ///   children. Children the reader gave a source position come first, by
+    ///   position; children built through the API (no position) follow. A
+    ///   direct-run field sits where its `begin` run does. Fields inside one
+    ///   container keep their order in it. One exception: children of
+    ///   different kinds that share one position (the reader never produces
+    ///   that) are not guaranteed to come in the writer's order.
+    ///
+    /// Two-phase scan of each run array (PsychQuant/che-word-mcp#271):
     /// - **Phase 1 (baked form)**: scan runs whose rawXML contains BOTH
     ///   `"fldChar"` AND `"instrText"` — this is the v2.0.0 convention where
     ///   `wrapCaptionSequenceFields` and `Field.toFieldXML()` produce a single
@@ -106,15 +176,87 @@ public enum FieldParser {
     ///   produces this form when re-reading any docx (including our own
     ///   `wrapCaptionSequenceFields` output after Writer→Reader roundtrip).
     public static func parse(paragraph: Paragraph) -> [ParsedField] {
+        let runs = paragraph.runs
+        let directFields = parseRuns(runs, location: .paragraphRun)
+
+        // Nothing but direct runs: the common case, and the pre-#26 result.
+        if paragraph.hyperlinks.isEmpty, paragraph.fieldSimples.isEmpty,
+           paragraph.alternateContents.isEmpty, paragraph.contentControls.isEmpty {
+            return directFields
+        }
+
+        // One entry per paragraph child that holds fields, with the child's
+        // source position. A direct-run field sits where its begin run does.
+        typealias Surface = (position: Int?, fields: [ParsedField])
+        let directSurfaces: [Surface] = directFields.map { field in
+            (runs.indices.contains(field.startRunIdx) ? runs[field.startRunIdx].position : nil, [field])
+        }
+        let controlSurfaces: [Surface] = paragraph.contentControls.enumerated().map { index, control in
+            (control.position, parseContentControl(control, location: .contentControl(index: index)))
+        }
+
+        // Children without a source position are emitted after the positioned
+        // ones, in this fixed order; content controls go ahead of the runs
+        // only on the writer's sort-by-position path.
+        var surfaces: [Surface] = []
+        let controlsFirst = paragraph.hasSourcePositionedChildren
+        if controlsFirst { surfaces += controlSurfaces }
+        surfaces += directSurfaces
+        if !controlsFirst { surfaces += controlSurfaces }
+        for (index, hyperlink) in paragraph.hyperlinks.enumerated() {
+            surfaces.append((
+                hyperlink.position,
+                parseRuns(hyperlink.runs, location: .hyperlinkRun(hyperlinkIndex: index))
+            ))
+        }
+        for (index, fieldSimple) in paragraph.fieldSimples.enumerated() {
+            surfaces.append((fieldSimple.position, [ParsedField(
+                startRunIdx: -1,
+                endRunIdx: -1,
+                cachedResultRunIdx: fieldSimple.runs.firstIndex(where: { !$0.text.isEmpty }),
+                instrText: fieldSimple.instr,
+                field: dispatchParse(instrText: fieldSimple.instr),
+                location: .fieldSimple(index: index)
+            )]))
+        }
+        for (index, alternateContent) in paragraph.alternateContents.enumerated() {
+            surfaces.append((
+                alternateContent.position,
+                parseRuns(
+                    alternateContent.fallbackRuns,
+                    location: .alternateContentFallbackRun(alternateContentIndex: index)
+                )
+            ))
+        }
+
+        // Positioned children by position, the rest after them; ties keep the
+        // order above (the offset makes the sort stable).
+        func sortKey(_ position: Int?) -> Int {
+            guard let position, position > 0 else { return Int.max }
+            return position
+        }
+        return surfaces.enumerated()
+            .filter { !$0.element.fields.isEmpty }
+            .sorted { lhs, rhs in
+                let (l, r) = (sortKey(lhs.element.position), sortKey(rhs.element.position))
+                return l != r ? l < r : lhs.offset < rhs.offset
+            }
+            .flatMap { $0.element.fields }
+    }
+
+    /// Fields of one run array — the paragraph's own runs, or the runs of a
+    /// hyperlink / AlternateContent fallback. Indices in the result are
+    /// relative to `runs`.
+    private static func parseRuns(_ runs: [Run], location: ParsedFieldLocation) -> [ParsedField] {
         var result: [ParsedField] = []
 
-        for (runIdx, run) in paragraph.runs.enumerated() {
+        for (runIdx, run) in runs.enumerated() {
             guard let rawXML = run.rawXML else { continue }
             // Phase 1 marker: BOTH fldChar AND instrText in the same rawXML
             // means this run carries a baked-form 5-run block.
             guard rawXML.contains("fldChar"), rawXML.contains("instrText") else { continue }
 
-            let fields = parseFieldsInRawXML(rawXML, atRunIdx: runIdx)
+            let fields = parseFieldsInRawXML(rawXML, atRunIdx: runIdx, location: location)
             result.append(contentsOf: fields)
         }
 
@@ -122,12 +264,103 @@ public enum FieldParser {
         // (Mixed forms — some baked, some canonical — are not supported because
         // they would require the canonical scanner to skip ranges already
         // claimed by Phase 1. No real-world producer mixes the two in a single
-        // paragraph; documenting the assumption is sufficient.)
+        // run array; documenting the assumption is sufficient.)
         if result.isEmpty {
-            result.append(contentsOf: parseFiveRunSpan(paragraph: paragraph))
+            result.append(contentsOf: parseFiveRunSpan(runs: runs, location: location))
         }
 
         return result
+    }
+
+    /// Fields inside an inline content control: its content is stored as an
+    /// XML string, scanned by `parseFieldsInContentControlXML`. Fields of
+    /// nested content controls follow the control's own (the model does not
+    /// keep their order relative to the surrounding content) and report the
+    /// same top-level `location`.
+    private static func parseContentControl(
+        _ control: ContentControl,
+        location: ParsedFieldLocation
+    ) -> [ParsedField] {
+        var result: [ParsedField] = []
+        if control.content.contains("instrText") {
+            result = parseFieldsInContentControlXML(control.content, location: location)
+        }
+        for child in control.children {
+            result.append(contentsOf: parseContentControl(child, location: location))
+        }
+        return result
+    }
+
+    /// `<w:instrText …>…</w:instrText>`; capture group 1 is the instruction
+    /// text. The opening tag is the element name followed by `>` or by
+    /// whitespace and attributes, and it must not end in `/>`: a self-closing
+    /// `<w:instrText/>` holds no text, and a longer name (`<w:instrTextFoo>`)
+    /// is another element. The earlier `<w:instrText[^>]*>` opened a match on
+    /// both and then ran on to the next `</w:instrText>`, taking everything
+    /// in between as the instruction.
+    private static let instrTextElementPattern = #"<w:instrText(?:\s[^>]*)?(?<!/)>(.*?)</w:instrText>"#
+
+    /// Fields in the content of an inline content control. The content is
+    /// the control's runs as one XML string and, unlike a baked run, it can
+    /// come straight from a source file, where one instruction can be split
+    /// over several `<w:instrText>` runs. So the pieces are grouped per field:
+    /// - every `<w:instrText>` between a `fldCharType="begin"` and its
+    ///   matching `"end"` belongs to that field; the pieces are joined in
+    ///   order into one instruction. A field nested in that span is a field
+    ///   of its own, and its pieces do not join the outer instruction.
+    /// - a `<w:instrText>` that no such span encloses is reported by itself,
+    ///   one result per element (the baked-run rule). That includes the
+    ///   pieces after a `begin` whose `end` is not in this content.
+    ///
+    /// Results are in document order; a grouped field sits where its `begin`
+    /// does. There are no runs to index: `-1` / `-1` / `nil`.
+    private static func parseFieldsInContentControlXML(
+        _ xml: String,
+        location: ParsedFieldLocation
+    ) -> [ParsedField] {
+        // Group 1: `begin` or `end` of a `<w:fldChar>`. Group 2: the text of
+        // one `<w:instrText>` element.
+        let tokenPattern = #"<w:fldChar\s[^>]*?fldCharType="(begin|end)"|"# + instrTextElementPattern
+        guard let regex = try? NSRegularExpression(pattern: tokenPattern, options: [.dotMatchesLineSeparators]) else {
+            return []
+        }
+
+        typealias Piece = (offset: Int, instrText: String)
+        var found: [Piece] = []
+        // Fields begun and not yet ended, innermost last.
+        var open: [(offset: Int, pieces: [Piece])] = []
+
+        for match in regex.matches(in: xml, options: [], range: NSRange(xml.startIndex..., in: xml)) {
+            if let kindRange = Range(match.range(at: 1), in: xml) {
+                if xml[kindRange] == "begin" {
+                    open.append((match.range.location, []))
+                } else if let span = open.popLast(), !span.pieces.isEmpty {
+                    found.append((span.offset, span.pieces.map(\.instrText).joined()))
+                }
+            } else if let textRange = Range(match.range(at: 2), in: xml) {
+                let piece: Piece = (match.range.location, String(xml[textRange]))
+                if open.isEmpty {
+                    found.append(piece)
+                } else {
+                    open[open.count - 1].pieces.append(piece)
+                }
+            }
+        }
+        // A `begin` with no `end` here is not a span: one result per piece.
+        for span in open {
+            found.append(contentsOf: span.pieces)
+        }
+
+        return found.sorted { $0.offset < $1.offset }.map { piece in
+            ParsedField(
+                startRunIdx: -1,
+                endRunIdx: -1,
+                cachedResultRunIdx: nil,
+                instrText: piece.instrText,
+                field: dispatchParse(instrText: piece.instrText),
+                location: location
+            )
+        }
     }
 
     /// Phase-2 walker: detect SEQ fields emitted as 5 separate `<w:r>` runs
@@ -135,7 +368,7 @@ public enum FieldParser {
     /// resets on out-of-order patterns to be robust against malformed
     /// paragraphs. A truncated span that reaches paragraph end without a
     /// closing `fldCharType="end"` is discarded and emits no `ParsedField`.
-    private static func parseFiveRunSpan(paragraph: Paragraph) -> [ParsedField] {
+    private static func parseFiveRunSpan(runs: [Run], location: ParsedFieldLocation) -> [ParsedField] {
         // State of an in-progress field span as we walk the runs.
         struct InProgress {
             var beginRunIdx: Int
@@ -148,9 +381,10 @@ public enum FieldParser {
         var current: InProgress?
 
         // Reusable instrText extractor: matches `<w:instrText[ ...]>...</w:instrText>`
-        // anywhere in the run's rawXML and returns the inner content.
+        // anywhere in the run's rawXML and returns the inner content. A
+        // self-closing `<w:instrText/>` is not a match (see the pattern).
         let instrTextRegex = try? NSRegularExpression(
-            pattern: #"<w:instrText[^>]*>(.*?)</w:instrText>"#,
+            pattern: instrTextElementPattern,
             options: [.dotMatchesLineSeparators]
         )
 
@@ -218,7 +452,7 @@ public enum FieldParser {
             return signals
         }
 
-        for (idx, run) in paragraph.runs.enumerated() {
+        for (idx, run) in runs.enumerated() {
             let signals = scanRun(run)
             // Caption text runs (only `<w:t>`) carry no fldChar/instrText
             // signal. Treat them as neutral — they neither advance nor reset
@@ -271,7 +505,8 @@ public enum FieldParser {
                         endRunIdx: idx,
                         cachedResultRunIdx: span.cachedRunIdx,
                         instrText: instrText,
-                        field: parsedValue
+                        field: parsedValue,
+                        location: location
                     ))
                 }
                 current = nil
@@ -284,14 +519,17 @@ public enum FieldParser {
 
     /// Extract field spans from a single Run.rawXML containing one or more
     /// embedded 5-run field blocks. All parsed fields report the same runIdx
-    /// (they're logically inside that one paragraph run).
-    private static func parseFieldsInRawXML(_ rawXML: String, atRunIdx runIdx: Int) -> [ParsedField] {
+    /// (they're logically inside that one run).
+    private static func parseFieldsInRawXML(
+        _ rawXML: String,
+        atRunIdx runIdx: Int,
+        location: ParsedFieldLocation
+    ) -> [ParsedField] {
         var results: [ParsedField] = []
 
         // Scan for <w:instrText ...>...</w:instrText> occurrences.
         // Each one corresponds to one field span (begin → separate → end).
-        let instrTextPattern = #"<w:instrText[^>]*>(.*?)</w:instrText>"#
-        guard let regex = try? NSRegularExpression(pattern: instrTextPattern, options: [.dotMatchesLineSeparators]) else {
+        guard let regex = try? NSRegularExpression(pattern: instrTextElementPattern, options: [.dotMatchesLineSeparators]) else {
             return []
         }
         let nsRange = NSRange(rawXML.startIndex..., in: rawXML)
@@ -313,7 +551,8 @@ public enum FieldParser {
                 endRunIdx: runIdx,
                 cachedResultRunIdx: runIdx,  // Same run — rawXML-embedded form
                 instrText: instrText,
-                field: parsedValue
+                field: parsedValue,
+                location: location
             ))
         }
 
