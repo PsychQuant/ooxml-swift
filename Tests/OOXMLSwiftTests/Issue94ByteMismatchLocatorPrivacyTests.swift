@@ -59,6 +59,33 @@ final class Issue94ByteMismatchLocatorPrivacyTests: XCTestCase {
             locator)
     }
 
+    /// A DOCTYPE with an internal subset is accepted by the tree reader, so
+    /// such a source reaches the locator. A `>` and a quote inside an entity
+    /// value must not end the declaration early: the scan would then sit
+    /// inside the entity value, lose track of quotes, and read a later
+    /// attribute value as an attribute name.
+    func testDoctypeInternalSubsetDoesNotExposeAttributeValues() {
+        func document(_ text: String) -> Data {
+            Data((#"<?xml version="1.0"?><!DOCTYPE d [<!ENTITY a "x>y<z">]>"#
+                + #"<w:document xmlns:w="u"><w:body><w:p><w:pPr><w:pStyle w:val="SecretStyle"/></w:pPr>"#
+                + "<w:r><w:t>\(text)</w:t></w:r></w:p></w:body></w:document>").utf8)
+        }
+        let locator = ReverseExtractor.byteMismatchLocator(source: document("A"), rebuilt: document("B"))
+        XCTAssertFalse(locator.contains("SecretStyle"), locator)
+        XCTAssertTrue(locator.contains("/w:document[1]/w:body[1]/w:p[1]/w:r[1]/w:t[1] (text)"), locator)
+    }
+
+    /// A mismatch inside the DOCTYPE itself, and a DOCTYPE cut off by the end
+    /// of input, are reported as a declaration at the top level.
+    func testMismatchInsideADoctypeIsADeclaration() {
+        let source = Data(#"<!DOCTYPE d [<!ENTITY a "secret>one">]><d/>"#.utf8)
+        let rebuilt = Data(#"<!DOCTYPE d [<!ENTITY a "secret>two">]><d/>"#.utf8)
+        let locator = ReverseExtractor.byteMismatchLocator(source: source, rebuilt: rebuilt)
+        XCTAssertFalse(locator.contains("secret"), locator)
+        XCTAssertTrue(locator.contains("src=/ (declaration)"), locator)
+        XCTAssertTrue(locator.contains("out=/ (declaration)"), locator)
+    }
+
     func testCommentCDataAndProcessingInstructionContentIsNotQuoted() {
         for (open, close, context) in [("<!--", "-->", "comment"),
                                        ("<![CDATA[", "]]>", "cdata"),

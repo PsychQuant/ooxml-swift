@@ -26,9 +26,10 @@ public enum ReverseExtractor {
     /// A form the extraction/rebuild could not represent, located for the
     /// measurement report (`ooxml-script-transcode`, «Form-gap measurement»;
     /// Decision 1). `xmlPath` is the breadcrumb to the first offending node
-    /// or attribute for an extraction bail, or `byte@<offset> src-len=…
-    /// out-len=… path=… at=…` for a trial-rebuild byte-mismatch (structure
-    /// only, no document content — #94). `contentClass` is the bail tag.
+    /// or attribute for an extraction bail, or `byte@<offset> src-len=<n>
+    /// out-len=<m> src=<path> (<kind>) out=<path> (<kind>)` for a
+    /// trial-rebuild byte-mismatch (structure only, no document content —
+    /// #94). `contentClass` is the bail tag.
     public struct FormGap: Equatable {
         public let partPath: String
         public let xmlPath: String

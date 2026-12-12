@@ -120,6 +120,27 @@ enum ByteMismatchLocator {
                 pos = next
                 continue
             }
+            if starts("<!DOCTYPE", at: pos) {
+                // Same rule as `XmlTreeReader.skipDoctype`, which has already
+                // accepted this source: a `>` inside the internal subset
+                // (`[` … `]`) does not end the declaration. Ending it at the
+                // first `>` would leave the scan inside an entity value, and
+                // a quote there would flip the attribute state for the rest
+                // of the document, so attribute values could be read as names.
+                var i = pos + 9
+                var depth = 0
+                var next: Int?
+                while i < end {
+                    let byte = bytes[i]
+                    if byte == 0x5B { depth += 1 }                 // [
+                    else if byte == 0x5D { depth -= 1 }            // ]
+                    else if byte == 0x3E, depth <= 0 { next = i + 1; break }   // >
+                    i += 1
+                }
+                guard let next else { return (pathString(), "declaration") }
+                pos = next
+                continue
+            }
             if starts("<!", at: pos) {
                 guard let next = skip(past: ">", from: pos + 2) else { return (pathString(), "declaration") }
                 pos = next
