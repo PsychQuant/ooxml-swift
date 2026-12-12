@@ -5980,32 +5980,47 @@ extension WordDocument {
     }
 
     /// Replace the entire `<w:sdtContent>` region of a ContentControl with
-    /// the supplied XML fragment.
+    /// the supplied content.
     ///
-    /// The fragment is checked before it is applied. It is parsed
-    /// (namespace-aware) as the content of an element that carries the
-    /// namespace declarations of the document root (`documentRootAttributes`;
-    /// `w` is bound to the transitional WordprocessingML namespace when the
-    /// root does not declare it, and a document built in code gets the
-    /// declarations the writer emits for it). Two things are refused:
+    /// The content is checked before it is applied, the way the writer will
+    /// treat it. `ContentControl.toXML` writes content that starts with `<w:`
+    /// as it stands (an XML fragment) and anything else as escaped text inside
+    /// `<w:p><w:r><w:t>`; the check follows the same split
+    /// (`ContentControl.isMarkupContent`).
     ///
-    /// - A structural element: `sdt`, `body` or `sectPr` in the
-    ///   WordprocessingML namespace (transitional or strict), at any depth and
-    ///   under any prefix. This is a deny list of three elements judged by
-    ///   namespace URI and local name, not an allow list: every other element
+    /// A fragment is parsed (namespace-aware) as the content of the
+    /// `<w:document>` open tag the writer emits for this document: the
+    /// namespace declarations of `documentRootAttributes` plus the bindings
+    /// the writer always adds (`w` and `r` when the root does not declare
+    /// them); a document built in code gets the full set the writer emits for
+    /// it. Two things are refused:
+    ///
+    /// - A structural element: an element with the local name `sdt`, `body`
+    ///   or `sectPr`, at any depth, that is in the WordprocessingML namespace
+    ///   (transitional or strict) under any prefix, or is written with the
+    ///   literal prefix `w:` whatever that prefix is bound to (the reader of
+    ///   this package tells elements apart by local name, so a `w:sdt` in a
+    ///   foreign namespace would come back as a content control). This is a
+    ///   deny list of three elements, not an allow list: every other element
     ///   passes, including `w:sdtPr` and `w:sdtContent`.
-    /// - A fragment that does not parse in that context: unbalanced tags (for
-    ///   example a fragment that starts with an end tag), a prefix that
-    ///   neither the document root nor the fragment declares, or any other
-    ///   ill-formed XML. A fragment that uses a prefix the document root does
-    ///   not declare has to declare it itself.
+    /// - A fragment that does not parse in that context: unbalanced tags, a
+    ///   prefix that neither the written document root nor the fragment
+    ///   declares, or any other ill-formed XML. A fragment that uses such a
+    ///   prefix has to declare it itself.
+    ///
+    /// Text is not parsed, so `Tom & Jerry` or `a < b` are fine as they are
+    /// (the writer escapes them). Text that contains the literal `<w:sdt`,
+    /// `<w:body` or `<w:sectPr` is refused, as it always was. Note that
+    /// markup which does not start with `<w:` (leading white space, an end
+    /// tag or another prefix first) is text for the writer and ends up in the
+    /// document as visible text.
     ///
     /// - Throws: `WordError.contentControlNotFound(id)` when not found.
     ///   `WordError.disallowedElement(name)` when `contentXML` contains a
     ///   structural element (`name` is `w:sdt`, `w:body` or `w:sectPr`
     ///   whatever prefix the fragment used) or starts with an XML declaration
     ///   (`name` is `<?xml`). `WordError.parseError(message)` when
-    ///   `contentXML` does not parse.
+    ///   `contentXML` is a fragment that does not parse.
     public mutating func replaceContentControlContent(id: Int, contentXML: String) throws {
         if let bad = try Self.disallowedElement(in: contentXML, rootAttributes: documentRootAttributes) {
             throw WordError.disallowedElement(bad)
@@ -6216,25 +6231,34 @@ extension WordDocument {
         return false
     }
 
-    /// Check user-supplied content XML for `replaceContentControlContent`
+    /// Check user-supplied content for `replaceContentControlContent`
     /// (PsychQuant/ooxml-swift#254).
     ///
     /// Returns the name of the first structural element (`w:sdt`, `w:body`,
     /// `w:sectPr`, reported under the `w:` prefix whatever prefix the fragment
-    /// used) or `<?xml` for a leading XML declaration; nil when the fragment
-    /// is acceptable. Throws `WordError.parseError` when the fragment does not
+    /// used) or `<?xml` for a leading XML declaration; nil when the content
+    /// is acceptable. Throws `WordError.parseError` when a fragment does not
     /// parse in the document's namespace context.
     ///
-    /// The fragment is parsed as the content of a synthetic element, so the
-    /// parser sees it the way it will sit in `document.xml`: elements are
-    /// matched by namespace URI and local name, and comments, CDATA, text and
-    /// attribute values are never mistaken for markup. A fragment cannot step
-    /// out of that element: closing it early leaves either a second root
-    /// element or an unmatched end tag, and both fail the parse.
+    /// Only content the writer emits as it stands is a fragment
+    /// (`ContentControl.isMarkupContent`, the writer's own condition). It is
+    /// parsed as the content of a synthetic element, so the parser sees it the
+    /// way it will sit in `document.xml`: elements are matched by namespace
+    /// URI and local name, and comments, CDATA, text and attribute values are
+    /// never mistaken for markup. A fragment cannot step out of that element:
+    /// closing it early leaves either a second root element or an unmatched
+    /// end tag, and both fail the parse.
+    ///
+    /// Any other content is text the writer escapes. It cannot change the
+    /// structure of `document.xml` and is not parsed; it keeps the literal
+    /// check it always had (`literalStructuralName`).
     private static func disallowedElement(in xml: String, rootAttributes: [String: String]) throws -> String? {
         let trimmed = xml.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("<?xml") {
             return "<?xml"
+        }
+        guard ContentControl.isMarkupContent(xml) else {
+            return literalStructuralName(in: xml)
         }
         let wrapped = contentFragmentContextOpenTag(rootAttributes) + xml + "</w:document>"
         let scanner = ContentFragmentScanner()
@@ -6260,27 +6284,44 @@ extension WordDocument {
         return scanner.structuralElement
     }
 
-    /// Open tag of the element a replacement fragment is parsed inside: every
-    /// `xmlns` / `xmlns:*` declaration of the document root, plus the
-    /// transitional WordprocessingML binding for `w` when the root does not
-    /// declare it. A document built in code has no captured root attributes;
-    /// the writer gives it `DocxWriter.wordCanonicalRootOpenTag`, so that tag
-    /// is the context. Names the writer would refuse are left out (the writer
-    /// reports them when the document is written).
-    private static func contentFragmentContextOpenTag(_ rootAttributes: [String: String]) -> String {
-        if rootAttributes.isEmpty {
-            return DocxWriter.wordCanonicalRootOpenTag
+    /// The check 3.22.0 applied to every content string, kept for content the
+    /// writer emits as text: the first of `w:sdt`, `w:body`, `w:sectPr` (in
+    /// that order) whose literal `<w:…` spelling occurs anywhere in the text.
+    private static func literalStructuralName(in text: String) -> String? {
+        let banned: [(detect: String, name: String)] = [
+            ("<w:sdt", "w:sdt"),
+            ("<w:body", "w:body"),
+            ("<w:sectPr", "w:sectPr"),
+        ]
+        for entry in banned where text.contains(entry.detect) {
+            return entry.name
         }
-        var declarations = rootAttributes.filter { $0.key == "xmlns" || $0.key.hasPrefix("xmlns:") }
-        if declarations["xmlns:w"] == nil {
+        return nil
+    }
+
+    /// Open tag of the element a replacement fragment is parsed inside: the
+    /// `<w:document>` open tag the full writer emits for this document
+    /// (`DocxWriter.renderDocumentRootOpenTag`), reduced to its namespace
+    /// declarations. So the context binds every `xmlns` / `xmlns:*` of the
+    /// document root plus what the writer adds whatever the document holds:
+    /// `w` and `r` when the root does not declare them, and the whole
+    /// `DocxWriter.wordCanonicalRootOpenTag` for a document built in code (no
+    /// captured root attributes). `xmlns:w14`, which the writer adds only for
+    /// documents whose paragraphs carry a `w14:paraId`, is not assumed. Names
+    /// the writer would refuse are left out (the writer reports them when the
+    /// document is written).
+    private static func contentFragmentContextOpenTag(_ rootAttributes: [String: String]) -> String {
+        var declarations = rootAttributes.filter { name, _ in
+            (name == "xmlns" || name.hasPrefix("xmlns:"))
+                && (try? DocxReader.validateAttrName(name, context: "document root")) != nil
+        }
+        if !rootAttributes.isEmpty, declarations["xmlns:w"] == nil {
+            // The writer's own default for `w`. Also keeps the dictionary
+            // non-empty, which is what makes the writer render a tag from it
+            // (an empty one means "built in code").
             declarations["xmlns:w"] = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
         }
-        var tag = "<w:document"
-        for (name, value) in declarations.sorted(by: { $0.key < $1.key }) {
-            guard (try? DocxReader.validateAttrName(name, context: "document root")) != nil else { continue }
-            tag += " \(name)=\"\(escapeXMLAttribute(value))\""
-        }
-        return tag + ">"
+        return (try? DocxWriter.renderDocumentRootOpenTag(declarations)) ?? DocxWriter.wordCanonicalRootOpenTag
     }
 
     private static func escapeContentControlText(_ s: String) -> String {
@@ -6317,7 +6358,9 @@ extension WordDocument {
 private final class ContentFragmentScanner: NSObject, XMLParserDelegate {
     private static let structuralLocalNames: Set<String> = ["sdt", "body", "sectPr"]
 
-    /// First structural element in document order, as `w:<local name>`.
+    /// First structural element in document order, as `w:<local name>`: one
+    /// of the three local names, in a WordprocessingML namespace or written
+    /// with the literal prefix `w`.
     private(set) var structuralElement: String?
     /// First element or attribute name that cannot be resolved: a prefix no
     /// declaration in scope binds, or a name that is not a qualified name.
@@ -6374,8 +6417,14 @@ private final class ContentFragmentScanner: NSObject, XMLParserDelegate {
         guard Self.structuralLocalNames.contains(local) else { return }
         // The URI the parser reports, and the one the in-scope declarations
         // give the element's prefix (no prefix: the default namespace).
-        let candidates = [namespaceURI, scopes[Self.split(qualified).prefix ?? ""]?.last]
-        if candidates.contains(where: { $0.map(PackageInspector.wordprocessingNamespaces.contains) ?? false }) {
+        let prefix = Self.split(qualified).prefix
+        let candidates = [namespaceURI, scopes[prefix ?? ""]?.last]
+        // Structural by namespace, or by the literal `w:` prefix whatever it
+        // is bound to: the reader of this package dispatches on the local
+        // name alone, so `<w:sdt xmlns:w="urn:other">` written into
+        // `<w:sdtContent>` is a nested content control on the next read.
+        if prefix == "w"
+            || candidates.contains(where: { $0.map(PackageInspector.wordprocessingNamespaces.contains) ?? false }) {
             structuralElement = "w:\(local)"
         }
     }

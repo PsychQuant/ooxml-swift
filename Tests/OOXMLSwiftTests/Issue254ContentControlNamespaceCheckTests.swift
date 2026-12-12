@@ -1,10 +1,13 @@
 import XCTest
 @testable import OOXMLSwift
 
-/// PsychQuant/ooxml-swift#254: `replaceContentControlContent` judges the
+/// PsychQuant/ooxml-swift#254: `replaceContentControlContent` judges a
 /// replacement fragment by parsing it in the document's namespace context.
-/// Structural elements are recognised by namespace URI and local name (not by
-/// the prefix text), and a fragment that does not parse is refused.
+/// Structural elements are recognised by namespace URI and local name (and
+/// still by the literal `w:` prefix), and a fragment that does not parse is
+/// refused. A fragment is content the writer emits as it stands, which is
+/// content that starts with `<w:`; anything else is text the writer escapes,
+/// and it is not parsed.
 final class Issue254ContentControlNamespaceCheckTests: XCTestCase {
 
     private static let transitional = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -27,13 +30,17 @@ final class Issue254ContentControlNamespaceCheckTests: XCTestCase {
         return doc
     }
 
-    private func content(of doc: WordDocument) -> String? {
+    private func control(of doc: WordDocument) -> ContentControl? {
         for child in doc.body.children {
             if case .paragraph(let p) = child, let control = p.contentControls.first {
-                return control.content
+                return control
             }
         }
         return nil
+    }
+
+    private func content(of doc: WordDocument) -> String? {
+        control(of: doc)?.content
     }
 
     /// The fragment is refused with `disallowedElement(expected)` and the
@@ -61,6 +68,8 @@ final class Issue254ContentControlNamespaceCheckTests: XCTestCase {
         rootAttributes: [String: String] = [:],
         file: StaticString = #filePath, line: UInt = #line
     ) -> String {
+        // Only content the writer emits as it stands is parsed.
+        XCTAssertTrue(ContentControl.isMarkupContent(fragment), "not a fragment for the writer: \(fragment)", file: file, line: line)
         var doc = makeDoc(rootAttributes: rootAttributes)
         var message = ""
         XCTAssertThrowsError(try doc.replaceContentControlContent(id: 100000, contentXML: fragment), file: file, line: line) { error in
@@ -92,20 +101,20 @@ final class Issue254ContentControlNamespaceCheckTests: XCTestCase {
         assertDisallowed(
             "<w:p><w:r><w:t>x</w:t></w:r></w:p><x:sdt xmlns:x=\"\(Self.transitional)\"><x:sdtContent/></x:sdt>",
             "w:sdt")
-        assertDisallowed("<x:body xmlns:x=\"\(Self.transitional)\"/>", "w:body")
+        assertDisallowed("<w:p/><x:body xmlns:x=\"\(Self.transitional)\"/>", "w:body")
         assertDisallowed("<w:p><w:pPr><x:sectPr xmlns:x=\"\(Self.transitional)\"/></w:pPr></w:p>", "w:sectPr")
     }
 
     /// A default namespace declaration binds unprefixed names the same way.
     func testStructuralElementInDefaultNamespaceIsRejected() {
         assertDisallowed("<w:p/><sdt xmlns=\"\(Self.transitional)\"><sdtContent/></sdt>", "w:sdt")
-        assertDisallowed("<sectPr xmlns=\"\(Self.transitional)\"/>", "w:sectPr")
+        assertDisallowed("<w:p><w:pPr><sectPr xmlns=\"\(Self.transitional)\"/></w:pPr></w:p>", "w:sectPr")
     }
 
     /// The strict-conformance namespace names the same elements.
     func testStructuralElementInStrictNamespaceIsRejected() {
-        assertDisallowed("<s:sdt xmlns:s=\"\(Self.strict)\"/>", "w:sdt")
-        assertDisallowed("<s:body xmlns:s=\"\(Self.strict)\"></s:body>", "w:body")
+        assertDisallowed("<w:p/><s:sdt xmlns:s=\"\(Self.strict)\"/>", "w:sdt")
+        assertDisallowed("<w:p/><s:body xmlns:s=\"\(Self.strict)\"></s:body>", "w:body")
         // A strict document: `w` itself is bound to the strict namespace.
         assertDisallowed("<w:p><w:r><w:sdt/></w:r></w:p>", "w:sdt", rootAttributes: ["xmlns:w": Self.strict])
     }
@@ -115,7 +124,7 @@ final class Issue254ContentControlNamespaceCheckTests: XCTestCase {
     func testStructuralElementUnderDocumentRootAliasIsRejected() {
         let root = ["xmlns:w": Self.transitional, "xmlns:wx": Self.transitional]
         assertDisallowed("<w:p/><wx:sdt><wx:sdtContent/></wx:sdt>", "w:sdt", rootAttributes: root)
-        assertDisallowed("<wx:sectPr/>", "w:sectPr", rootAttributes: root)
+        assertDisallowed("<w:p><w:pPr><wx:sectPr/></w:pPr></w:p>", "w:sectPr", rootAttributes: root)
     }
 
     /// The three refusals 3.22.0 already made stay as they were, at any depth.
@@ -141,8 +150,12 @@ final class Issue254ContentControlNamespaceCheckTests: XCTestCase {
         assertAccepted("<w:p><w:bodyDiv/><w:sectPrChange/></w:p>")
     }
 
-    /// The same local name in a namespace that is not WordprocessingML is not
-    /// a structural element.
+    /// The same local name under another prefix, in a namespace that is not
+    /// WordprocessingML, is not a structural element; neither is an
+    /// unprefixed one with no default namespace. 3.22.0 accepted these too.
+    /// Known leftover, not fixed here: the reader of this package is
+    /// namespace-blind at this point (it dispatches on the local name), so it
+    /// reads such an `x:sdt` back as a content control.
     func testStructuralLocalNameInAnotherNamespaceIsAccepted() {
         assertAccepted("<w:p><x:sdt xmlns:x=\"urn:example:other\"><x:body/><x:sectPr/></x:sdt></w:p>")
         assertAccepted("<w:p><sdt/></w:p>")
@@ -157,11 +170,11 @@ final class Issue254ContentControlNamespaceCheckTests: XCTestCase {
 
     // MARK: - The fragment has to parse in the document's namespace context
 
-    /// A fragment that starts with an end tag was written as-is and left
-    /// `document.xml` ill-formed.
-    func testFragmentStartingWithEndTagIsRejected() {
-        assertParseError("</w:p><w:p>")
-        assertParseError("</w:r></w:p><w:p><w:r><w:t>x</w:t>")
+    /// A fragment that closes more than it opens was written as it stood and
+    /// left `document.xml` ill-formed.
+    func testFragmentWithUnmatchedEndTagIsRejected() {
+        assertParseError("<w:p/></w:p><w:p>")
+        assertParseError("<w:r/></w:r></w:p><w:p><w:r><w:t>x</w:t>")
     }
 
     func testUnbalancedFragmentIsRejected() {
@@ -185,7 +198,10 @@ final class Issue254ContentControlNamespaceCheckTests: XCTestCase {
     func testFragmentCannotCloseTheSurroundingElement() {
         var doc = makeDoc()
         for wrapperName in ["w:document", "w:body", "w:sdtContent", "wrapper", "fragment"] {
-            let fragment = "</\(wrapperName)><w:sdt/><\(wrapperName)>"
+            // `x:sdt` so that only the parse can refuse it: a literal
+            // `w:sdt` would be refused by its text as well.
+            let fragment = "<w:p/></\(wrapperName)><x:sdt xmlns:x=\"\(Self.transitional)\"/><\(wrapperName)>"
+            XCTAssertTrue(ContentControl.isMarkupContent(fragment))
             XCTAssertThrowsError(try doc.replaceContentControlContent(id: 100000, contentXML: fragment), "\(wrapperName)")
             XCTAssertEqual(content(of: doc), Self.original, "\(wrapperName)")
         }
@@ -202,7 +218,7 @@ final class Issue254ContentControlNamespaceCheckTests: XCTestCase {
         XCTAssertTrue(onAttribute.contains("w15"), "message should name the prefix: \(onAttribute)")
         // An undeclared prefix does not hide a structural local name behind a
         // different error-free path: the fragment is refused either way.
-        assertParseError("<zz:sdt/>", rootAttributes: root)
+        assertParseError("<w:p><zz:sdt/></w:p>", rootAttributes: root)
     }
 
     /// A prefix leaves scope with the element that declared it.
@@ -281,7 +297,7 @@ final class Issue254ContentControlNamespaceCheckTests: XCTestCase {
     func testRootNamespaceValueIsEscaped() {
         let root = ["xmlns:w": Self.transitional, "xmlns:q": "http://example.com/ns?a=1&b=2"]
         assertAccepted("<w:p><q:x/></w:p>", rootAttributes: root)
-        assertDisallowed("<q:x><w:sdt/></q:x>", "w:sdt", rootAttributes: root)
+        assertDisallowed("<w:p><q:x><w:sdt/></q:x></w:p>", "w:sdt", rootAttributes: root)
     }
 
     /// A problem in the document root's own declarations (here a namespace
@@ -291,12 +307,135 @@ final class Issue254ContentControlNamespaceCheckTests: XCTestCase {
         let root = ["xmlns:w": Self.transitional, "xmlns:q": "not a uri \"<c>"]
         assertAccepted("<w:p><q:x/></w:p>", rootAttributes: root)
         assertDisallowed("<w:p/><w:sdt/>", "w:sdt", rootAttributes: root)
-        assertParseError("</w:p><w:p>", rootAttributes: root)
+        assertParseError("<w:p/></w:p><w:p>", rootAttributes: root)
     }
 
     /// A name with two colons is not a qualified name.
     func testMalformedQualifiedNameIsRejected() {
         assertParseError("<w:a:b/>")
+    }
+
+    // MARK: - The literal `w:` prefix stays refused whatever it is bound to
+
+    /// 3.22.0 refused these by their text and they stay refused. The reader
+    /// of this package decides "this is a content control" by local name
+    /// alone and the writer emits content that starts with `<w:` as it
+    /// stands, so a `w:sdt` whose `w` is bound to some other URI would come
+    /// back from the next read as a real nested content control.
+    func testStructuralElementUnderLiteralWPrefixBoundElsewhereIsRejected() {
+        assertDisallowed("<w:sdt xmlns:w=\"urn:example:x\"><w:sdtContent/></w:sdt>", "w:sdt")
+        assertDisallowed("<w:p/><w:body xmlns:w=\"urn:example:x\"></w:body>", "w:body")
+        assertDisallowed("<w:p><w:pPr><w:sectPr xmlns:w=\"urn:example:x\"/></w:pPr></w:p>", "w:sectPr")
+        // Rebound on an ancestor inside the fragment.
+        assertDisallowed("<w:p xmlns:w=\"urn:example:x\"><w:r><w:sdt/></w:r></w:p>", "w:sdt")
+    }
+
+    /// The same when it is the document root that binds `w` to another URI.
+    func testStructuralElementUnderWPrefixOfARootBoundElsewhereIsRejected() {
+        let root = ["xmlns:w": "urn:example:x"]
+        assertDisallowed("<w:p><w:sdt><w:sdtContent/></w:sdt></w:p>", "w:sdt", rootAttributes: root)
+        assertDisallowed("<w:body/>", "w:body", rootAttributes: root)
+        assertDisallowed("<w:p><w:pPr><w:sectPr/></w:pPr></w:p>", "w:sectPr", rootAttributes: root)
+        // Only the three structural names: the rest of the fragment passes.
+        assertAccepted("<w:p><w:sdtPr/><w:r><w:t>x</w:t></w:r></w:p>", rootAttributes: root)
+    }
+
+    // MARK: - Content the writer emits as text is not parsed as XML
+
+    /// `ContentControl.toXML` writes content that does not start with `<w:`
+    /// as escaped text inside `<w:p><w:r><w:t>`. Such content is text, not a
+    /// fragment: it is accepted as in 3.22.0 and written escaped.
+    func testPlainTextIsAcceptedAndWrittenEscaped() throws {
+        let cases = [
+            ("Tom & Jerry", "Tom &amp; Jerry"),
+            ("a < b", "a &lt; b"),
+            ("plain text &amp; more", "plain text &amp;amp; more"),
+            ("1 > 0 && x", "1 &gt; 0 &amp;&amp; x"),
+        ]
+        for (text, written) in cases {
+            var doc = makeDoc()
+            XCTAssertNoThrow(try doc.replaceContentControlContent(id: 100000, contentXML: text), text)
+            XCTAssertEqual(content(of: doc), text)
+            let xml = try XCTUnwrap(control(of: doc)).toXML()
+            XCTAssertTrue(
+                xml.contains("<w:sdtContent><w:p><w:r><w:t>\(written)</w:t></w:r></w:p></w:sdtContent>"),
+                "\(text): \(xml)")
+        }
+    }
+
+    /// Markup-looking content that does not start with `<w:` (leading white
+    /// space, an end tag first, a first element under another prefix) is text
+    /// for the writer too. It is written escaped, so it cannot unbalance
+    /// `document.xml`, and it is accepted as in 3.22.0.
+    func testContentThatDoesNotStartWithAWElementIsWrittenAsText() throws {
+        let cases = [
+            "</w:p><w:p>",
+            " <w:p><w:r><w:t>x</w:t></w:r></w:p>",
+            "<x:r xmlns:x=\"\(Self.transitional)\"><x:t>x</x:t></x:r>",
+            "<zz:thing/>",
+        ]
+        for text in cases {
+            XCTAssertFalse(ContentControl.isMarkupContent(text), text)
+            var doc = makeDoc()
+            XCTAssertNoThrow(try doc.replaceContentControlContent(id: 100000, contentXML: text), text)
+            let xml = try XCTUnwrap(control(of: doc)).toXML()
+            let open = "<w:sdtContent><w:p><w:r><w:t>"
+            let close = "</w:t></w:r></w:p></w:sdtContent></w:sdt>"
+            let start = try XCTUnwrap(xml.range(of: open), "\(text): \(xml)").upperBound
+            XCTAssertTrue(xml.hasSuffix(close), "\(text): \(xml)")
+            let written = xml[start...].dropLast(close.count)
+            XCTAssertFalse(written.contains("<"), "\(text): \(xml)")
+            XCTAssertTrue(written.contains("&lt;"), "\(text): \(xml)")
+        }
+    }
+
+    /// Text that contains the literal `<w:sdt`, `<w:body` or `<w:sectPr` was
+    /// refused by 3.22.0 and stays refused (the stricter of the two rules),
+    /// with the name 3.22.0 reported: `w:sdt` before `w:body` before
+    /// `w:sectPr`, whatever their order in the text.
+    func testTextNamingAStructuralElementIsStillRefused() {
+        assertDisallowed("see <w:sdt> for details", "w:sdt")
+        assertDisallowed(" <w:p><w:pPr><w:sectPr/></w:pPr></w:p>", "w:sectPr")
+        assertDisallowed("</w:p><w:body>", "w:body")
+        assertDisallowed("<q:x><w:sectPr/><w:sdt/></q:x>", "w:sdt")
+    }
+
+    // MARK: - Prefixes the writer always declares on the document root
+
+    /// The full writer declares `r` on the document root even when the source
+    /// root did not, so a document read from a file whose root declares only
+    /// `w` takes a fragment that uses `r:` without a declaration of its own.
+    func testRelationshipPrefixIsBoundWhenTheDocumentRootDoesNotDeclareIt() throws {
+        let root = ["xmlns:w": Self.transitional]
+        let fragment = "<w:hyperlink r:id=\"rId7\"><w:r><w:t>Hello</w:t></w:r></w:hyperlink>"
+        assertAccepted(fragment, rootAttributes: root)
+        // The binding comes from the open tag the writer emits for this root.
+        let openTag = try DocxWriter.renderDocumentRootOpenTag(root)
+        XCTAssertTrue(openTag.contains("xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\""), openTag)
+
+        // Nothing beyond what that tag declares: `w14` is only added for
+        // documents whose paragraphs carry a `w14:paraId`.
+        XCTAssertFalse(openTag.contains("xmlns:w14"), openTag)
+        let message = assertParseError("<w:p w14:paraId=\"1A2B3C4D\"/>", rootAttributes: root)
+        XCTAssertTrue(message.contains("w14"), message)
+    }
+
+    /// What the check accepts for such a document is readable after a write.
+    func testFragmentUsingRelationshipPrefixSurvivesWriteAndRead() throws {
+        var doc = makeDoc(rootAttributes: ["xmlns:w": Self.transitional])
+        let fragment = "<w:hyperlink r:id=\"rId7\"><w:r><w:t>Hello</w:t></w:r></w:hyperlink>"
+        try doc.replaceContentControlContent(id: 100000, contentXML: fragment)
+
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("issue254-r-\(UUID().uuidString).docx")
+        try DocxWriter.writeData(doc).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let reread = try DocxReader.read(from: url)
+
+        let controls = reread.getParagraphs().flatMap { $0.contentControls }
+        let control = try XCTUnwrap(controls.first(where: { $0.sdt.id == 100000 }))
+        XCTAssertTrue(control.content.contains("r:id=\"rId7\""), control.content)
+        XCTAssertTrue(control.content.contains("Hello"), control.content)
     }
 
     // MARK: - XML declaration
@@ -321,7 +460,6 @@ final class Issue254ContentControlNamespaceCheckTests: XCTestCase {
         assertAccepted("<w:p><w:r><w:t>one</w:t></w:r></w:p><w:p><w:r><w:t xml:space=\"preserve\"> two </w:t></w:r></w:p>")
         assertAccepted("<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>")
         assertAccepted("")
-        assertAccepted("plain text &amp; more")
         assertAccepted("<w:r><w:t>caf\u{00E9} \u{6F22}\u{5B57}</w:t></w:r>")
     }
 
