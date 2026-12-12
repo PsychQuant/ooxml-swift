@@ -10,7 +10,7 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
-- **腳本執行失敗時，訊息指出腳本裡的 `op_id` 與行號**（#261）。`scriptPipelineExecute` 重播腳本時，每個 op 用的是當次產生的編號，失敗訊息回報的就是那個編號：它不在腳本裡，而且每次執行都不同。現在訊息裡的編號換成腳本自己的參照：`// @op` 那一行有寫 `op_id` 時是 `op <op_id> (script line N)`，沒寫 `op_id` 或是 DSL 敘述（`Paragraph(…) { … }` 以開頭那一行為準）時是 `op at script line N`。
+- **腳本重播失敗的訊息提到某個 op 時，改用腳本裡的 `op_id` 與行號指出它**（#261）。`scriptPipelineExecute` 重播腳本時，每個 op 用的是當次產生的編號，失敗訊息回報的就是那個編號：它不在腳本裡，而且每次執行都不同。現在訊息裡的編號換成腳本自己的參照：`// @op` 那一行有寫 `op_id` 時是 `op <op_id> (script line N)`，沒寫 `op_id` 或是 DSL 敘述（`Paragraph(…) { … }` 以開頭那一行為準）時是 `op at script line N`。同一個 `op_id` 在腳本裡出現兩次時，回報的是實際失敗那一行。訊息本身沒有提到 op 的失敗（例如 carry 的 part 路徑不安全、comment id 重複、undo／redo 找不到目標）維持原樣，沒有行號。
   - 重播本身不變：仍用當次產生的編號套用，所以由編號衍生的內容（例如註解段落的 `w14:paraId`）與之前相同。錯誤型別仍是 `EditError.operationLogFailure`，只有 `underlying` 的文字不同。
   - `ScriptImporter.parse(source:)` 的結果不變；行號來自新的內部函式 `parseWithOrigins(source:)`。
 

@@ -591,26 +591,27 @@ public enum ScriptImporter {
         var opIDWrittenInScript: Bool
     }
 
-    /// `parse(source:)` plus, per entry op ID, the script line it came from.
-    /// Keyed by op ID because the slot passes at the end rebuild the log;
-    /// they keep every entry's ID. A script that repeats an `op_id` keeps the
-    /// first line for it.
+    /// `parse(source:)` plus, per log entry, the script line it came from:
+    /// `origins[i]` belongs to `log.entries[i]`. Kept by position, not by op
+    /// ID, so a script that repeats an `op_id` (a copied `// @op` line) still
+    /// gets the right line for each entry. The slot passes at the end rebuild
+    /// the log entry for entry and in order, so positions survive them.
     static func parseWithOrigins(
         source: String
-    ) throws -> (log: OperationLog, origins: [UUID: OpOrigin]) {
+    ) throws -> (log: OperationLog, origins: [OpOrigin]) {
         var log = OperationLog()
         var scopeStack: [Scope] = [.top]
         var paragraph: ParagraphState?
-        var origins: [UUID: OpOrigin] = [:]
+        var origins: [OpOrigin] = []
         var originsRecorded = 0
         var lineWroteOpID = false
         var blockOpeningLine: Int?
         // Entries appended since the last call came from `line`, or from the
         // block that `line` closed.
         func recordOrigins(line: Int) {
-            for entry in log.entries[originsRecorded...] where origins[entry.opID] == nil {
-                origins[entry.opID] = OpOrigin(line: blockOpeningLine ?? line,
-                                               opIDWrittenInScript: lineWroteOpID)
+            for _ in log.entries[originsRecorded...] {
+                origins.append(OpOrigin(line: blockOpeningLine ?? line,
+                                        opIDWrittenInScript: lineWroteOpID))
             }
             originsRecorded = log.entries.count
             lineWroteOpID = false

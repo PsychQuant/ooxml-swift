@@ -84,6 +84,37 @@ final class Issue261ScriptOpIDInErrorsTests: XCTestCase {
             "no generated op ID may appear: \(message)")
     }
 
+    /// A copied `// @op` line keeps its `op_id`. The failing entry is the
+    /// second one, and the message must name its line, not the first line
+    /// that carried the same ID.
+    func testRepeatedOpIDReportsTheLineOfTheFailingEntry() throws {
+        let opID = "00000000-0000-4000-8000-000000000002"
+        let source = script([
+            "// @op {\"op_id\":\"\(opID)\",\"op_type\":\"setText\",\"target\":\"w14:paraId=0000A001\",\"text\":\"二\"}",
+            "// @op {\"op_id\":\"\(opID)\",\"op_type\":\"removeParagraph\",\"id\":\"\(missingTarget)\"}",
+        ])
+        let (log, origins) = try ScriptImporter.parseWithOrigins(source: source)
+        XCTAssertEqual(origins.count, log.entries.count)
+        XCTAssertEqual(origins.suffix(2).map(\.line), [8, 9])
+        let message = try failureMessage(source)
+        XCTAssertTrue(message.contains("op \(opID) (script line 9)"), message)
+        XCTAssertFalse(message.contains("script line 8"), message)
+    }
+
+    /// Origins that do not line up with the log are not trusted for a line.
+    func testOriginsThatDoNotLineUpFallBackToThePosition() {
+        var log = OperationLog()
+        log.append(.batchEnd, source: .swift)
+        log.append(.batchEnd, source: .swift)
+        let replay = [UUID(), UUID()]
+        let text = "op \(replay[1].uuidString): failed"
+        XCTAssertEqual(
+            describingScriptOperations(
+                in: text, replayOpIDs: replay, log: log,
+                origins: [ScriptImporter.OpOrigin(line: 3, opIDWrittenInScript: true)]),
+            "op #2 of 2 in the script: failed")
+    }
+
     func testOriginsRecordLineAndWhetherTheOpIDWasWritten() throws {
         let opID = "00000000-0000-4000-8000-000000000002"
         let source = script([
@@ -94,12 +125,12 @@ final class Issue261ScriptOpIDInErrorsTests: XCTestCase {
         XCTAssertEqual(log.entries.count, 3)
         XCTAssertEqual(origins.count, 3)
         // The DSL paragraph: reported at the line that opens the block.
-        XCTAssertEqual(origins[log.entries[0].opID],
+        XCTAssertEqual(origins[0],
                        ScriptImporter.OpOrigin(line: 5, opIDWrittenInScript: false))
         XCTAssertEqual(log.entries[1].opID, UUID(uuidString: opID))
-        XCTAssertEqual(origins[log.entries[1].opID],
+        XCTAssertEqual(origins[1],
                        ScriptImporter.OpOrigin(line: 8, opIDWrittenInScript: true))
-        XCTAssertEqual(origins[log.entries[2].opID],
+        XCTAssertEqual(origins[2],
                        ScriptImporter.OpOrigin(line: 9, opIDWrittenInScript: false))
         // parse(source:) is the same log.
         XCTAssertEqual(try ScriptImporter.parse(source: source).entries.map(\.op),
@@ -111,7 +142,7 @@ final class Issue261ScriptOpIDInErrorsTests: XCTestCase {
         log.append(.batchEnd, source: .swift)
         let text = "word/comments.xml root must be <w:comments>"
         XCTAssertEqual(
-            describingScriptOperations(in: text, replayOpIDs: [UUID()], log: log, origins: [:]),
+            describingScriptOperations(in: text, replayOpIDs: [UUID()], log: log, origins: []),
             text)
     }
 

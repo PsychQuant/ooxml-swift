@@ -52,20 +52,23 @@ public enum ScriptPipelineError: LocalizedError {
 /// Rewrites every run-only op ID in a replay failure message as the script's
 /// own reference for that operation (#261): the `op_id` when the script wrote
 /// one, and the script line either way. Text that names no replayed op is
-/// returned unchanged.
+/// returned unchanged. `origins` is positional (`origins[i]` belongs to
+/// `log.entries[i]`); when it does not line up with the log the operation is
+/// named by its position in the script instead of by a line.
 func describingScriptOperations(
     in message: String,
     replayOpIDs: [UUID],
     log: OperationLog,
-    origins: [UUID: ScriptImporter.OpOrigin]
+    origins: [ScriptImporter.OpOrigin]
 ) -> String {
     var result = message
+    let originsLineUp = origins.count == log.entries.count
     for (index, replayID) in replayOpIDs.enumerated() where index < log.entries.count {
         let token = replayID.uuidString
         guard result.contains(token) else { continue }
         let scriptID = log.entries[index].opID
         let reference: String
-        switch origins[scriptID] {
+        switch originsLineUp ? origins[index] : nil {
         case let origin? where origin.opIDWrittenInScript:
             reference = "\(scriptID.uuidString) (script line \(origin.line))"
         case let origin?:
