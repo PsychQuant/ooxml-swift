@@ -8,6 +8,21 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`replaceContentControlContent` 依 namespace 判斷結構元素，並拒絕解析不了的片段**（#254）：寫入前的檢查原本是對內容原文找 `<w:sdt`、`<w:body`、`<w:sectPr` 三個子字串，看的是 prefix 的文字。以 `<w:` 開頭的內容會被 writer 原樣寫進 `<w:sdtContent>`；這種片段只要在後面改用另一個綁到 WordprocessingML namespace 的 prefix（例如 `<w:p/><x:sdt xmlns:x="…/wordprocessingml/2006/main">`），或用預設 namespace，結構元素就能寫進去；標籤不平衡的片段（例如 `<w:p/></w:p><w:p>`）也照樣寫入，`document.xml` 因此不是 well-formed。
+  - 檢查跟著 writer 的分法走，兩邊共用同一個判斷（`ContentControl.isMarkupContent`）：以 `<w:` 開頭的內容是 XML 片段，會原樣寫入；其餘是純文字，由 writer 跳脫後包成 `<w:p><w:r><w:t>`。
+  - 片段放進一個合成的外層元素再做 namespace-aware 解析。外層的 namespace 宣告取自 writer 替這份文件寫出的 `<w:document>` open tag：`documentRootAttributes` 裡所有的 `xmlns` 與 `xmlns:*`，加上 root 沒有宣告時 writer 一定會補的 `w`（transitional 的 WordprocessingML namespace）與 `r`。
+  - 結構元素是 local name 為 `sdt`、`body`、`sectPr`，而且符合下列任一條件的元素：namespace 是 WordprocessingML（transitional 或 strict），不論用哪個 prefix；或者字面上寫成 `w:` prefix，不論 `w` 綁到哪個 namespace。這種元素不論在哪一層都丟 `WordError.disallowedElement`。保留字面 `w:` 這一條，是因為本套件的 reader 只看 local name 辨認元素，`<w:sdt xmlns:w="urn:…">` 寫進去之後，下次讀回來就是一個巢狀的內容控制項。錯誤裡的名稱維持 `w:sdt`、`w:body`、`w:sectPr`，回報的是文件順序上的第一個。開頭的 XML 宣告仍然回 `disallowedElement("<?xml")`。
+  - 片段解析失敗丟既有的 `WordError.parseError`，沒有新增 error case：不平衡的標籤、寫出後的 root 與片段都沒有宣告的 prefix、不合法的限定名稱（例如 `w:a:b`）、片段中間的 XML 宣告、未定義的 entity。prefix 沒有宣告時，訊息會寫出是哪一個 prefix，呼叫端要在片段裡自己宣告。
+  - 純文字不做 XML 解析：`Tom & Jerry`、`a < b` 這類內容和以前一樣收下，寫出時由 writer 跳脫。文字裡出現 `<w:sdt`、`<w:body`、`<w:sectPr` 字樣時，和以前一樣回 `disallowedElement`。不是以 `<w:` 開頭的標記（開頭有空白、第一個元素用別的 prefix）對 writer 來說也是文字，會被跳脫成看得見的文字，不會破壞 `document.xml`，所以照舊收下；要寫入標記，內容必須以 `<w:` 開頭。唯一的例外是以結束標籤開頭的內容（例如 `</w:p><w:p>`）：那只可能是切錯位置的片段，現在回 `parseError`，不再被當成文字寫進去。
+  - **行為改變**（只發生在以 `<w:` 開頭的片段）：
+    - `w:sdtPr`、`w:sdtContent`、`w:sdtEndPr`、`w:bodyDiv` 這類只是名稱開頭相同的元素不再被誤擋；註解、CDATA、文字、屬性值裡出現的 `<w:sdt` 也不再被當成元素。
+    - 過去會被收下的不平衡片段與未宣告 prefix 的片段現在被拒絕，那種片段寫進文件本來就不是 well-formed。
+    - 先看整個片段能不能解析，再回報結構元素：沒有關閉的 `<w:sdt>` 以前回 `disallowedElement("w:sdt")`，現在回 `parseError`。
+  - 程式建立的文件（`documentRootAttributes` 是空的）以 writer 實際寫出的 root open tag 當作 namespace 脈絡，所以 `r:`、`w14:` 這些 writer 會宣告的 prefix 在片段裡可以直接使用。從檔案讀進來的文件，root 沒有宣告 `r` 時片段同樣可以直接用 `r:`；`w14` 只有在文件的段落帶 `w14:paraId` 時 writer 才會補宣告，所以不算在內，片段要用就得自己宣告。
+  - doc comment 原本把這項檢查稱為 whitelist，改成實際的規則：只擋三個結構元素的禁止清單，加上片段必須能解析。
+
 ## [3.22.0] - 2026-11-10
 
 ### Fixed

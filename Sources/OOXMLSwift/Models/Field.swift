@@ -1550,12 +1550,22 @@ public struct ContentControl: Equatable {
         )
     }
 
+    /// Whether `toXML()` writes `content` as it stands (markup) or as escaped
+    /// text inside `<w:p><w:r><w:t>`. This is the only place that decides it:
+    /// `WordDocument.replaceContentControlContent` checks a replacement as an
+    /// XML fragment exactly when this is true, so the check and the writer
+    /// cannot disagree about what reaches `document.xml` unescaped
+    /// (PsychQuant/ooxml-swift#254).
+    static func isMarkupContent(_ content: String) -> Bool {
+        content.hasPrefix("<w:")
+    }
+
     /// 產生內容控制項 XML
     public func toXML() -> String {
         var xml = "<w:sdt>"
         xml += sdt.toSdtPrXML()
         xml += "<w:sdtContent>"
-        if content.hasPrefix("<w:") {
+        if Self.isMarkupContent(content) {
             // 已經是 XML 格式
             xml += content
         } else if !content.isEmpty {
