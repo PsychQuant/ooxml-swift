@@ -202,6 +202,29 @@ final class Issue240RewriteLimitAndStagingNameTests: XCTestCase {
         try assertPrefixRefused(".a\u{0}b-")
     }
 
+    /// A backslash is a separator to other systems (entry names are judged
+    /// the same way), and control characters make a name nobody can type.
+    func testPrefixWithABackslashOrControlCharacterIsRefused() throws {
+        try assertPrefixRefused(#".a\b-"#)
+        try assertPrefixRefused(".a\nb-")
+        try assertPrefixRefused(".a\tb-")
+        try assertPrefixRefused(".a\u{7F}b-")
+    }
+
+    /// Characters that only look like a separator stay inside one name.
+    func testLookAlikeSeparatorsStayInOneComponent() throws {
+        let dir = try tempDir()
+        let input = dir.appendingPathComponent("in.docx")
+        let output = dir.appendingPathComponent("out.docx")
+        try samplePackage(at: input)
+        let name = try stagingNameObserved {
+            try DocxPackage.rewriteDocument(input: input, output: output, force: false,
+                                            stagingPrefix: ".a\u{2215}b\u{FF0F}-") { d, _ in d }
+        }
+        XCTAssertTrue(try XCTUnwrap(name).hasPrefix(".a\u{2215}b\u{FF0F}-"))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted(), ["in.docx", "out.docx"])
+    }
+
     func testOverlongPrefixIsRefused() throws {
         try assertPrefixRefused(String(repeating: "a", count: DocxPackage.maxStagingPrefixBytes + 1))
         // Counted in bytes, not characters: 22 CJK characters are 66 bytes.

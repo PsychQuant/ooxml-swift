@@ -228,8 +228,10 @@ public enum DocxPackage {
     /// Name of the staging directory for one rewrite: `prefix` followed by a
     /// fresh UUID. The prefix becomes part of one path component, so it is
     /// refused when it is empty, longer than `maxStagingPrefixBytes`, or holds
-    /// a `/` or a NUL (either would move or cut the path); a caller's prefix
-    /// can therefore never place the directory anywhere but next to the output.
+    /// a `/` or a NUL (either would move or cut the path), a `\` (a separator
+    /// to other systems, see `isSuspicious`) or another control character; a
+    /// caller's prefix can therefore never place the directory anywhere but
+    /// next to the output.
     static func stagingDirectoryName(prefix: String) throws -> String {
         guard !prefix.isEmpty else {
             throw DocxPackageError.writeFailed("暫存目錄前綴不可為空")
@@ -237,8 +239,8 @@ public enum DocxPackage {
         guard prefix.utf8.count <= maxStagingPrefixBytes else {
             throw DocxPackageError.writeFailed("暫存目錄前綴超過 \(maxStagingPrefixBytes) 個位元組")
         }
-        guard !prefix.unicodeScalars.contains(where: { $0 == "/" || $0 == "\0" }) else {
-            throw DocxPackageError.writeFailed("暫存目錄前綴不可包含 / 或 NUL")
+        guard !prefix.unicodeScalars.contains(where: { $0 == "/" || $0 == "\\" || $0.value < 0x20 || $0.value == 0x7F }) else {
+            throw DocxPackageError.writeFailed("暫存目錄前綴不可包含 /、\\ 或控制字元")
         }
         return prefix + UUID().uuidString
     }
