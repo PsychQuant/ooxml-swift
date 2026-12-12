@@ -8,6 +8,10 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- **`Endnote` 與 `EndnotesCollection` 搬到自己的檔案**（#46）：`Models/Footnote.swift` 原本同時放了註腳與章節附註兩組型別，現在拆成 `Footnote.swift`（`Footnote`、`FootnotesCollection`、`FootnoteError`）與 `Endnote.swift`（`Endnote`、`EndnotesCollection`、`EndnoteError`）。純搬移，宣告內容與行為都沒有改變。
+
 ### Fixed
 
 - **檔案裡的 id 是 `Int.max` 時，配新的 id 不再讓行程結束**（#232）。留言、腳註、尾註、content control、編號定義的配號都是「檔案裡最大的 id + 1」；id 來自檔案，最大值是 `Int.max` 時整數溢位會 trap，宿主行程（例如 che-word-mcp）連同所有開著的文件一起結束。PsychQuant/che-word-mcp#275 只處理了 revision id。
