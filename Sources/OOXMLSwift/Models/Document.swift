@@ -531,10 +531,16 @@ public struct WordDocument: Equatable {
                   !rp.noProof,
                   rp.kern == nil,
                   rp.lang == nil,
-                  rp.rFonts?.cs == nil,         // RunPayload has no complex-script font slot
+                  // #260: RunPayload has `fontCs` / `fontCsTheme` slots now,
+                  // but this projection does not fill them — a run with a
+                  // complex-script font keeps taking the typed path, so the
+                  // bytes written for it (the typed serializer's attribute
+                  // order) are what they were before those slots existed.
+                  rp.rFonts?.cs == nil,
                   // PsychQuant/che-word-mcp#274: RunPayload has no colour-theme
-                  // slots and no `w:cstheme` slot — such a run must take the
-                  // typed path, which emits them, instead of losing them here.
+                  // slots — such a run must take the typed path, which emits
+                  // them, instead of losing them here. `w:cstheme` stays on
+                  // the typed path for the same reason as `w:cs` above.
                   rp.themeColor == nil,
                   rp.rFonts?.csTheme == nil
             else { return false }
