@@ -1,0 +1,33 @@
+# Temporary, on this branch only: the full suite on macOS before merging the
+# open PRs. Not meant for main.
+name: Full test (temporary)
+on:
+  push:
+    branches: [claude/project-thread-i45gzm]
+permissions:
+  contents: read
+concurrency:
+  group: full-test-temp
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: rest, args: "--skip MdocxFixtureCorpusTests"}
+          - {name: corpus, args: "--filter MdocxFixtureCorpusTests"}
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - run: swift build --build-tests
+      - name: Test
+        run: |
+          set -o pipefail
+          swift test --skip-build ${{ matrix.args }} 2>&1 | tee test.log | grep -E "error:|Executed|skipped|Fatal" | tail -300
+      - name: Failures
+        if: always()
+        run: grep -E "error:|Fatal|Executed" test.log | cut -c1-600 | tail -150
