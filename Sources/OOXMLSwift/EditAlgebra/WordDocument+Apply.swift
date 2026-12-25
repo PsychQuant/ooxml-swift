@@ -208,6 +208,11 @@ extension WordDocument {
         var newCarriedParts = self.carriedParts
         var touchedParts: Set<String> = []
         var freshParts: Set<String> = []
+        // Parts whose tree is this call's own copy. The first operation on a
+        // part copies its tree, so `self` and the replay base stay untouched;
+        // later ones change that copy in place (#288).
+        var ownedParts: Set<String> = []
+        var known = ReplayIndex()
 
         // Single-part fast path: when the doc has exactly one part, skip the
         // partContaining tree walk. materialize will throw elementNotFound
@@ -228,6 +233,7 @@ extension WordDocument {
             let timestamp = timestamps[index]
             let entrySource = sources[index]
             let partPath: String
+            var place: (part: String, node: XmlNode)?
 
             // A control operation changes which prior entries participate in
             // replay. The document already contains the prior history, so
@@ -260,7 +266,9 @@ extension WordDocument {
                                 elementID: OperationReducer.referencedElementIDs(
                                     in: replacement).first ?? ElementID(rawString: "lib:\(opID.uuidString)"))
                         }
-                        guard var replacementTree = newTrees[replacementPart] else {
+                        guard var replacementTree = newTrees[replacementPart].map({ tree in
+                            ownedParts.insert(replacementPart).inserted ? tree.deepCopy() : tree
+                        }) else {
                             throw ReducerError.elementNotFound(
                                 opID: opID,
                                 elementID: OperationReducer.referencedElementIDs(
@@ -272,6 +280,7 @@ extension WordDocument {
                                 source: entrySource, timestamp: timestamp),
                             to: &replacementTree)
                         newTrees[replacementPart] = replacementTree
+                        known.invalidate()
                         touchedParts.insert(replacementPart)
                         freshParts.insert(replacementPart)
                     }
@@ -369,6 +378,10 @@ extension WordDocument {
             } else if case .setDocumentProlog = op {
                 // word-canonical-forms task 3.1: prolog lives in word/document.xml.
                 partPath = "word/document.xml"
+            } else if let target = ReplayIndex.contentTarget(of: op),
+                      let found = known.place(of: target, in: newTrees) {
+                partPath = found.part
+                place = found
             } else if let single = singlePartPath {
                 partPath = single
             } else {
@@ -383,17 +396,24 @@ extension WordDocument {
                 partPath = found
             }
 
-            // Build a single-op log carrying the SHARED opID. The Reducer
-            // sees entry.opID == opID, so the new node's libraryUUID derives
-            // from the same UUID that's persisted in newLog above.
-            var singleOpLog = OperationLog()
-            singleOpLog.append(op, source: entrySource, opID: opID, at: timestamp)
+            // The entry carries the SHARED opID, so the new node's libraryUUID
+            // derives from the same UUID that's persisted in newLog above.
+            let entry = LogEntry(opID: opID, op: op, source: entrySource, timestamp: timestamp)
 
             do {
-                let materialized = try OperationReducer.materialize(
-                    log: singleOpLog,
-                    base: newTrees[partPath]!
-                )
+                var materialized = newTrees[partPath]!
+                if ownedParts.insert(partPath).inserted {
+                    materialized = materialized.deepCopy()
+                    known.invalidate()
+                    place = nil   // a node of the tree that was copied
+                }
+                let hadNestedIDs = place.map { ReplayIndex.hasNestedIDs($0.node) }
+                let bodyEnd = ReplayIndex.appendsToBody(op)
+                    ? materialized.body.map { known.end(ofBody: $0) } : nil
+                try OperationReducer.apply(entry: entry, to: &materialized,
+                                           paragraph: place?.node, bodyEnd: bodyEnd)
+                known.update(after: op, part: partPath, tree: materialized,
+                             replaced: place?.node, hadNestedIDs: hadNestedIDs ?? true)
                 newTrees[partPath] = materialized
                 touchedParts.insert(partPath)
                 freshParts.insert(partPath)

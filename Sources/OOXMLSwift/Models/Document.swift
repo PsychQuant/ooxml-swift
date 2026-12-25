@@ -586,6 +586,10 @@ public struct WordDocument: Equatable {
                     vertAlign: rp.verticalAlign?.rawValue,
                     fontHAnsi: rp.rFonts?.hAnsi ?? rp.fontName,
                     fontHint: rp.rFonts?.hint)
+                // A run with only `fontName` gets it on all four axes, as the
+                // typed serializer writes it (#287). A run whose `rFonts` names
+                // a complex-script font never reaches this projection.
+                if rp.rFonts == nil { runPayload.fontCs = rp.fontName }
                 // PsychQuant/che-word-mcp#274: the three theme fonts RunPayload
                 // does model are carried through, not dropped.
                 runPayload.fontAsciiTheme = rp.rFonts?.asciiTheme

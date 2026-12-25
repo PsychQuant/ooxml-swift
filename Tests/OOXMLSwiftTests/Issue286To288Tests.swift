@@ -1,0 +1,226 @@
+// Issue286To288Tests.swift
+// PsychQuant/ooxml-swift#286 — `EditError.localizedDescription` says why.
+// PsychQuant/ooxml-swift#287 — a run with only `fontName`, appended to a
+// document read from disk, keeps the font on the complex-script axis too.
+// PsychQuant/ooxml-swift#288 — applying a batch of operations copies each part
+// once and does not search the whole document for every paragraph.
+
+import XCTest
+@testable import OOXMLSwift
+
+final class Issue286To288Tests: XCTestCase {
+
+    // MARK: - Helpers
+
+    private static let documentPart = "word/document.xml"
+
+    private func document(_ body: String) throws -> WordDocument {
+        let xml = #"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"# + "\n"
+            + #"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">"#
+            + "<w:body>\(body)</w:body></w:document>"
+        var doc = WordDocument()
+        doc.xmlTrees[Self.documentPart] = try XmlTreeReader.parse(Data(xml.utf8))
+        return doc
+    }
+
+    private func xml(_ doc: WordDocument) throws -> String {
+        let tree = try XCTUnwrap(doc.xmlTrees[Self.documentPart])
+        return String(decoding: try XmlTreeWriter.serialize(tree), as: UTF8.self)
+    }
+
+    private func body(_ doc: WordDocument) throws -> String {
+        let all = try xml(doc)
+        let start = try XCTUnwrap(all.range(of: "<w:body>")).upperBound
+        let end = try XCTUnwrap(all.range(of: "</w:body>")).lowerBound
+        return String(all[start..<end])
+    }
+
+    private func id(_ paraId: String) -> ElementID { ElementID(rawString: "w14:paraId=\(paraId)") }
+
+    private func paraId(_ number: Int) -> String { String(format: "%08X", number + 1) }
+
+    // MARK: - #286
+
+    func testEveryEditErrorDescribesWhatItCarries() {
+        let cases: [(EditError, [String])] = [
+            (.pathNotFound(id("0000000A")), ["w14:paraId=0000000A"]),
+            (.preserveViolation(part: "word/styles.xml", expected: "aa", actual: "bb"),
+             ["word/styles.xml", "aa", "bb"]),
+            (.unsupportedOperation("no such thing"), ["no such thing"]),
+            (.notImplemented("not yet"), ["not yet"]),
+            (.operationLogFailure(underlying: "op_id 7, line 12: missing"), ["op_id 7, line 12: missing"]),
+        ]
+        for (error, parts) in cases {
+            // Through `Error`, as a caller that catches anything sees it.
+            let text = (error as Error).localizedDescription
+            for part in parts {
+                XCTAssertTrue(text.contains(part), "\(error): \(text)")
+            }
+        }
+    }
+
+    func testAFailedOperationNamesItsTargetInTheDescription() throws {
+        var doc = try document(#"<w:p w14:paraId="00000001"/>"#)
+        XCTAssertThrowsError(try doc.apply(operations: [
+            .setRuns(target: id("0000000F"), runs: [RunPayload(text: "x")]),
+        ])) { error in
+            XCTAssertTrue(error.localizedDescription.contains("0000000F"), error.localizedDescription)
+        }
+    }
+
+    // MARK: - #287
+
+    /// The four axes, in the order this path has always written the first three.
+    func testFontNameReachesAllFourAxesOnTheOperationPath() throws {
+        var doc = try document(#"<w:p w14:paraId="00000001"/>"#)
+        var run = Run(text: "font")
+        run.properties.fontName = "Arial"
+        doc.appendParagraph(Paragraph(runs: [run]))
+        XCTAssertEqual(doc.operationLog.entries.count, 2, "precondition: the operation path was taken")
+        let written = try body(doc)
+        XCTAssertTrue(
+            written.contains(#"<w:rFonts w:ascii="Arial" w:eastAsia="Arial" w:hAnsi="Arial" w:cs="Arial"/>"#),
+            written)
+        // The typed writer sets the same four attributes to the same font.
+        let typed = run.toXML()
+        for axis in ["ascii", "eastAsia", "hAnsi", "cs"] {
+            XCTAssertTrue(typed.contains("w:\(axis)=\"Arial\""), typed)
+        }
+    }
+
+    /// `rFonts` says which axes are set; the font name does not fill in `w:cs`.
+    func testRFontsWithoutAComplexScriptFontGetsNone() throws {
+        var doc = try document(#"<w:p w14:paraId="00000001"/>"#)
+        var run = Run(text: "font")
+        run.properties.fontName = "Arial"
+        run.properties.rFonts = RFontsProperties(ascii: "Arial", hAnsi: "Arial", eastAsia: "PMingLiU")
+        doc.appendParagraph(Paragraph(runs: [run]))
+        XCTAssertEqual(doc.operationLog.entries.count, 2, "precondition: the operation path was taken")
+        let written = try body(doc)
+        XCTAssertTrue(written.contains("<w:rFonts "), written)
+        XCTAssertFalse(written.contains("w:cs="), written)
+    }
+
+    // MARK: - #288, same result
+
+    /// One batch against one operation per call. Every call starts without an
+    /// index, so the second form is what a search per operation gives.
+    private func assertSameAsOneByOne(_ body: String, _ operations: [OOXMLSwift.Operation],
+                                      file: StaticString = #filePath, line: UInt = #line) throws {
+        let start = try document(body)
+        let ids = operations.indices.map {
+            UUID(uuidString: String(format: "00000000-0000-0000-0000-%012X", $0 + 1))!
+        }
+        var batch = start
+        try batch.apply(operations: operations, opIDs: ids)
+        var single = start
+        for (operation, opID) in zip(operations, ids) {
+            try single.apply(operations: [operation], opIDs: [opID])
+        }
+        XCTAssertEqual(try xml(batch), try xml(single), file: file, line: line)
+        XCTAssertNotEqual(try xml(batch), try xml(start), "the operations did nothing", file: file, line: line)
+    }
+
+    func testABatchGivesWhatTheSameOperationsGiveOneByOne() throws {
+        let box = #"<w:r><w:pict><w:txbxContent><w:p w14:paraId="0000000B"><w:r><w:t>in</w:t></w:r></w:p></w:txbxContent></w:pict></w:r>"#
+        let source = #"<w:p w14:paraId="0000000A">"# + box + "</w:p>"
+            + #"<w:p w14:paraId="0000000C"><w:r><w:t>c</w:t></w:r></w:p>"#
+            + #"<w:p w14:paraId="0000000C"><w:r><w:t>second c</w:t></w:r></w:p>"#
+            + "<w:sectPr/>"
+        try assertSameAsOneByOne(source, [
+            .appendParagraph(in: nil, paragraph: ParagraphPayload(text: "", paraId: "00000001")),
+            .setRuns(target: id("00000001"), runs: [RunPayload(text: "one", bold: true)]),
+            // Two paragraphs carry this id: the first is the one that changes.
+            .setRuns(target: id("0000000C"), runs: [RunPayload(text: "first of two")]),
+            .setRuns(target: id("0000000B"), runs: [RunPayload(text: "box")]),
+            .appendTable(in: nil, table: TablePayload(rows: 1, columns: 1, cells: [["cell"]])),
+            .appendParagraph(in: nil, paragraph: ParagraphPayload(text: "no id")),
+            .appendParagraph(in: nil, paragraph: ParagraphPayload(text: "", paraId: "00000002")),
+            .setRuns(target: id("00000002"), runs: [RunPayload(text: "two")]),
+            // The same id once more: from here the first one counts.
+            .appendParagraph(in: nil, paragraph: ParagraphPayload(text: "again", paraId: "00000001")),
+            .setRuns(target: id("00000001"), runs: [RunPayload(text: "one, changed")]),
+            .insertParagraphAfter(after: id("00000001"),
+                                  paragraph: ParagraphPayload(text: "", paraId: "00000003")),
+            .setRuns(target: id("00000003"), runs: [RunPayload(text: "three")]),
+        ])
+    }
+
+    /// Replacing a paragraph's content takes the text box in it away.
+    func testAnIDInReplacedContentIsNoLongerFound() throws {
+        let box = #"<w:r><w:pict><w:txbxContent><w:p w14:paraId="0000000B"/></w:txbxContent></w:pict></w:r>"#
+        var doc = try document(#"<w:p w14:paraId="0000000A">"# + box + "</w:p>"
+            + #"<w:p w14:paraId="0000000C"/>"#)
+        let before = try xml(doc)
+        XCTAssertThrowsError(try doc.apply(operations: [
+            .setRuns(target: id("0000000C"), runs: [RunPayload(text: "c")]),
+            .setRuns(target: id("0000000C"), runs: [RunPayload(text: "c again")]),
+            .setRuns(target: id("0000000A"), runs: [RunPayload(text: "a")]),
+            .setRuns(target: id("0000000B"), runs: [RunPayload(text: "gone")]),
+        ])) { error in
+            XCTAssertTrue(error.localizedDescription.contains("0000000B"), error.localizedDescription)
+        }
+        XCTAssertEqual(try xml(doc), before, "a failed batch leaves the document alone")
+    }
+
+    /// A copy of the document made before the batch shares its trees.
+    func testABatchLeavesACopyOfTheDocumentAlone() throws {
+        var doc = try document(#"<w:p w14:paraId="0000000A"><w:r><w:t>a</w:t></w:r></w:p>"#)
+        let copy = doc
+        let before = try xml(copy)
+        let opID = UUID()
+        try doc.apply(operations: [
+            .setRuns(target: id("0000000A"), runs: [RunPayload(text: "b")]),
+            .setRuns(target: id("0000000A"), runs: [RunPayload(text: "c")]),
+        ], opIDs: [UUID(), opID])
+        XCTAssertEqual(try xml(copy), before)
+        XCTAssertTrue(try body(doc).contains(">c<"))
+    }
+
+    /// Undo writes the earlier text into a copy, not into the tree it shares.
+    func testUndoLeavesACopyOfTheDocumentAlone() throws {
+        var doc = try document(
+            #"<w:p w14:paraId="0000000A"><w:r><w:t w14:paraId="0000000B">a</w:t></w:r></w:p>"#)
+        let opID = UUID()
+        try doc.apply(operations: [
+            .setText(target: id("0000000B"), text: "b"),
+        ], opIDs: [opID])
+        let copy = doc
+        let before = try xml(copy)
+        try doc.apply(operations: [.undo(targetOpID: opID)])
+        XCTAssertNotEqual(try xml(doc), before, "precondition: undo changed the text")
+        XCTAssertEqual(try xml(copy), before)
+    }
+
+    // MARK: - #288, cost
+
+    private func scriptLikeOperations(_ count: Int) -> [OOXMLSwift.Operation] {
+        (0..<count).flatMap { number -> [OOXMLSwift.Operation] in
+            [.appendParagraph(in: nil, paragraph: ParagraphPayload(text: "", paraId: paraId(number))),
+             .setRuns(target: id(paraId(number)),
+                      runs: [RunPayload(text: "text \(number)", bold: true)])]
+        }
+    }
+
+    func testApplyingABatchScalesWithTheNumberOfParagraphs() throws {
+        let empty = try document("")
+        try XCTAssertScalesLinearly("apply", baseSize: 500, repeats: 3, prepare: scriptLikeOperations) {
+            var doc = empty
+            try doc.apply(operations: $0)
+        }
+    }
+
+    func testReversingFormattedParagraphsScalesWithTheirNumber() throws {
+        try XCTAssertScalesLinearly("reverse", baseSize: 250, repeats: 3, prepare: { count -> [String: Data] in
+            var doc = try document("")
+            try doc.apply(operations: scriptLikeOperations(count))
+            let parts = [Self.documentPart: Data(try xml(doc).utf8)]
+            let result = try ReverseExtractor.reverse(parts: parts)
+            XCTAssertTrue(result.dslParts.contains(Self.documentPart),
+                          "precondition: \(result.formGaps.map(\.contentClass))")
+            return parts
+        }) {
+            _ = try ReverseExtractor.reverse(parts: $0)
+        }
+    }
+}
