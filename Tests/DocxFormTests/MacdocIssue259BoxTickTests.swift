@@ -103,6 +103,24 @@ final class MacdocIssue259BoxTickTests: XCTestCase {
         }
     }
 
+    /// Text the package itself never writes: `&` that starts no reference. The
+    /// scalars are those of `text(of:)`, and the `;` is not looked for again
+    /// at every `&`, which took a minute for 40,000 of them.
+    func testAmpersandsThatStartNoReference() throws {
+        for source in ["& &#9633; □", "&&#9633;; □", "&nbsp;&#9633;□", "a & b □", "&", ";&;"] {
+            let index = try XMLTagIndex("<w:t>\(source)</w:t>")
+            let scalars = index.scalars(of: 0)
+            XCTAssertEqual(String(String.UnicodeScalarView(scalars.map(\.scalar))), index.text(of: 0), source)
+            XCTAssertEqual(scalars.last?.range.upperBound, index.contentRange(0).upperBound, source)
+        }
+        let start = Date()
+        for end in ["", ";"] {
+            let index = try XMLTagIndex("<w:t>" + String(repeating: "&", count: 40_000) + end + "</w:t>")
+            XCTAssertEqual(index.scalars(of: 0).count, 40_000 + end.count)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 10)
+    }
+
     /// A box that a tracked change deleted or moved away is not the paragraph's any more.
     func testBoxesDeletedByATrackedChangeDoNotCount() throws {
         for gone in ["<w:del w:id=\"1\">\(sym("F06F"))</w:del>", "<w:moveFrom w:id=\"1\">\(TestXML.run("□ a"))</w:moveFrom>"] {
