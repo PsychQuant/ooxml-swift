@@ -36,6 +36,9 @@ struct TableGrid {
     /// Cells with content, in document order. Continuation cells are not
     /// listed; `cell(containing:)` maps them to the cell they continue.
     let cells: [Cell]
+    /// Continuation cells of vertical merges, in document order, each with the
+    /// one row it sits in. Word does not show what they hold (macdoc#333).
+    let continuations: [Cell]
     /// Widest row, in grid columns.
     let columnCount: Int
     let rowCount: Int
@@ -45,6 +48,7 @@ struct TableGrid {
         self.table = table
         let rows = Self.flatten(index.children(of: table), keeping: "w:tr", in: index)
         var cells: [Cell] = []
+        var continuations: [Cell] = []
         var rowEnds: [Int] = []
         var owner: [Int: Int] = [:]
         var mergeable: [ClosedRange<Int>: Int] = [:]
@@ -77,6 +81,7 @@ struct TableGrid {
                         throw Unreadable(detail: "\(Self.label(rows: r...r, columns: columns)) 是垂直合併的延續格，但上一列沒有欄位範圍相同的合併格")
                     }
                     owner[tc] = k
+                    continuations.append(Cell(tc: tc, rows: r...r, columns: columns))
                     nextMergeable[columns] = k
                     rowEnds[k] = r
                 }
@@ -88,6 +93,7 @@ struct TableGrid {
         self.cells = cells.enumerated().map { k, cell in
             Cell(tc: cell.tc, rows: cell.rows.lowerBound...rowEnds[k], columns: cell.columns)
         }
+        self.continuations = continuations
         self.columnCount = width
         self.rowCount = rows.count
         self.owner = owner

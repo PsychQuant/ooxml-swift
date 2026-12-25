@@ -10,6 +10,7 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Added
 
+- **`DocxForm`：`FormComparison.compare` 比對兩份填好的同一張表**（macdoc#333）。同一層的表格依文字相同的儲存格與格線配對並維持順序，巢狀表格在配對到的儲存格裡各自配對；找不到對應的表回報為只有一份有。儲存格依格線位置配對，回報文字（含清單項目符號、舊式核取方塊與下拉欄位的狀態）、`w:highlight`、`w:shd`、`w:sym` 的字型、垂直合併延續格裡的文字，以及 `docProps/core.xml` 作者與最後修改者的不同；兩份都有的內容不列出，追蹤修訂刪除或移走的文字不算。列數、欄數或合併方式不同的表、格線無法判讀的表各只回報一次，不逐格比。表格以外的段落、文字方塊、圖片、自動編號、字色、底線、刪除線、整段或整格的底色，以及來自樣式的螢光與底色都不比。主文件的根元素不是 `w:document` 時丟出 `FormComparisonError`。只讀，不寫任何檔案。
 - **`<w:rFonts>` 帶 `w:cs` 的文件可以升級成 typed 腳本，不再整份落 raw**（#260）：reverse 讀到 run 或段落標記的 `<w:rFonts>` 帶 `w:cs`（或 `w:cstheme`）時，原本以 `rFonts-attr` 放棄整個 `word/document.xml`。typed model 的 writer 設字型時寫出的正是四個屬性都有的 `<w:rFonts w:ascii=… w:hAnsi=… w:eastAsia=… w:cs=…/>`，所以 che-word-mcp 自己產生、只設過字型的文件，匯出的腳本只剩一行 JSON。
   - `RunPayload` 新增三個選填欄位：`fontCs`（`w:cs`）、`fontCsTheme`（`w:cstheme`）、`fontAttributeOrder`（`<w:rFonts>` 屬性在來源裡的順序）。三者都放在 `init` 參數的最後、預設 `nil`，既有呼叫端不必改。
   - 只加欄位不夠：typed writer 的屬性順序是 `ascii hAnsi eastAsia cs`，reducer 固定寫 `ascii eastAsia hAnsi …`（Word 的順序），重建後位元組不同，文件會改以 `byte-mismatch` 落 raw。所以 reverse 在來源順序與 reducer 的固定順序不同時，把來源順序記進 `fontAttributeOrder`，reducer 照這個順序寫回；順序相同時不記。
