@@ -173,7 +173,8 @@ public struct FootnotesCollection: Equatable {
         }
 
         xml += "</w:footnotes>"
-        return xml
+        // PsychQuant/ooxml-swift#90 — see Header.toXML.
+        return NamespaceDeclarationRepair.declaringUnboundPrefixes(in: xml)
     }
 
     /// Content Type for footnotes.xml
@@ -345,7 +346,8 @@ public struct EndnotesCollection: Equatable {
         }
 
         xml += "</w:endnotes>"
-        return xml
+        // PsychQuant/ooxml-swift#90 — see Header.toXML.
+        return NamespaceDeclarationRepair.declaringUnboundPrefixes(in: xml)
     }
 
     /// Content Type for endnotes.xml

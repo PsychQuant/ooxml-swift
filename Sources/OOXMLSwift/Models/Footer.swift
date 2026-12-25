@@ -130,7 +130,8 @@ extension Footer {
             xml += "<w:p/>"
         }
         xml += "</w:ftr>"
-        return xml
+        // PsychQuant/ooxml-swift#90 — see Header.toXML.
+        return NamespaceDeclarationRepair.declaringUnboundPrefixes(in: xml)
     }
 
     /// 轉換為含頁碼的頁尾 XML
