@@ -8,6 +8,10 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **`DocxForm`：`FormComparison.compare` 比對兩份填好的同一張表**（macdoc#333）。表格依文件順序配對，儲存格依格線位置配對，回報文字、`w:highlight`、`w:shd`、垂直合併延續格裡的文字，以及 `docProps/core.xml` 作者與最後修改者的不同；兩份都有的內容不列出。列數、欄數或合併方式不同的表、格線無法判讀的表、只有一份有的表各只回報一次，不逐格比。表格以外的段落與圖片不比。只讀，不寫任何檔案。
+
 ## [3.22.0] - 2026-11-10
 
 ### Fixed

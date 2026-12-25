@@ -51,6 +51,16 @@ final class DocxFormPublicAPITests: XCTestCase {
                        [TableDefaultsReport(anchor: "0000A001", fillCells: 1, partialCells: [])])
     }
 
+    func testComparisonReportsWhatOneCopyHas() throws {
+        let other = String(decoding: form, as: UTF8.self).replacingOccurrences(of: "Applicant", with: "Someone")
+        let differences = try FormComparison.compare(
+            FormComparisonInput(documentXML: form, corePropertiesXML: nil),
+            FormComparisonInput(documentXML: Array(other.utf8), corePropertiesXML: nil))
+        XCTAssertEqual(differences, [.text(.cell(table: 1, rows: 1...1, columns: 2...2),
+                                           first: "Applicant", second: "Someone")])
+        XCTAssertEqual(FormComparison.corePropertiesPart, "docProps/core.xml")
+    }
+
     func testRefusalsAreFormErrors() {
         XCTAssertThrowsError(try FormPlan(fields: ["FFFFFFFF"]).apply(toDocumentXML: form)) { error in
             XCTAssertTrue(error is FormError, "\(error)")
