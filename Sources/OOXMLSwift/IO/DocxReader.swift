@@ -1112,46 +1112,26 @@ public struct DocxReader {
         document: inout WordDocument
     ) {
         guard wireTreeBackedViews, let docTree = document.xmlTrees["word/document.xml"] else { return }
-        // v0.31.2+ (Spectra `reader-tree-loading-impl` task 1.3): opt-in
-        // body-level wiring of typed Paragraph / Table values to their
-        // corresponding `<w:p>` / `<w:tbl>` xmlNode. Walks `<w:body>` direct
-        // children of the loaded document tree and position-matches against
-        // `body.children`. Unknown `<w:body>` children (e.g., `<w:sectPr>`,
-        // unexpected revision wrappers) are skipped without advancing the
-        // cursor — the existing parser produces `body.children` entries only
-        // for `<w:p>` and `<w:tbl>` so the cursor stays in sync.
-        let bodyNode = docTree.root.children.first {
-            $0.kind == .element && $0.localName == "body"
-        }
-        if let bodyNode = bodyNode {
-            var cursor = 0
-            for child in bodyNode.children where child.kind == .element {
-                switch child.localName {
-                case "p":
-                    if cursor < document.body.children.count,
-                       case .paragraph(var p) = document.body.children[cursor] {
-                        p.xmlNode = child
-                        document.body.children[cursor] = .paragraph(p)
-                        cursor += 1
-                    } else if cursor < document.body.children.count {
-                        cursor += 1
-                    }
-                case "tbl":
-                    if cursor < document.body.children.count,
-                       case .table(var t) = document.body.children[cursor] {
-                        t.xmlNode = child
-                        document.body.children[cursor] = .table(t)
-                        cursor += 1
-                    } else if cursor < document.body.children.count {
-                        cursor += 1
-                    }
-                default:
-                    // sectPr / unknown element kinds: not represented in
-                    // body.children; skip without advancing cursor so the
-                    // next <w:p> / <w:tbl> still matches the next typed
-                    // entry.
-                    continue
-                }
+        // Opt-in wiring of the body's typed paragraphs and tables to their
+        // `<w:p>` and `<w:tbl>`. `parseBodyChildren` makes one of them for each
+        // such child of `<w:body>`, in order, and other entries for bookmarks,
+        // content controls and the rest, so each kind is matched by itself
+        // (#242).
+        guard let body = docTree.body else { return }
+        var paragraphs = body.children.filter { $0.kind == .element && $0.localName == "p" }[...]
+        var tables = body.children.filter { $0.kind == .element && $0.localName == "tbl" }[...]
+        for index in document.body.children.indices {
+            switch document.body.children[index] {
+            case .paragraph(var paragraph):
+                guard let node = paragraphs.popFirst() else { continue }
+                paragraph.xmlNode = node
+                document.body.children[index] = .paragraph(paragraph)
+            case .table(var table):
+                guard let node = tables.popFirst() else { continue }
+                table.xmlNode = node
+                document.body.children[index] = .table(table)
+            case .contentControl, .bookmarkMarker, .rawBlockElement:
+                continue
             }
         }
     }

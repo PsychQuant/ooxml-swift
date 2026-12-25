@@ -1399,7 +1399,7 @@ public struct DocxWriter {
     private static func escapeAttr(_ s: String) -> String {
         var result = ""
         result.reserveCapacity(s.count)
-        for c in s {
+        for c in s.unicodeScalars {   // see `xmlEscaped`
             switch c {
             case "&": result += "&amp;"
             case "<": result += "&lt;"
@@ -1408,7 +1408,7 @@ public struct DocxWriter {
             case "\n": result += "&#10;"
             case "\r": result += "&#13;"
             case "\t": result += "&#9;"
-            default: result.append(c)
+            default: result.unicodeScalars.append(c)
             }
         }
         return result

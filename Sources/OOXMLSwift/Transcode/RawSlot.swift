@@ -102,11 +102,11 @@ extension RawChannelSlotSurgery {
                 : String(content[..<last.end]) + "</w:t>"
             if !endsElement, last.scalar.properties.isWhitespace,
                let tag = scanTag(in: content, from: element.range.lowerBound),
-               attributeValue(named: "xml:space", inTag: content[tag.attrStart..<tag.gtIndex]) == nil {
+               attributeValue(named: "xml:space", inTag: content[tag.attrStart..<tag.gtIndex]) != "preserve" {
                 // The space was inside the text and is now at its end, where
-                // Word drops it without this attribute.
-                kept.insert(contentsOf: " xml:space=\"preserve\"", at: kept.index(
-                    kept.startIndex, offsetBy: content.distance(from: content.startIndex, to: tag.gtIndex)))
+                // Word drops it without this attribute, the only one of `w:t`.
+                kept = content[..<element.range.lowerBound] + "<w:t xml:space=\"preserve\">"
+                    + content[tag.end..<last.end] + "</w:t>"
             }
             kept += "</w:r>"
             var own = String.UnicodeScalarView()
@@ -181,6 +181,10 @@ extension RawChannelSlotSurgery {
         var out = ""
         var i = content.startIndex
         while i < content.endIndex, let lt = content[i...].firstIndex(of: "<") {
+            if content[lt...].hasPrefix("<!--") {
+                i = skipPast("-->", from: lt, in: content)
+                continue
+            }
             guard let tag = scanTag(in: content, from: lt) else { break }
             i = tag.end
             let name = tagName(in: content, from: content.index(after: lt))
@@ -219,12 +223,16 @@ extension RawChannelSlotSurgery {
         let first = texts.first ?? ""
         let sameText = SlotValue.isSame(paragraphText(in: span, xml: xml), first)
         if sameText, texts.count <= 1 { return nil }
+        let content = parts(of: span, in: xml).content
+        if sameText, let reason = refusalToReplace(content) {
+            // `substituted` asks this itself.
+            throw TranscodeError.rawSlotExecutionFailure(name: slot.name, reason: reason)
+        }
         var paragraph = sameText
             ? String(xml[span.range])
             : try substituted(span: span, xml: xml, value: first, slotName: slot.name)
         guard texts.count > 1 else { return paragraph }
 
-        let content = parts(of: span, in: xml).content
         let pPr = leadingPropertiesBlock(name: "w:pPr", in: content)
         let sectPr = childElements(of: pPr).first { $0.name == "w:sectPr" }.map { String(pPr[$0.range]) }
         if sectPr != nil, let old = paragraph.range(of: pPr, options: .literal) {

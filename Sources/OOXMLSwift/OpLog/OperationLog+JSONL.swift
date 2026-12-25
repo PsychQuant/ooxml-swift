@@ -57,7 +57,8 @@ extension OperationLog {
     public static func decodeJSONL(_ data: Data) throws -> OperationLog {
         var log = OperationLog()
         let lines = data.split(separator: 0x0A, omittingEmptySubsequences: true)
-        for (index, lineSlice) in lines.enumerated() {
+        // In a file with CR LF line ends an empty line still holds the CR.
+        for (index, lineSlice) in lines.enumerated() where lineSlice.contains(where: { ![0x0D, 0x20, 0x09].contains($0) }) {
             let lineData = Data(lineSlice)
             let entry = try JSONLLineCoder.decodeLine(data: lineData, lineIndex: index)
             log.appendEntry(entry)

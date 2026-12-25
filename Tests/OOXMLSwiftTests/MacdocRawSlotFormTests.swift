@@ -144,6 +144,20 @@ final class MacdocRawSlotFormTests: XCTestCase {
                         becomes: start + Self.run("標題：", Self.bold) + Self.run("新", Self.red) + end + comment)
     }
 
+    func testASpaceAtTheEndOfTheLabelIsKept() throws {
+        for tag in ["<w:t>", #"<w:t xml:space="default">"#] {
+            try assertAfter("名 ", in: "<w:r>\(tag)名 舊</w:t></w:r>", value: "新",
+                            becomes: #"<w:r><w:t xml:space="preserve">名 </w:t></w:r>"# + Self.run("新"))
+        }
+    }
+
+    /// A quote in a comment is not the start of an attribute value.
+    func testMarkersBehindACommentSurvive() throws {
+        let start = #"<w:bookmarkStart w:id="1" w:name="b"/>"#, end = #"<w:bookmarkEnd w:id="1"/>"#
+        try assertAfter("：", in: start + Self.run("標題：") + "<!-- don't <w:bookmarkEnd/> -->" + end,
+                        value: "新", becomes: start + Self.run("標題：") + Self.run("新") + end)
+    }
+
     func testALabelThatDoesNotSayWhereToCutIsRefused() throws {
         let begin = #"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>REF x</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#
         let end = #"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#
@@ -219,6 +233,49 @@ final class MacdocRawSlotFormTests: XCTestCase {
         XCTAssertNoThrow(try ScriptImporter.parse(source: cut))
         let message = reason { _ = try ScriptImporter.parse(source: cut, slotValues: ["s": "新"]) }
         XCTAssertTrue(message.contains("rawSlotExecutionFailure") && message.contains("part of a field"), message)
+    }
+
+    /// A list whose first element is the text that is there leaves the
+    /// paragraph alone, and its other elements would end up inside the field.
+    func testAListDoesNotGrowInsideAField() throws {
+        let list = [SlotDesignation(name: "s", paraId: "AAAA1111", isList: true)]
+        let script = try ScriptExporter.exportSwift(log: log(Self.document(Self.paragraph(Self.run("舊")))), slots: list)
+        let old = "舊</w:t></w:r>"
+        let part = #"<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>"#
+        let cut = script.replacingOccurrences(of: old, with: old + part)
+            .replacingOccurrences(of: "舊<\\/w:t><\\/w:r>", with: "舊<\\/w:t><\\/w:r>" + part)
+        XCTAssertNotEqual(cut, script)
+        XCTAssertNoThrow(try ScriptImporter.parse(source: cut, slotValues: ["s": ["舊"]]))
+        let message = reason { _ = try ScriptImporter.parse(source: cut, slotValues: ["s": ["舊", "新"]]) }
+        XCTAssertTrue(message.contains("rawSlotExecutionFailure") && message.contains("part of a field"), message)
+    }
+
+    func testALineEndAfterTheNameOfATag() throws {
+        for lineEnd in ["\n", "\r\n", "\t"] {
+            let run = "<w:r\(lineEnd)w:rsidR=\"00000001\">\(Self.bold)<w:t\(lineEnd)xml:space=\"preserve\">舊</w:t></w:r>"
+            let slot = [SlotDesignation(name: "s", paraId: "AAAA1111")]
+            let xml = Self.document(Self.paragraph(run))
+            XCTAssertTrue(try ScriptExporter.exportSwift(log: log(xml), slots: slot).contains("s: \"舊\""))
+            XCTAssertEqual(try fill(xml, slot, ["s": "新"]), Self.document(Self.paragraph(Self.run("新", Self.bold))))
+        }
+    }
+
+    func testAValueAfterALabelIsOneLine() throws {
+        let xml = Self.document(Self.paragraph(Self.run("標題：舊")))
+        for value in ["a\tb", "a\nb", "a\u{1}"] {
+            let message = reason { _ = try fill(xml, after("："), ["field": .text(value)]) }
+            XCTAssertTrue(message.contains("field"), message)
+        }
+    }
+
+    /// CR LF is one Character (#163): the properties behind it were dropped.
+    func testPropertiesBehindALineEndStay() throws {
+        let properties = #"<w:pPr><w:jc w:val="center"/></w:pPr>"#
+        for lineEnd in ["\n", "\r\n", "\r\n  "] {
+            let filled = try fill(Self.document(Self.paragraph(lineEnd + properties + Self.run("舊"))),
+                                  [SlotDesignation(name: "s", paraId: "AAAA1111")], ["s": "新"])
+            XCTAssertTrue(filled.contains(properties), filled)
+        }
     }
 
     /// The label is looked for again on import: the script may be older than

@@ -12,7 +12,8 @@ All notable changes to ooxml-swift will be documented in this file.
 
 - **可以在 Linux 上編譯與測試**（#289）— `OOXMLSwift` 在 Linux 用 swift-crypto 取代 CryptoKit；macOS 的相依套件不變。CI 新增 Linux 的 job，會實際執行測試（#235）。
   - Linux 的 Foundation 有幾處和 macOS 不同，會無聲讀錯、刪檔或當掉，都改成兩邊一致：`XMLParser.parse()` 對中途截斷的 XML 回報成功；`attribute(forName:)` 找不到預設命名空間元素的屬性；`localName`、`prefix`、`uri` 對沒有前綴的節點會讀到無效的記憶體；`replaceItemAt` 失敗時會刪掉既有的檔案。
-  - 套件裡的 `XMLElement` 是 `FoundationXML` 的型別，Linux 上的呼叫端要自己 `import FoundationXML`。
+  - 套件裡的 `XMLElement` 在 Linux 是 `FoundationXML` 的型別；`OOXMLSwift` 與 `DocxForm` 會再匯出這個模組，呼叫端不必自己匯入。
+  - 已知差異：Linux 的 reader 接受沒有宣告的命名空間前綴，macOS 會拒絕。
 - **腳本的 slot 值可以由呼叫端提供**（PsychQuant/macdoc#328）— `ScriptImporter.parse(source:slotValues:)` 與 `scriptPipelineExecute` 新增的最後一個參數 `slotValues: [String: SlotValue]`（預設空）。`SlotValue` 是一個字串或一個字串清單，可以直接寫字面值：`["title": "…", "body": ["…", "…"]]`。
   - 給了的 slot 用給的值，其餘用腳本呼叫處的值；三種 slot 形式都適用，值的限制與呼叫處相同。值是文字，不是 Swift 原始碼，不用跳脫。
   - 腳本沒有宣告的名稱以新的 `ScriptPipelineError.unknownSlotNames` 拒絕，一次列出全部名稱，不寫出檔案；型別不符是 `ScriptPipelineError.wrongSlotValueType`。`TranscodeError` 沒有新增 case。
@@ -73,6 +74,12 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
+- **`<`、`&` 後面緊接組合字元或 ZWJ 時，寫出的 XML 不再不合法，合法的檔案也讀得進來**（#296）— 跳脫與解參照以前以 `Character` 比對，`<` 加組合字元是另一個 `Character`，所以沒有跳脫，整份文件打不開；讀入 `&lt;` 後面接組合字元的檔案則報 `invalidEntityReference`。現在都逐 Unicode scalar 進行。tree 寫出屬性值裡的 CR LF 時也會跳脫，讀回不再變成空白。
+- **同一個 paraId 在多個 part 時，操作固定改同一份**（#297）— `word/document.xml` 優先，其餘依路徑排序；以前每次執行可能不同。
+- **tree 模式的段落與表格對到自己的節點**（#242 的這一部分）— body 層有書籤、範圍標記或內容控制項時，`wireTreeBackedViews: true` 以前會重複一段、漏一段，`ReverseExtractor.paragraphsOnly` 也因此讀錯。
+- **填 `// @slot-raw` 時認得標籤旁的 CRLF**（#163 的一部分）— `w:pPr` 前面是 CRLF 時以前會丟掉段落格式；`<w:r`、`<w:t` 後面接換行或 tab 時，以前讀不到文字與格式。
+- **slot 的幾個邊界情形**：清單第一項與原文相同、後面還有項目時，也檢查跨段落的欄位（#295）；標籤後有 XML 註解時，後面的書籤與註解標記不再遺失；標籤尾端有空格而 `<w:t>` 帶 `xml:space="default"` 時，空格保留（PsychQuant/macdoc#326）。
+- **換行是 CRLF 的 JSONL 檔可以有空白行**，和 LF 的檔一樣略過；`XmlTreeWriterError` 的 `localizedDescription` 寫出原因；讀不懂的公式的 `visibleText` 不再把 `&amp;lt;` 解兩次。
 - **`paragraphsOnly` 不再無聲漏掉文字**（#284）— 段落文字以前只取直屬 run 的 `<w:t>`，定位字元、換行，以及超連結、行內內容控制項、追蹤插入裡的文字都不見，回傳值也沒有提到。
   - 現在依文件順序帶出接受全部修訂後看得到的文字。定位字元與換行在腳本裡是 `Tab()` 與 `Break()`；被刪除的文字與欄位代碼不帶。段落標記被追蹤刪除時，該段接到下一段。只有文字的段落，輸出不變。
   - 圖片、公式、符號、註腳與註解標記仍不帶進腳本，但會列在 `omittedBlocks`：新的 `OmittedBodyBlockReason.inlineContent(name:)`，每段每種元素一筆，`index` 是該段落的位置。分頁與分欄在腳本裡成為換行，以 `br` 回報。格式不帶，也不回報。
@@ -93,6 +100,7 @@ All notable changes to ooxml-swift will be documented in this file.
   - 值裡連續 3 個以上的半形空格、而且不在值的開頭時，另成一個 run，格式取範本裡最長的帶底線空白 run；範本沒有這種 run 時不拆。
   - 值和原文相同時照舊一個位元組都不動。op-level slot 的規則不變。
 - **腳本裡的跳脫字元緊鄰組合字元或 ZWJ 時，讀回的文字不再改變**（#285）。例如換行後接組合符號，以前讀回時換行會消失；文字以組合字元開頭時，匯出的腳本會匯不回來。
+  - 3.22.0 匯出、文字以組合字元開頭的腳本，裡面的預設值在匯出時就已截短；這種腳本要重新匯出。
 - **`Paragraph` 寫法不支援時，錯誤訊息說出真正的原因**（PsychQuant/macdoc#324）。內容和 `Paragraph(id: …) {` 寫在同一行、或帶了 `id:`、`style:` 以外的引數時，以前一律回報缺少 `id:`。
 - **DocxForm：清理欄位所在的儲存格時，不再刪掉由樣式帶編號的空段落**（PsychQuant/macdoc#260）— `FormPlan.apply(toDocumentXML:stylesXML:)` 新增選填的 `stylesXML`：沿段落樣式的 `w:basedOn` 往上找，最近的 `w:numId` 不是 0 就保留那個段落。段落沒有指定樣式、或指定的樣式不存在時看預設段落樣式；段落自己的 `w:numPr` 優先。
   - **行為改變**：沒有給 `stylesXML`、或給的內容無法解析時，凡是指定了樣式的空段落都保留。封裝裡沒有 `word/styles.xml` 時請傳空的 `<w:styles>`。另新增 `DocxPackage.stylesPart`。

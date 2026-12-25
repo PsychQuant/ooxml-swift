@@ -28,20 +28,41 @@ import Foundation
 /// already applies on the tree/raw channel (using decimal, not hex, refs —
 /// both forms are valid XML and round-trip identically).
 internal func escapeXMLAttribute(_ s: String) -> String {
-    var result = ""
-    result.reserveCapacity(s.count)
-    for c in s {
-        switch c {
-        case "&": result += "&amp;"
-        case "<": result += "&lt;"
-        case ">": result += "&gt;"
-        case "\"": result += "&quot;"
-        case "'": result += "&apos;"
-        case "\n": result += "&#10;"
-        case "\r": result += "&#13;"
-        case "\t": result += "&#9;"
-        default: result.append(c)
+    s.xmlEscaped(.attribute)
+}
+
+/// Which characters an escaped string has as references.
+enum XMLEscaping {
+    /// `&`, `<` and `>`
+    case text
+    /// Those and both kinds of quote.
+    case quoted
+    /// Those and line feed, carriage return and tab.
+    case attribute
+}
+
+extension String {
+    /// Goes by Unicode scalar, as an XML parser does. A combining mark or a
+    /// joiner after `<` is one `Character` with it, and so is a line feed with
+    /// the carriage return before it: compared as such, or searched for with
+    /// `replacingOccurrences`, they are not found, and the part no longer
+    /// parses.
+    func xmlEscaped(_ escaping: XMLEscaping) -> String {
+        var result = ""
+        result.reserveCapacity(utf8.count)
+        for scalar in unicodeScalars {
+            switch scalar {
+            case "&": result += "&amp;"
+            case "<": result += "&lt;"
+            case ">": result += "&gt;"
+            case "\"" where escaping != .text: result += "&quot;"
+            case "'" where escaping != .text: result += "&apos;"
+            case "\n" where escaping == .attribute: result += "&#10;"
+            case "\r" where escaping == .attribute: result += "&#13;"
+            case "\t" where escaping == .attribute: result += "&#9;"
+            default: result.unicodeScalars.append(scalar)
+            }
         }
+        return result
     }
-    return result
 }

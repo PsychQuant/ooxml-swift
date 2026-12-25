@@ -255,8 +255,8 @@ public enum OMMLParser {
 
     private static func decodeXMLEntities(_ s: String) -> String {
         return s
-            .replacingOccurrences(of: "&lt;", with: "<")
-            .replacingOccurrences(of: "&gt;", with: ">")
-            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<", options: .literal)
+            .replacingOccurrences(of: "&gt;", with: ">", options: .literal)
+            .replacingOccurrences(of: "&amp;", with: "&", options: .literal)
     }
 }

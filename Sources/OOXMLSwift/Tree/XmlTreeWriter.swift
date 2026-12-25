@@ -19,6 +19,17 @@ public enum XmlTreeWriterError: Error, Equatable {
     case synthesizedNodeHasSourceRange
 }
 
+extension XmlTreeWriterError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .sourceRangeOutOfBounds(let start, let end, let length):
+            return "an unchanged element refers to bytes \(start) to \(end) of a part that has \(length); it belongs to another part or another version of this one"
+        case .synthesizedNodeHasSourceRange:
+            return "an element that was made in code refers to bytes of a source part"
+        }
+    }
+}
+
 /// Serializes an `XmlTree` to UTF-8 bytes. The output matches the
 /// original `tree.sourceBytes` byte-for-byte when no mutations occurred.
 public enum XmlTreeWriter {
@@ -175,12 +186,12 @@ public enum XmlTreeWriter {
     private static func escapeText(_ s: String) -> String {
         var result = ""
         result.reserveCapacity(s.count)
-        for c in s {
+        for c in s.unicodeScalars {   // see `xmlEscaped`
             switch c {
             case "&": result.append("&amp;")
             case "<": result.append("&lt;")
             case ">": result.append("&gt;")
-            default: result.append(c)
+            default: result.unicodeScalars.append(c)
             }
         }
         return result
@@ -191,7 +202,7 @@ public enum XmlTreeWriter {
     private static func escapeAttributeValue(_ s: String) -> String {
         var result = ""
         result.reserveCapacity(s.count)
-        for c in s {
+        for c in s.unicodeScalars {   // see `xmlEscaped`
             switch c {
             case "&": result.append("&amp;")
             case "<": result.append("&lt;")
@@ -204,7 +215,7 @@ public enum XmlTreeWriter {
             case "\n": result.append("&#10;")
             case "\r": result.append("&#13;")
             case "\t": result.append("&#9;")
-            default: result.append(c)
+            default: result.unicodeScalars.append(c)
             }
         }
         return result

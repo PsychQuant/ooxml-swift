@@ -513,10 +513,7 @@ var containerHeadingCount: [Int: Int] = isolatePerContainer ? [:] : currentHeadi
         }
         // newValue for SEQ counters is digits-only (Int → String), but escape
         // defensively in case future field kinds reuse this helper.
-        let escaped = newValue
-            .replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
+        let escaped = newValue.xmlEscaped(.text)
         let rewritten = regex.stringByReplacingMatches(
             in: rawXML,
             options: [],

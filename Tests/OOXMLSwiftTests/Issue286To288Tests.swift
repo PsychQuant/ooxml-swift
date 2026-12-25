@@ -39,6 +39,26 @@ final class Issue286To288Tests: XCTestCase {
 
     private func paraId(_ number: Int) -> String { String(format: "%08X", number + 1) }
 
+    /// #297: the same id in a header and in the document: the document's is changed,
+    /// every time. A dictionary's order differs from one instance to the next.
+    func testAnIDInSeveralPartsMeansTheMainDocument() throws {
+        let paragraph = #"<w:p w14:paraId="0000000A"><w:r><w:t>old</w:t></w:r></w:p>"#
+        let namespaces = #"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml""#
+        for _ in 0..<20 {
+            var doc = try document(paragraph)
+            for number in 1...6 {
+                doc.xmlTrees["word/header\(number).xml"] = try XmlTreeReader.parse(
+                    Data("<w:hdr \(namespaces)>\(paragraph)</w:hdr>".utf8))
+            }
+            try doc.apply(operations: [.setRuns(target: id("0000000A"), runs: [RunPayload(text: "new")])])
+            XCTAssertTrue(try body(doc).contains("new"))
+            for number in 1...6 {
+                let header = try XCTUnwrap(doc.xmlTrees["word/header\(number).xml"])
+                XCTAssertFalse(String(decoding: try XmlTreeWriter.serialize(header), as: UTF8.self).contains("new"))
+            }
+        }
+    }
+
     // MARK: - #286
 
     func testEveryEditErrorDescribesWhatItCarries() {

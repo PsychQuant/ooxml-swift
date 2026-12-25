@@ -150,9 +150,6 @@ extension OOXMLEdit {
     /// XML-escapes character content (text inside elements). Only handles
     /// `<`, `>`, `&` per the spec for text content.
     internal func escapeXMLContent(_ s: String) -> String {
-        return s
-            .replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
+        return s.xmlEscaped(.text)
     }
 }

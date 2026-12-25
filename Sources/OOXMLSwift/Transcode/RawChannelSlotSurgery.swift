@@ -386,11 +386,10 @@ enum RawChannelSlotSurgery {
         return nil
     }
 
-    static func isXMLWhitespace(_ c: Character) -> Bool {
-        c == " " || c == "\t" || c == "\n" || c == "\r"
-    }
+    /// CR LF is one `Character` (#163).
+    static func isXMLWhitespace(_ c: Character) -> Bool { c.isXMLWhitespace }
 
-    private static func skipPast(_ marker: String, from: String.Index, in xml: String) -> String.Index {
+    static func skipPast(_ marker: String, from: String.Index, in xml: String) -> String.Index {
         guard let r = xml.range(of: marker, range: from..<xml.endIndex) else { return xml.endIndex }
         return r.upperBound
     }
@@ -565,7 +564,7 @@ enum RawChannelSlotSurgery {
             i = open.upperBound
             guard open.upperBound < content.endIndex else { break }
             let next = content[open.upperBound]
-            guard next == ">" || next == " " else { continue }
+            guard next == ">" || next.isXMLWhitespace else { continue }
             guard let tag = scanTag(in: content, from: open.lowerBound) else { break }
             if tag.selfClosing { i = tag.end; continue }
             guard let runSpan = elementSpan(name: "w:r", openingAt: open.lowerBound, in: content) else { break }
@@ -676,7 +675,7 @@ enum RawChannelSlotSurgery {
             search = open.upperBound
             guard open.upperBound < fragment.endIndex else { break }
             let next = scalars[open.upperBound]
-            guard next == ">" || next == " " else { continue }
+            guard next == ">" || next.isXMLWhitespace else { continue }
             guard let tagEnd = scalars[open.upperBound...].firstIndex(of: ">") else { break }
             let contentStart = scalars.index(after: tagEnd)
             if scalars[scalars.index(before: tagEnd)] == "/" { search = contentStart; continue }

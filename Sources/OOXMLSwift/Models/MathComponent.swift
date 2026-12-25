@@ -31,10 +31,7 @@ public extension Array where Element == MathComponent {
 /// XML escape for math text (narrower than the Field helper — only the three
 /// metacharacters that MUST NOT appear raw inside `<m:t>`).
 private func escapeMathXML(_ string: String) -> String {
-    return string
-        .replacingOccurrences(of: "&", with: "&amp;")
-        .replacingOccurrences(of: "<", with: "&lt;")
-        .replacingOccurrences(of: ">", with: "&gt;")
+    return string.xmlEscaped(.text)
 }
 
 private func combine(_ components: [MathComponent]) -> String {
@@ -437,9 +434,9 @@ public extension UnknownMath {
             guard m.numberOfRanges >= 2,
                   let r = Range(m.range(at: 1), in: rawXML) else { return nil }
             return String(rawXML[r])
-                .replacingOccurrences(of: "&amp;", with: "&")
-                .replacingOccurrences(of: "&lt;", with: "<")
-                .replacingOccurrences(of: "&gt;", with: ">")
+                .replacingOccurrences(of: "&lt;", with: "<", options: .literal)
+                .replacingOccurrences(of: "&gt;", with: ">", options: .literal)
+                .replacingOccurrences(of: "&amp;", with: "&", options: .literal)
         }.joined()
     }
 }

@@ -2563,14 +2563,15 @@ public enum OperationReducer {
             // Caller's responsibility to handle (typically: skip materialize).
             return nil
         }
-        for (path, tree) in trees {
-            for targetID in targetIDs {
-                if findNode(elementID: targetID, in: tree) != nil {
-                    return path
-                }
-            }
+        // An id may be in more than one part: the same one is picked every
+        // time, and the main document's first.
+        func holdsTarget(_ path: String) -> Bool {
+            guard let tree = trees[path] else { return false }
+            return targetIDs.contains { findNode(elementID: $0, in: tree) != nil }
         }
-        return nil
+        let main = "word/document.xml"
+        if holdsTarget(main) { return main }
+        return trees.keys.sorted().first { $0 != main && holdsTarget($0) }
     }
 
     /// Returns true if the op references the given ElementID in any of its

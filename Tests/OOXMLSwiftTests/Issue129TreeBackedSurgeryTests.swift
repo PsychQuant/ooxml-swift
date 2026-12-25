@@ -65,6 +65,27 @@ final class Issue129TreeBackedSurgeryTests: XCTestCase {
         try DocxReader.read(from: makeDocx(body: body), wireTreeBackedViews: true)
     }
 
+    /// #242: bookmarks, content controls and other blocks between them do not
+    /// shift which paragraph or table an entry stands for.
+    func testEntriesAreWiredToTheirOwnNodes() throws {
+        func paragraph(_ text: String) -> String { "<w:p><w:r><w:t>\(text)</w:t></w:r></w:p>" }
+        func table(_ text: String) -> String {
+            "<w:tbl><w:tblPr/><w:tblGrid/><w:tr><w:tc><w:tcPr/>\(paragraph(text))</w:tc></w:tr></w:tbl>"
+        }
+        let doc = try readTreeBacked(body: #"<w:bookmarkStart w:id="1" w:name="b"/>"# + paragraph("一")
+            + "<w:sdt><w:sdtContent>\(paragraph("內"))</w:sdtContent></w:sdt>" + table("甲")
+            + #"<w:bookmarkEnd w:id="1"/>"# + paragraph("二") + table("乙") + paragraph("三"))
+        var seen: [String] = []
+        for child in doc.body.children {
+            switch child {
+            case .paragraph(let p): seen.append(try XCTUnwrap(p.xmlNode).textContentOfDescendants)
+            case .table(let t): seen.append(try XCTUnwrap(t.xmlNode).textContentOfDescendants)
+            default: continue
+            }
+        }
+        XCTAssertEqual(seen, ["一", "甲", "二", "乙", "三"])
+    }
+
     /// Save in overlay mode (the path che-word-mcp uses) and return the
     /// saved `word/document.xml`.
     private func save(_ doc: WordDocument) throws -> String {
@@ -258,4 +279,8 @@ final class Issue129TreeBackedSurgeryTests: XCTestCase {
         }
         XCTAssertEqual(drawingCount(xml), 1, "the untouched drawing survives either way:\n\(xml)")
     }
+}
+
+private extension XmlNode {
+    var textContentOfDescendants: String { textContent + children.map(\.textContentOfDescendants).joined() }
 }
