@@ -3,11 +3,11 @@
 name: Full test (temporary)
 on:
   push:
-    branches: [claude/project-thread-i45gzm]
+    branches: [claude/project-thread-i45gzm-all]
 permissions:
   contents: read
 concurrency:
-  group: full-test-temp
+  group: full-test-temp-all
   cancel-in-progress: true
 jobs:
   all:
@@ -25,18 +25,3 @@ jobs:
       - name: Failures
         if: always()
         run: grep -E "error:|Fatal|BENCH|ScalingProbe" test.log | cut -c1-600 | tail -150
-  bench:
-    # EditApplyBenchmarkTests in main and in main with the five PRs, in turn
-    runs-on: macos-26-intel
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-        with: {ref: 974ca144817fe84e6e781da057c6c8bd993252d7, path: main}
-      - uses: actions/checkout@v4
-        with: {ref: 4bc2b6e9957f35a0a3dd6de0b5fe884e301f9074, path: five}
-      - run: swift build --build-tests --package-path main
-      - run: swift build --build-tests --package-path five
-      - run: |
-          for i in 1 2 3 4 5 6; do for t in main five; do
-            echo "== $t"; swift test --skip-build --package-path $t --filter EditApplyBenchmarkTests 2>&1 | grep "BENCH" || true
-          done; done
