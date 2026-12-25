@@ -148,6 +148,9 @@ enum RawChannelSlotSurgery {
                             value: String, slotName: String) throws -> String {
         try requireWritable(value, slotName: slotName)
         let (openingTag, content) = parts(of: span, in: xml)
+        if let reason = refusalToReplace(content) {
+            throw TranscodeError.rawSlotExecutionFailure(name: slotName, reason: reason)
+        }
         let pPr = leadingPropertiesBlock(name: "w:pPr", in: content)
         return openingTag + pPr + runs(for: value, format: runFormat(of: content)) + "</w:p>"
     }

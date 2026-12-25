@@ -204,8 +204,12 @@ public enum ScriptExporter {
                 if let xml = RawChannelSlotSurgery.documentCarryXML(log: log) {
                     switch RawChannelSlotSurgery.locate(paraId: slot.paraId, in: xml) {
                     case .unique(let span):
-                        if let label = slot.after, case .refused(let reason) = RawChannelSlotSurgery.cut(
-                            RawChannelSlotSurgery.parts(of: span, in: xml).content, after: label) {
+                        let content = RawChannelSlotSurgery.parts(of: span, in: xml).content
+                        if let label = slot.after {
+                            if case .refused(let reason) = RawChannelSlotSurgery.cut(content, after: label) {
+                                throw TranscodeError.slotDesignationFailure(name: slot.name, reason: reason)
+                            }
+                        } else if let reason = RawChannelSlotSurgery.refusalToReplace(content) {
                             throw TranscodeError.slotDesignationFailure(name: slot.name, reason: reason)
                         }
                         try requireReadableDirective(slot, form: .raw(slot.rawExtent))
@@ -624,7 +628,7 @@ public enum ScriptExporter {
             let remapped = isReferenceField(opType: opType, key: key)
                 ? remapReferenceString(in: value, canonicalIDs: canonicalIDs)
                 : value
-            parts.append("\"\(key)\":\(remapped)")
+            parts.append("\(JSONLLineCoder.jsonKey(key)):\(remapped)")
         }
         return "// @op {\(parts.joined(separator: ","))}"
     }
@@ -781,6 +785,7 @@ public enum ScriptImporter {
         source: String, slotValues: [String: SlotValue] = [:],
         templateLoader: TemplateLoader? = nil
     ) throws -> (log: OperationLog, origins: [OpOrigin]) {
+        let source = try withLineFeeds(source)
         var log = OperationLog()
         var scopeStack: [Scope] = [.top]
         var paragraph: ParagraphState?
@@ -1170,6 +1175,39 @@ public enum ScriptImporter {
     }
 
     // MARK: helpers
+
+    /// The source with LF line ends. CR LF is one `Character` and matches no
+    /// "\n", so a script with CR LF line ends read as one line, a comment, and
+    /// imported as an empty document. A CR on its own ends a line for the
+    /// Swift compiler but not here, so it is refused; the exporter never
+    /// writes one.
+    private static func withLineFeeds(_ source: String) throws -> String {
+        guard source.utf8.contains(0x0D) else { return source }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(source.utf8.count)
+        var line = 1, column = 1
+        var iterator = source.utf8.makeIterator()
+        var next = iterator.next()
+        while let byte = next {
+            next = iterator.next()
+            if byte == 0x0D {
+                guard next == 0x0A else {
+                    throw TranscodeError.unsupportedSyntax(
+                        line: line, column: column,
+                        reason: "a carriage return without a line feed; save the script with LF or CR LF line ends")
+                }
+                continue
+            }
+            bytes.append(byte)
+            if byte == 0x0A {
+                line += 1
+                column = 1
+            } else if byte & 0xC0 != 0x80 {
+                column += 1
+            }
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
 
     /// Pre-pass over the source collecting `let document = makeDocument(…)`
     /// call-site arguments: `name: "value"` lines between the call open and

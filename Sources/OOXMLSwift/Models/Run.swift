@@ -503,7 +503,14 @@ public struct RunProperties: Equatable {
         if other.isUnderlineSpecified { self.underline = other.underline }
         if other.isStrikethroughSpecified { self.strikethrough = other.strikethrough }
         if let fontSize = other.fontSize { self.fontSize = fontSize }
-        if let fontName = other.fontName { self.fontName = fontName }
+        if let fontName = other.fontName {
+            self.fontName = fontName
+            // `rFonts` wins over `fontName` when the run is written, and every
+            // run read from a file with a font has it: left in place it would
+            // hide the new font. With `other.rFonts` set, that one replaces it
+            // below.
+            self.rFonts = nil
+        }
         // PsychQuant/che-word-mcp#274: assigning `color` clears the theme
         // triple, assigning `themeColor` clears tint / shade (see both). A
         // new theme colour therefore replaces the triple and keeps `color` as
