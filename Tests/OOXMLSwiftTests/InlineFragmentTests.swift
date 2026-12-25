@@ -272,6 +272,9 @@ final class InlineFragmentTests: XCTestCase {
     }
 
     func testUnreadableBranchLeavesNoTrace() throws {
+        XCTAssertEqual(
+            try outline(#"<w:r><w:t>a</w:t><mc:AlternateContent><mc:Choice Requires="x"><w:t>lost</w:t><w:object/></mc:Choice><mc:Fallback><w:t>b</w:t></mc:Fallback></mc:AlternateContent></w:r>"#).joined(),
+            "ab")
         let begin = #"<w:fldChar w:fldCharType="begin"/><w:instrText>X</w:instrText>"#
         let fragments = try read(#"<w:r><w:t>a</w:t><mc:AlternateContent><mc:Choice Requires="x">\#(begin)<w:object/></mc:Choice><mc:Fallback><w:t>b</w:t></mc:Fallback></mc:AlternateContent><w:t>c</w:t></w:r><w:hyperlink w:anchor="x"><w:r><w:t>d</w:t></w:r></w:hyperlink>"#)
         XCTAssertEqual(fragments.map(describe).joined(separator: "|").replacingOccurrences(of: "b|c", with: "bc"), "a|bc|d")
@@ -371,6 +374,15 @@ final class InlineFragmentTests: XCTestCase {
         XCTAssertEqual(paragraph.inlineFragments().map(describe), ["ab", "<tab>"])
         paragraph.runs[0].rawElements = nil
         XCTAssertEqual(paragraph.inlineFragments().map(describe), ["ab"])
+    }
+
+    func testEditedDrawing() throws {
+        let picture = #"<pic:pic><pic:blipFill><a:blip r:embed="rId8"/></pic:blipFill></pic:pic>"#
+        var paragraph = try paragraph(#"<w:r><w:drawing><wp:inline><wp:extent cx="10" cy="20"/><wp:docPr id="1" name="P"/><a:graphic><a:graphicData><v:group>\#(picture)</v:group></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#)
+        XCTAssertEqual(paragraph.inlineFragments().map(describe), ["<unsupported drawing>"])
+        // The writer writes the edited picture, not the group.
+        paragraph.runs[0].drawing?.width = 30
+        XCTAssertEqual(paragraph.inlineFragments().map(\.content), [.drawing(try XCTUnwrap(paragraph.runs[0].drawing))])
     }
 
     func testEditedSimpleField() throws {
