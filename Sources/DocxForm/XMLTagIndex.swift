@@ -353,15 +353,21 @@ public struct XMLTagIndex {
         var out: [(Unicode.Scalar, Range<Int>)] = []
         func append(_ range: Range<Int>, decodingReferences: Bool) {
             var offset = range.lowerBound
+            // As in `XMLText.decode`: what is no reference stands as written up
+            // to its `;`, so each `;` is looked for once.
+            var writtenEnd = offset
             while offset < range.upperBound {
-                if decodingReferences, bytes[offset] == UInt8(ascii: "&"),
-                   let semi = bytes[offset..<range.upperBound].firstIndex(of: UInt8(ascii: ";")) {
-                    let written = string(offset..<(semi + 1))
-                    let decoded = XMLText.decode(written)
-                    if decoded != written, let scalar = decoded.unicodeScalars.first {
-                        out.append((scalar, offset..<(semi + 1)))
-                        offset = semi + 1
-                        continue
+                if decodingReferences, offset >= writtenEnd, bytes[offset] == UInt8(ascii: "&") {
+                    let semi = bytes[offset..<range.upperBound].firstIndex(of: UInt8(ascii: ";"))
+                    writtenEnd = semi.map { $0 + 1 } ?? range.upperBound
+                    if semi != nil {
+                        let written = string(offset..<writtenEnd)
+                        let decoded = XMLText.decode(written)
+                        if decoded != written, let scalar = decoded.unicodeScalars.first {
+                            out.append((scalar, offset..<writtenEnd))
+                            offset = writtenEnd
+                            continue
+                        }
                     }
                 }
                 let next = bytes[(offset + 1)..<range.upperBound].firstIndex { $0 & 0xC0 != 0x80 } ?? range.upperBound
