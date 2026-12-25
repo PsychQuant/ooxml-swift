@@ -40,6 +40,10 @@ extension WordDocument {
     /// dicts — body's `Figure 3` does NOT increment header's `Figure` counter.
     /// Returned dict reflects body's final counter state (per spec scenario);
     /// per-container final values are reflected in the SEQ runs' rawXML.
+    ///
+    /// The full semantics of the flag (what is isolated, what the return value
+    /// holds in each mode, how heading resets behave in containers) are written
+    /// up in `references/updateAllFields-isolation.md` (#47).
     @discardableResult
     public mutating func updateAllFields(isolatePerContainer: Bool = false) -> [String: Int] {
         var counters: [String: Int] = [:]
@@ -95,20 +99,25 @@ extension WordDocument {
         // `isTopLevel: false` for all container walks (matches body-side
         // semantic at line ~64: SDT/table-internal headings don't reset
         // chapter counters; same logic applies to container-internal headings).
-        // Each container instance gets a fresh `containerHeadingCount` dict —
-        // headers/footers may have their own outline that must not pollute
-        // body's chapter counter.
+        // Each header and each footer gets a fresh `containerHeadingCount`
+        // dict; the footnotes and the endnotes use one per family (see the
+        // two seeds below). Headers/footers may have their own outline that
+        // must not pollute body's chapter counter.
         var dirtyHeaderFiles: Set<String> = []
         for i in 0..<headers.count {
             var headerCounters: [String: Int] = isolatePerContainer ? [:] : counters
             var headerLastReset: [String: Int] = isolatePerContainer ? [:] : lastResetHeadingCount
             // #25 P1 fix: in shared-counter mode (isolatePerContainer=false), seed with body's
-// current heading count so SEQ resetLevel comparisons (currentCount vs lastReset)
-// don't false-reset. In isolation mode, fresh `[:]` is correct (containers are
-// independent of body's outline). Walker still passes isTopLevel:false for
-// containers, so heading-count never increments here — this seed only matters
-// for the resetLevel comparison inside processParagraph.
-var containerHeadingCount: [Int: Int] = isolatePerContainer ? [:] : currentHeadingCount  // container-local; never feeds body
+            // current heading count so SEQ resetLevel comparisons (currentCount vs lastReset)
+            // don't false-reset. In isolation mode, fresh `[:]` is correct (containers are
+            // independent of body's outline).
+            //
+            // #49: this dict is a read-only seed. The walker takes it `inout` only
+            // because body and containers share one signature; with `isTopLevel: false`
+            // (every container walk) the walker never writes to it, so it never feeds
+            // body's count and never changes between container children. It matters
+            // only for the resetLevel comparison inside `processParagraph`.
+            var containerHeadingCount: [Int: Int] = isolatePerContainer ? [:] : currentHeadingCount
             var headerDirty = false
             for j in 0..<headers[i].bodyChildren.count {
                 if walkAndProcessBodyChildForFields(
@@ -133,13 +142,9 @@ var containerHeadingCount: [Int: Int] = isolatePerContainer ? [:] : currentHeadi
         for i in 0..<footers.count {
             var footerCounters: [String: Int] = isolatePerContainer ? [:] : counters
             var footerLastReset: [String: Int] = isolatePerContainer ? [:] : lastResetHeadingCount
-            // #25 P1 fix: in shared-counter mode (isolatePerContainer=false), seed with body's
-// current heading count so SEQ resetLevel comparisons (currentCount vs lastReset)
-// don't false-reset. In isolation mode, fresh `[:]` is correct (containers are
-// independent of body's outline). Walker still passes isTopLevel:false for
-// containers, so heading-count never increments here — this seed only matters
-// for the resetLevel comparison inside processParagraph.
-var containerHeadingCount: [Int: Int] = isolatePerContainer ? [:] : currentHeadingCount
+            // Read-only seed for the resetLevel comparison; the walker never writes
+            // to it because `isTopLevel` is false (#49; see the header loop above).
+            var containerHeadingCount: [Int: Int] = isolatePerContainer ? [:] : currentHeadingCount
             var footerDirty = false
             for j in 0..<footers[i].bodyChildren.count {
                 if walkAndProcessBodyChildForFields(
@@ -163,21 +168,20 @@ var containerHeadingCount: [Int: Int] = isolatePerContainer ? [:] : currentHeadi
         // #25: walker recursion through bodyChildren (same as headers/footers).
         var footnotesCounters: [String: Int] = isolatePerContainer ? [:] : counters
         var footnotesLastReset: [String: Int] = isolatePerContainer ? [:] : lastResetHeadingCount
+        // #50: one heading-count seed for the whole family, like the counter dicts
+        // above. All footnotes live in `word/footnotes.xml` and share one isolation
+        // scope, so the seed is declared once here, not once per footnote as it is
+        // per header / footer instance. Read-only seed: the walker never writes to it
+        // because `isTopLevel` is false (#49; see the header loop above).
+        var footnotesContainerHeadingCount: [Int: Int] = isolatePerContainer ? [:] : currentHeadingCount
         var footnotesDirty = false
         for i in 0..<footnotes.footnotes.count {
-            // #25 P1 fix: in shared-counter mode (isolatePerContainer=false), seed with body's
-// current heading count so SEQ resetLevel comparisons (currentCount vs lastReset)
-// don't false-reset. In isolation mode, fresh `[:]` is correct (containers are
-// independent of body's outline). Walker still passes isTopLevel:false for
-// containers, so heading-count never increments here — this seed only matters
-// for the resetLevel comparison inside processParagraph.
-var containerHeadingCount: [Int: Int] = isolatePerContainer ? [:] : currentHeadingCount
             for j in 0..<footnotes.footnotes[i].bodyChildren.count {
                 if walkAndProcessBodyChildForFields(
                     &footnotes.footnotes[i].bodyChildren[j],
                     counters: &footnotesCounters,
                     lastResetHeadingCount: &footnotesLastReset,
-                    currentHeadingCount: &containerHeadingCount,
+                    currentHeadingCount: &footnotesContainerHeadingCount,
                     isTopLevel: false
                 ) {
                     footnotesDirty = true
@@ -193,21 +197,17 @@ var containerHeadingCount: [Int: Int] = isolatePerContainer ? [:] : currentHeadi
         // #25: walker recursion through bodyChildren.
         var endnotesCounters: [String: Int] = isolatePerContainer ? [:] : counters
         var endnotesLastReset: [String: Int] = isolatePerContainer ? [:] : lastResetHeadingCount
+        // #50 / #49: one read-only heading-count seed for the whole family (see
+        // the footnotes block above).
+        var endnotesContainerHeadingCount: [Int: Int] = isolatePerContainer ? [:] : currentHeadingCount
         var endnotesDirty = false
         for i in 0..<endnotes.endnotes.count {
-            // #25 P1 fix: in shared-counter mode (isolatePerContainer=false), seed with body's
-// current heading count so SEQ resetLevel comparisons (currentCount vs lastReset)
-// don't false-reset. In isolation mode, fresh `[:]` is correct (containers are
-// independent of body's outline). Walker still passes isTopLevel:false for
-// containers, so heading-count never increments here — this seed only matters
-// for the resetLevel comparison inside processParagraph.
-var containerHeadingCount: [Int: Int] = isolatePerContainer ? [:] : currentHeadingCount
             for j in 0..<endnotes.endnotes[i].bodyChildren.count {
                 if walkAndProcessBodyChildForFields(
                     &endnotes.endnotes[i].bodyChildren[j],
                     counters: &endnotesCounters,
                     lastResetHeadingCount: &endnotesLastReset,
-                    currentHeadingCount: &containerHeadingCount,
+                    currentHeadingCount: &endnotesContainerHeadingCount,
                     isTopLevel: false
                 ) {
                     endnotesDirty = true
@@ -240,6 +240,12 @@ var containerHeadingCount: [Int: Int] = isolatePerContainer ? [:] : currentHeadi
     /// `isTopLevel` controls whether headings increment `currentHeadingCount`.
     /// Only direct top-level body paragraphs trigger the heading counter to
     /// avoid container-nested headings causing false SEQ chapter-resets (#94).
+    ///
+    /// `currentHeadingCount` is written only when `isTopLevel` is true (the
+    /// body's own top-level paragraphs). For every other call (tables, content
+    /// controls, and all header / footer / footnote / endnote walks) it is
+    /// read-only in practice: `inout` there only keeps one signature for body
+    /// and containers (#49).
     ///
     /// - Returns: `true` if any descendant paragraph had a SEQ field rewritten.
     private func walkAndProcessBodyChildForFields(
