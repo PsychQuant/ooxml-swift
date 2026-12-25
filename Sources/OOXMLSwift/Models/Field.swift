@@ -1572,7 +1572,7 @@ public struct ContentControl: Equatable {
     static func isXML(_ content: String) -> Bool {
         let start = content.unicodeScalars.drop { $0.isXMLWhitespace }
         if start.starts(with: "<w:".unicodeScalars) { return true }
-        return start.first == "<" && SDTContentLevel.isMarkup(content)
+        return start.first == "<" && SDTContentLevel.startsWithPrefixedElement(content)
     }
 
     private static func run(_ text: String) -> String {
@@ -1666,12 +1666,19 @@ enum SDTContentLevel {
         return elements.compactMap(\.sourceRange).map { String(decoding: bytes[$0], as: UTF8.self) }
     }
 
-    /// Whether `fragment` parses and its first element has a prefix, or it
-    /// holds comments and nothing else.
-    static func isMarkup(_ fragment: String) -> Bool {
-        guard let root = try? XmlTreeReader.parse(Data("<x>\(fragment)</x>".utf8)).root else { return false }
-        if let first = root.children.first(where: { $0.kind == .element }) { return first.prefix != nil }
-        return root.children.allSatisfy { $0.kind != .text || $0.textContent.unicodeScalars.allSatisfy(\.isXMLWhitespace) }
+    static func startsWithPrefixedElement(_ fragment: String) -> Bool {
+        topLevel(of: fragment)?.elements.first?.prefix != nil
+    }
+
+    /// Whether `fragment` holds comments or processing instructions and
+    /// nothing else that shows.
+    static func isOnlyComments(_ fragment: String) -> Bool {
+        guard let children = try? XmlTreeReader.parse(Data("<x>\(fragment)</x>".utf8)).root.children,
+              children.contains(where: { $0.kind != .text }) else { return false }
+        return children.allSatisfy {
+            $0.kind != .element
+                && ($0.kind != .text || $0.textContent.unicodeScalars.allSatisfy(\.isXMLWhitespace))
+        }
     }
 
     private static func isBlock(_ node: XmlNode) -> Bool {

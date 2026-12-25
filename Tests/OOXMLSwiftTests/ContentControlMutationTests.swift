@@ -355,7 +355,7 @@ final class ContentControlMutationTests: XCTestCase {
     /// Text that looks like a tag was written as one, and the document could
     /// not be saved.
     func testTextThatLooksLikeATagStaysText() throws {
-        for text in ["<mailto:a@b.com>", "<a:b", "<w3 x>"] {
+        for text in ["<mailto:a@b.com>", "<a:b", "<w3 x>", "<!-- note -->", "<?pi x?>"] {
             XCTAssertEqual(try savedContent(makeDocWithPlainTextSDT(id: 1, tag: "t", text: text)),
                            "<w:r><w:t xml:space=\"preserve\">\(text.xmlEscaped(.text))</w:t></w:r>")
         }

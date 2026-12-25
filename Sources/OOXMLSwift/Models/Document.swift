@@ -5994,8 +5994,8 @@ extension WordDocument {
     }
 
     /// Replace the entire `<w:sdtContent>` region of a ContentControl with
-    /// the supplied XML fragment; controls nested in it go too. Validates the input against an element
-    /// whitelist before applying.
+    /// the supplied XML fragment; controls nested in it go too. Validates
+    /// the input against an element whitelist before applying.
     ///
     /// - Throws: `WordError.contentControlNotFound(id)` when not found.
     ///   `WordError.disallowedElement(name)` when `contentXML` contains
@@ -6004,8 +6004,9 @@ extension WordDocument {
         if let bad = Self.disallowedElement(in: contentXML) {
             throw WordError.disallowedElement(bad)
         }
-        // Text and nothing are read as `ContentControl.toXML()` reads them.
-        let block: BodyChild = ContentControl.isXML(contentXML)
+        // Text and nothing are read as `ContentControl.toXML()` reads them;
+        // a comment is one here, since the caller passes XML.
+        let block: BodyChild = ContentControl.isXML(contentXML) || SDTContentLevel.isOnlyComments(contentXML)
             ? .rawBlockElement(RawElement(name: "sdtContent", xml: SDTContentLevel.block(contentXML)))
             : .paragraph(Paragraph(text: contentXML))
         let result = try mutateContentControl(id: id, blocks: [block]) { control in
