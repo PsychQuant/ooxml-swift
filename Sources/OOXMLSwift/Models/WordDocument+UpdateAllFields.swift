@@ -84,17 +84,42 @@ extension WordDocument {
 
         // Headers — per-header dirty bit. Under isolation, each header gets
         // a fresh counter dict (independent of body and other headers).
+        //
+        // #25 (v0.22.x+): containers iterate `bodyChildren` (canonical storage)
+        // through `walkAndProcessBodyChildForFields`, the same recursive walker
+        // body uses. This picks up SEQ inside header table cells / footer SDT
+        // children / etc. Previously the container loops iterated the legacy
+        // `.paragraphs` flat-view computed property, which silently dropped
+        // `.table` and `.contentControl` BodyChild siblings.
+        //
+        // `isTopLevel: false` for all container walks (matches body-side
+        // semantic at line ~64: SDT/table-internal headings don't reset
+        // chapter counters; same logic applies to container-internal headings).
+        // Each container instance gets a fresh `containerHeadingCount` dict —
+        // headers/footers may have their own outline that must not pollute
+        // body's chapter counter.
         var dirtyHeaderFiles: Set<String> = []
         for i in 0..<headers.count {
             var headerCounters: [String: Int] = isolatePerContainer ? [:] : counters
             var headerLastReset: [String: Int] = isolatePerContainer ? [:] : lastResetHeadingCount
+            // #25 P1 fix: in shared-counter mode (isolatePerContainer=false), seed with body's
+// current heading count so SEQ resetLevel comparisons (currentCount vs lastReset)
+// don't false-reset. In isolation mode, fresh `[:]` is correct (containers are
+// independent of body's outline). Walker still passes isTopLevel:false for
+// containers, so heading-count never increments here — this seed only matters
+// for the resetLevel comparison inside processParagraph.
+var containerHeadingCount: [Int: Int] = isolatePerContainer ? [:] : currentHeadingCount  // container-local; never feeds body
             var headerDirty = false
-            for j in 0..<headers[i].paragraphs.count {
-                var para = headers[i].paragraphs[j]
-                if processParagraph(&para, counters: &headerCounters, lastResetHeadingCount: &headerLastReset, currentHeadingCount: currentHeadingCount) {
+            for j in 0..<headers[i].bodyChildren.count {
+                if walkAndProcessBodyChildForFields(
+                    &headers[i].bodyChildren[j],
+                    counters: &headerCounters,
+                    lastResetHeadingCount: &headerLastReset,
+                    currentHeadingCount: &containerHeadingCount,
+                    isTopLevel: false
+                ) {
                     headerDirty = true
                 }
-                headers[i].paragraphs[j] = para
             }
             if !isolatePerContainer {
                 counters = headerCounters
@@ -103,18 +128,29 @@ extension WordDocument {
             if headerDirty { dirtyHeaderFiles.insert(headers[i].fileName) }
         }
 
-        // Footers — same isolation pattern as headers.
+        // Footers — same isolation + walker pattern as headers (#25).
         var dirtyFooterFiles: Set<String> = []
         for i in 0..<footers.count {
             var footerCounters: [String: Int] = isolatePerContainer ? [:] : counters
             var footerLastReset: [String: Int] = isolatePerContainer ? [:] : lastResetHeadingCount
+            // #25 P1 fix: in shared-counter mode (isolatePerContainer=false), seed with body's
+// current heading count so SEQ resetLevel comparisons (currentCount vs lastReset)
+// don't false-reset. In isolation mode, fresh `[:]` is correct (containers are
+// independent of body's outline). Walker still passes isTopLevel:false for
+// containers, so heading-count never increments here — this seed only matters
+// for the resetLevel comparison inside processParagraph.
+var containerHeadingCount: [Int: Int] = isolatePerContainer ? [:] : currentHeadingCount
             var footerDirty = false
-            for j in 0..<footers[i].paragraphs.count {
-                var para = footers[i].paragraphs[j]
-                if processParagraph(&para, counters: &footerCounters, lastResetHeadingCount: &footerLastReset, currentHeadingCount: currentHeadingCount) {
+            for j in 0..<footers[i].bodyChildren.count {
+                if walkAndProcessBodyChildForFields(
+                    &footers[i].bodyChildren[j],
+                    counters: &footerCounters,
+                    lastResetHeadingCount: &footerLastReset,
+                    currentHeadingCount: &containerHeadingCount,
+                    isTopLevel: false
+                ) {
                     footerDirty = true
                 }
-                footers[i].paragraphs[j] = para
             }
             if !isolatePerContainer {
                 counters = footerCounters
@@ -124,16 +160,28 @@ extension WordDocument {
         }
 
         // Footnotes — single container family, isolated as a unit.
+        // #25: walker recursion through bodyChildren (same as headers/footers).
         var footnotesCounters: [String: Int] = isolatePerContainer ? [:] : counters
         var footnotesLastReset: [String: Int] = isolatePerContainer ? [:] : lastResetHeadingCount
         var footnotesDirty = false
         for i in 0..<footnotes.footnotes.count {
-            for j in 0..<footnotes.footnotes[i].paragraphs.count {
-                var para = footnotes.footnotes[i].paragraphs[j]
-                if processParagraph(&para, counters: &footnotesCounters, lastResetHeadingCount: &footnotesLastReset, currentHeadingCount: currentHeadingCount) {
+            // #25 P1 fix: in shared-counter mode (isolatePerContainer=false), seed with body's
+// current heading count so SEQ resetLevel comparisons (currentCount vs lastReset)
+// don't false-reset. In isolation mode, fresh `[:]` is correct (containers are
+// independent of body's outline). Walker still passes isTopLevel:false for
+// containers, so heading-count never increments here — this seed only matters
+// for the resetLevel comparison inside processParagraph.
+var containerHeadingCount: [Int: Int] = isolatePerContainer ? [:] : currentHeadingCount
+            for j in 0..<footnotes.footnotes[i].bodyChildren.count {
+                if walkAndProcessBodyChildForFields(
+                    &footnotes.footnotes[i].bodyChildren[j],
+                    counters: &footnotesCounters,
+                    lastResetHeadingCount: &footnotesLastReset,
+                    currentHeadingCount: &containerHeadingCount,
+                    isTopLevel: false
+                ) {
                     footnotesDirty = true
                 }
-                footnotes.footnotes[i].paragraphs[j] = para
             }
         }
         if !isolatePerContainer {
@@ -142,16 +190,28 @@ extension WordDocument {
         }
 
         // Endnotes — single container family, isolated as a unit.
+        // #25: walker recursion through bodyChildren.
         var endnotesCounters: [String: Int] = isolatePerContainer ? [:] : counters
         var endnotesLastReset: [String: Int] = isolatePerContainer ? [:] : lastResetHeadingCount
         var endnotesDirty = false
         for i in 0..<endnotes.endnotes.count {
-            for j in 0..<endnotes.endnotes[i].paragraphs.count {
-                var para = endnotes.endnotes[i].paragraphs[j]
-                if processParagraph(&para, counters: &endnotesCounters, lastResetHeadingCount: &endnotesLastReset, currentHeadingCount: currentHeadingCount) {
+            // #25 P1 fix: in shared-counter mode (isolatePerContainer=false), seed with body's
+// current heading count so SEQ resetLevel comparisons (currentCount vs lastReset)
+// don't false-reset. In isolation mode, fresh `[:]` is correct (containers are
+// independent of body's outline). Walker still passes isTopLevel:false for
+// containers, so heading-count never increments here — this seed only matters
+// for the resetLevel comparison inside processParagraph.
+var containerHeadingCount: [Int: Int] = isolatePerContainer ? [:] : currentHeadingCount
+            for j in 0..<endnotes.endnotes[i].bodyChildren.count {
+                if walkAndProcessBodyChildForFields(
+                    &endnotes.endnotes[i].bodyChildren[j],
+                    counters: &endnotesCounters,
+                    lastResetHeadingCount: &endnotesLastReset,
+                    currentHeadingCount: &containerHeadingCount,
+                    isTopLevel: false
+                ) {
                     endnotesDirty = true
                 }
-                endnotes.endnotes[i].paragraphs[j] = para
             }
         }
         if !isolatePerContainer {
@@ -164,11 +224,11 @@ extension WordDocument {
         }
 
         // Honest dirty-bit propagation — only mark parts that ACTUALLY mutated.
-        if bodyDirty { modifiedParts.insert("word/document.xml") }
-        for fileName in dirtyHeaderFiles { modifiedParts.insert("word/\(fileName)") }
-        for fileName in dirtyFooterFiles { modifiedParts.insert("word/\(fileName)") }
-        if footnotesDirty { modifiedParts.insert("word/footnotes.xml") }
-        if endnotesDirty { modifiedParts.insert("word/endnotes.xml") }
+        if bodyDirty { markTypedDirty("word/document.xml") }
+        for fileName in dirtyHeaderFiles { markTypedDirty("word/\(fileName)") }
+        for fileName in dirtyFooterFiles { markTypedDirty("word/\(fileName)") }
+        if footnotesDirty { markTypedDirty("word/footnotes.xml") }
+        if endnotesDirty { markTypedDirty("word/endnotes.xml") }
         return counters
     }
 
@@ -298,7 +358,8 @@ extension WordDocument {
             //    the SAME run that holds all 5 `<w:fldChar>` elements in its
             //    `rawXML`. Use the regex-based `rewriteCachedResult` to splice
             //    the new value into the embedded `<w:t>...</w:t>` between
-            //    `separate` and `end`.
+            //    `separate` and `end`. See `isBakedFormCachedRun(_:)` for the
+            //    discriminator invariant pinned by tests (#33).
             //
             // 2. Canonical 5-run form (post-roundtrip / native Word):
             //    `cachedResultRunIdx` points to a DEDICATED run whose only
@@ -310,7 +371,7 @@ extension WordDocument {
             //    update `Run.text` directly — no regex needed.
             if let idx = field.cachedResultRunIdx, idx < para.runs.count {
                 let cachedRun = para.runs[idx]
-                let isBakedForm = (cachedRun.rawXML?.contains("fldChar") ?? false)
+                let isBakedForm = isBakedFormCachedRun(cachedRun)
 
                 if isBakedForm {
                     let oldXML = cachedRun.rawXML ?? ""
@@ -368,6 +429,19 @@ extension WordDocument {
             }
         }
         return rewroteSomething
+    }
+
+    /// Returns true for the v2.0.0 baked SEQ emission form where the parsed
+    /// field's cached-result run is the same `Run.rawXML` that embeds the full
+    /// begin/instrText/separate/cached/end field block.
+    ///
+    /// In canonical 5-run form, `cachedResultRunIdx` points to a dedicated
+    /// cached-value run. That run may have `<w:t>...</w:t>` rawXML, but it must
+    /// not contain `fldChar`. This deliberately narrow discriminator prevents
+    /// canonical cached runs from being routed through the baked-form regex
+    /// rewrite path (#33).
+    private func isBakedFormCachedRun(_ run: Run) -> Bool {
+        run.rawXML?.contains("fldChar") ?? false
     }
 
     /// Returns heading level (1-9) if paragraph has `pStyle == "Heading N"`, else nil.

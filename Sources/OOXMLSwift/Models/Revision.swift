@@ -2,14 +2,12 @@ import Foundation
 
 // MARK: - Helper Functions
 
-/// XML 特殊字元跳脫
+/// XML 特殊字元跳脫。PsychQuant/ooxml-swift#165 追蹤（R2 review finding F2）：
+/// 委派給已修好 \n/\r/\t 跳脫的共用函式——本檔案 12 個呼叫點裡有 11 個是
+/// `w:author` 屬性值（`<w:ins>`/`<w:del>`/`<w:moveFrom>`/`<w:moveTo>`/
+/// `<w:rPrChange>`/`<w:pPrChange>`/`<w:cellDel>`/`<w:cellMerge>`）。
 private func escapeXML(_ string: String) -> String {
-    return string
-        .replacingOccurrences(of: "&", with: "&amp;")
-        .replacingOccurrences(of: "<", with: "&lt;")
-        .replacingOccurrences(of: ">", with: "&gt;")
-        .replacingOccurrences(of: "\"", with: "&quot;")
-        .replacingOccurrences(of: "'", with: "&apos;")
+    return escapeXMLAttribute(string)
 }
 
 // MARK: - Revision Source
@@ -38,7 +36,31 @@ public enum RevisionType: String, Codable {
 }
 
 /// 修訂記錄
+/// Wraps a value that does not take part in `==` (synthesized conformances
+/// compare the wrapper, which always reports equal).
+@propertyWrapper
+public struct EqualityIgnored<Value>: Equatable {
+    public var wrappedValue: Value
+    public init(wrappedValue: Value) { self.wrappedValue = wrappedValue }
+    public static func == (lhs: Self, rhs: Self) -> Bool { true }
+}
+
 public struct Revision: Equatable {
+    /// PsychQuant/che-word-mcp#275 round 3: set when the revision came from a
+    /// file or a generator, i.e. its markers live on runs / paragraph marks.
+    /// accept / reject fall back to the recorded index and text only for
+    /// revisions that never had markers (built directly through the model);
+    /// an anchored revision whose markers are gone (its paragraph was
+    /// deleted) is an orphan and touches nothing. Not part of `==`.
+    @EqualityIgnored public internal(set) var isAnchored: Bool = false
+
+    /// A copy marked as anchored.
+    func anchored() -> Revision {
+        var copy = self
+        copy.isAnchored = true
+        return copy
+    }
+
     public var id: Int                     // 修訂 ID
     public var type: RevisionType          // 修訂類型
     public var author: String              // 作者
@@ -198,6 +220,22 @@ extension Revision {
         }
     }
 
+    /// PsychQuant/che-word-mcp#275: self-closing marker for a revised
+    /// paragraph mark — `<w:pPr><w:rPr><w:ins …/></w:rPr></w:pPr>`. Only
+    /// insertion and deletion apply to a paragraph mark (CT_ParaRPr's
+    /// track-change group); other types return nil.
+    func toMarkerXML() -> String? {
+        let dateString = ISO8601DateFormatter().string(from: date)
+        switch type {
+        case .insertion:
+            return "<w:ins w:id=\"\(id)\" w:author=\"\(escapeXML(author))\" w:date=\"\(dateString)\"/>"
+        case .deletion:
+            return "<w:del w:id=\"\(id)\" w:author=\"\(escapeXML(author))\" w:date=\"\(dateString)\"/>"
+        default:
+            return nil
+        }
+    }
+
     /// 產生修訂結束標籤
     func toClosingXML() -> String {
         switch type {
@@ -286,23 +324,10 @@ extension TrackedParagraph {
 extension RunProperties {
     /// 產生 rPrChange 內的舊格式 XML
     func toChangeXML() -> String {
-        var xml = "<w:rPr>"
-
-        if bold == true { xml += "<w:b/>" }
-        if italic == true { xml += "<w:i/>" }
-        if let underline = underline { xml += "<w:u w:val=\"\(underline.rawValue)\"/>" }
-        // v0.19.4+ (#56 R3-NEW-6 codex P1): toChangeXML is a parallel emit path
-        // (rPrChange's previousFormat) that pre-fix only escaped fontName.
-        // color is a String? — same injection sink as RunProperties.toXML's
-        // color emit. Route through escapeXML for parity.
-        if let color = color { xml += "<w:color w:val=\"\(escapeXML(color))\"/>" }
-        if let fontSize = fontSize { xml += "<w:sz w:val=\"\(fontSize * 2)\"/>" }
-        if let fontName = fontName {
-            xml += "<w:rFonts w:ascii=\"\(escapeXML(fontName))\" w:hAnsi=\"\(escapeXML(fontName))\"/>"
-        }
-
-        xml += "</w:rPr>"
-        return xml
+        // rPrChange embeds the same CT_RPr grammar as a live run. Reuse the
+        // canonical emitter so ordering, escaping, and on/off presence cannot
+        // drift through a second hand-written path.
+        "<w:rPr>\(toXML())</w:rPr>"
     }
 }
 
@@ -460,9 +485,8 @@ public struct RevisionsCollection: Equatable {
     public var revisions: [Revision] = []
     public var settings: TrackChangesSettings = TrackChangesSettings()
 
-    /// 取得下一個修訂 ID
-    mutating func nextRevisionId() -> Int {
-        let maxId = revisions.map { $0.id }.max() ?? 0
-        return maxId + 1
-    }
+    /// PsychQuant/che-word-mcp#275 round 4: every revision id in the file the
+    /// document was read from, including ones the model keeps only as raw
+    /// XML. `allocateRevisionId` never hands one out. Not part of `==`.
+    @EqualityIgnored public internal(set) var reservedIds: Set<Int> = []
 }

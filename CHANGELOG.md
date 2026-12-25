@@ -8,6 +8,2560 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ## [Unreleased]
 
+## [3.22.0] - 2026-11-10
+
+### Fixed
+
+- **表格儲存格裡的段落與巢狀表格，重寫成 XML 時維持來源順序**（#248）。預設讀法下編輯表格的任何一格，整張表格都會由 typed model 重寫；`TableCell` 把段落與巢狀表格分存兩個陣列、不記相對順序，輸出時固定先寫全部段落、再寫全部巢狀表格，所以同一張表格裡其他含巢狀表格的儲存格，內容會被搬動：`A, 表格, B, C` 變成 `A, B, C, 表格, 空段`。
+  - reader 現在依文件順序單次走訪儲存格的子元素，並記下每個 block 的種類（段落或表格）。writer 在紀錄仍對得上目前的段落數與表格數時，依紀錄的順序輸出。tree-backed 的儲存格直接從節點讀順序。
+  - 紀錄只有種類、沒有值，也不參與 `==`。就地改一個段落不影響它。段落陣列或巢狀表格陣列的長度一改變，紀錄就在那一次寫入作廢，之後退回原本的形狀（全部段落、全部表格、結尾補一段）；先減一段再加一段、數量湊回原樣，也不會讓紀錄復活。呼叫端自己建的儲存格沒有紀錄，行為不變。
+  - 分不出來的一種寫入：把整個段落陣列換成另一個**等長**的陣列。這和就地改段落是同一種寫入，新段落會放進原本各自的位置。
+  - **行為改變**：對一個**以巢狀表格開頭**的儲存格（來源是 `表格, 空段`）呼叫 `updateCell`，文字現在留在表格後面那個段落（`表格, X`）。以前輸出是 `X, 表格, 空段`：`updateCell` 改寫的是儲存格的第一個段落，也就是表格後面那一個，舊的輸出邏輯再把它搬到表格前面、另補一個空段。在 Word 裡對這種儲存格打字，文字也是落在表格後面。
+  - 順帶的變化：儲存格裡的段落與巢狀表格改成依文件順序解析，所以兩個**不同種類**的 revision 共用同一個 id 時（Word 不會寫出這種檔案），保留原 id 的是文件順序在前的那一個，另一個拿到新 id。以前巢狀表格後面的段落會先於表格內容被解析。
+  - `<w:tc>` 仍然一定以段落結尾：最後一個輸出的不是段落時才補一個，下次讀檔會把它記進順序，不會每存一次多一段（#155）。
+  - 量測（合成文件，讀檔 → `updateCell` 改同一張表格的另一格 → 存檔，重複三代）：七種形狀都與來源相同；修正前有四種被搬動。
+  - 附帶改善：巢狀表格裡帶 `xml:space="preserve"` 的純空白 `w:t`，在該儲存格的表格後面還有文字段落時不再變成空字串（#133 Measurement 的形態 2b）。原因是舊的兩段式讀法讓空白 overlay 的序號錯位。把 #133 的 8 個形態夾具放進被編輯的表格：修正前 8 個都遺失內容，現在是 6 個（形態 1、2a、4、5，見 #249）。
+  - 儲存格裡讀不進 typed model 的子元素（例如區塊層 `w:sdt`）被略過時，現在會把其中的 `w:t` 計入空白 overlay 的序號。以前不計。這個序號是整個 part 共用的，所以錯位的不只是那一格：這個 SDT 之後、整份 `document.xml` 裡的保留空白都會對到錯的序號，包括表格後面的正文段落；純空白的 `w:t` 可能變成空字串，也可能被搬進相鄰的空 run。讀檔當下就會發生，不需要編輯或存檔。SDT 本身的內容在 typed 重寫時仍然不會寫回（#45）。
+    - 還沒有涵蓋的：包住整列（`w:tr`）或整格（`w:tc`）的 SDT 在 `parseTable`、`parseTableRow` 被略過時仍然不計數，同樣會讓之後的空白錯位（#249）。
+  - tree-backed、只有一張巢狀表格的儲存格，輸出從 `空段, 表格, 空段` 變成 `表格, 空段`。
+  - #153、#195 的堆疊深度安排維持：段落的解析與輸出都留在 `@inline(never)` helper，遞迴進巢狀表格的 frame 不放 `Paragraph` 大小的區域變數；`maxSerializationDepth` 的上限照舊。五層巢狀表格在 debug build 的最小安全堆疊：讀檔 180KB（修正前 244KB），`updateCell` 後存檔 148KB（修正前 196KB）。
+  - 範圍：保留的是輸出 XML 時的順序。`TableCell.getText()` 只取段落文字，不含巢狀表格；其他走訪儲存格的地方（文字搜尋、欄位更新等）仍然是先全部段落、再巢狀表格。
+  - 已知限制：
+    - 對某個儲存格加減段落或巢狀表格（`insertParagraph` 進儲存格、`insertNestedTable`、拒絕一個插入的段落標記）之後，那一格退回原本的形狀，這時仍會重排。
+    - 把同一個 block 移除再放回去也算：數量回到原樣，但紀錄已作廢，儲存格的 typed 輸出和讀檔時不同。即使之後編輯的是表格以外的地方，#133 的 surgery 也不再沿用這張表格的原 bytes，內容會被重排。以前這個操作序列會保留原 bytes。
+    - 儲存格裡的區塊層 SDT、bookmark 標記仍沒有 typed 表示（#45）。
+
+- **live tree 自讀檔後沒被動過時，typed-dirty 的存檔只重寫改過的 body 區塊，沒被碰的區塊沿用原本的 bytes**（#133；維護者 2026-11-09 決定採 (B) tree 層手術）。過去任何會 `markTypedDirty("word/document.xml")` 的操作（`insertParagraph(at:)`、`updateParagraph`、`deleteParagraph`、`insertTable`、`replaceText`、`setPageSize` 等 83 處）都讓 `DocxWriter` 以 typed model 整份重寫 `document.xml`。typed model 從讀檔起就缺了幾種形態（文字方塊 run 裡的公式、純空白的 `w:t`、儲存格裡巢狀表格之後的段落順序、段落層 `w:pPr/w:sectPr`、`w:gridCol`、`w:hideMark`、核取方塊的 `w:sdtPr` 狀態等），所以一次編輯會連帶損壞沒人碰過的段落與表格。
+  - 做法：`DocxReader`（預設讀法）讀檔時，在每個 body 區塊的值上蓋一個來源記號，記錄是哪一次讀檔、第幾個區塊。記號不參與 `==`，複製該值時會一起帶走。reader 同時記下 body 讀進來時的 typed 區塊，以及各區塊對應的 live tree 節點。`DocxWriter` 寫 `document.xml` 時，區塊要同時符合兩個條件才照抄原節點的 bytes：一是帶著這次讀檔的記號，而且是唯一帶這個記號、內容沒變的區塊；二是 typed 輸出與讀檔時相同。其餘區塊用 typed 輸出，`sectPr` 也以同樣方式比較。保留的區塊必須維持原本的先後順序，被移動的區塊改用 typed 輸出。body 以外的內容（prolog、root 起始標籤、`w:background` 等）原樣保留。
+  - 為什麼要用記號：只比內容的話，分不出 typed 輸出相同、原始 bytes 不同的區塊，例如只差在 typed model 沒建模的分節符。verify 第一輪實測了兩種只比內容時的錯誤：刪掉一個區塊、再把另一段改成相同文字，被刪區塊的分節符會出現在改過的那一段上；刪掉一個普通空段落，旁邊的分節段落也會被重寫。改用記號後，任何不確定的情況都當作「改過」，用 typed 輸出，也就是過去整份重寫時的行為。
+  - 判斷「沒變」用 typed 輸出字串而不用 `==`：手寫的 `==` 若漏了某個欄位，也不會把一次編輯誤判成沒變。
+  - 重寫的區塊若用到 root 與區塊本身都沒宣告的 namespace prefix，宣告加在該區塊自己的起始標籤上，root 不動。root 已綁定的 prefix 沿用 root 的 URI（Strict 文件的 `w` 仍是 Strict）。區塊自己宣告過的 prefix 不再重複宣告。
+  - 被重寫的區塊寫在第一個被刪除或被改寫的來源區塊所在的位置。兩個保留區塊之間只有一個被重寫的區塊時，typed model 看不到的兄弟節點（註解、`w:id` 不是整數的 bookmark）會維持在它後面；有兩個以上時，它們會一起寫在第一個的位置，夾在中間的兄弟節點會移到它們後面。
+  - 以下情況退回過去的整份重寫：live tree 在讀檔後被動過（見 Known limits）、讀檔後改過 `documentRootAttributes`、body 層 `sectPr` 不只一個或不在最後、root 底下的 `body` 不是文件中第一個 `body` 元素、重寫的區塊用到沒有已知 URI 的 prefix、任一區塊無法序列化。
+  - 量測（同一批真實文件，只記彙總）：
+    - body 段落至少 4 個的 78 份文件，做五種操作後存檔：開頭插入一段、刪中段、改中段、刪中段並在尾端加一段、刪第一段並改最後一段。沒被編輯的區塊有元素或文字變少的文件，五種操作都是 0/78。退回整份 typed 重寫時，同一指標在五種操作下都是 40/78，其中 5 份正文有損。
+    - 沿用 #133 原本的量測程序（104 份，開頭插入一段後存檔）：正文有損 6 → 0，元素數量變少 53 → 0。
+    - 沒有修改的文件經 `writeData` 存檔，`document.xml` 104/104 逐位元組相同。
+
+- **tree-backed 讀法（`wireTreeBackedViews: true`）也套用上面的 surgery，沒被碰的段落不再遺失 `<w:drawing>`**（#129；同一個 Decision (B)）。tree-backed 段落的 typed runs 只有文字（stub），過去任何 typed-dirty 存檔都會把每一段改用 stub 重寫，含圖的段落因此遺失 drawing、rPr、tab、break。現在 reader 在兩種讀法都裝上讀檔基準，存檔時沒被碰的區塊沿用原 bytes。
+  - tree-backed 的值和快照共用同一批 `XmlNode`，存檔時快照的序列化反映的是現在的 tree。surgery 原有的檢查已經涵蓋這一點：會寫進輸出的 `XmlNode` 欄位（名稱、屬性、子節點、文字）一改就標 dirty（`didSet`），沒有任何程式會清掉這個標記。dirty 不會往上傳到祖先節點，所以 surgery 遞迴掃描整棵 tree，只要有任何 dirty 節點就退回整份重寫（`testAnEditedTextNodeInsideAParagraphIsNeverOverwritten`；拿掉這個掃描，它就會失敗）。
+  - 量測（同一批真實文件，只記彙總；以 tree-backed 讀法讀檔）：78 份文件做 #133 的五種操作，沒被編輯的區塊有元素或文字變少的文件都是 0/78；退回整份 typed 重寫時是 78/78（正文有損 24～25 份）。其中 19 份含 drawing：新路徑下 drawing 變少的文件是 0/19，只有「刪第一段並改最後一段」是 1/19；整份重寫時是 18/19。注意「改」在 tree-backed 讀法下多半沒有生效（#244）：「改中段」78 份都沒有生效；「刪第一段並改最後一段」的修改只在 16 份生效，推測是 #242 的誤綁讓那一段成了一般段落。那 1/19 就是其中一份，drawing 在被改寫的段落裡。沒有修改的文件經 `writeData` 存檔，`document.xml` 78/78 逐位元組相同。
+  - `Issue175R2WhitelistInspectorTests` 的 strict `XCTExpectFailure` guard 改成一般斷言，並改名為 `testTreeBackedTypedDirtyKeepsExistingDrawing`。
+
+### Changed
+
+- 上面的修正帶來的可觀察變化：
+  - typed-dirty 存檔時，沒被編輯的區塊與 body 以外的內容現在逐位元組保留，不再被 typed 輸出正規化。例如沒被編輯的 run 上 `<w:i w:val="false"/>` 不再被寫成 `w:val="0"`（`RunPropertyOnOffTests` 改成預期原始寫法，另外新增一個編輯該段、仍寫成 `"0"` 的測試）。
+  - 沒被編輯的區塊現在保留 typed model 看不到的內容，例如文字方塊與 `m:oMath` 裡的文字。過去整份重寫會順帶把它們丟掉，現在不會。用 typed `replaceText` 做遮蔽時，取代範圍仍只涵蓋 typed model 看得到的文字，這兩處的原文會留在存檔裡。
+  - `writeData` 對沒有修改的文件，輸出的 `document.xml` 與來源逐位元組相同；過去會經過 typed 整份重寫。
+  - 來源沒有 body 層 `sectPr`、也沒有改過頁面設定時，不再自動補上一個預設的 `sectPr`。
+  - reader 把共用同一個 id 的不同種類修訂分開編號（3.20.0），但沒被編輯的段落在存檔時保留來源的 id；typed model 裡仍是分開的 id，新配的修訂 id 也照舊避開檔案中所有 id。存檔後重讀，reader 會再次把它們分開，兩個修訂都能定址（`testAnUntouchedParagraphKeepsItsSourceRevisionIdsAcrossASave`）。`Issue275TrackedParagraphInsertionTests` 中另外兩個測試要檢查 typed writer 的輸出，所以改成先清掉讀檔基準再存檔。
+
+### Known limits
+
+- 被編輯的那一個區塊仍走 typed 輸出，區塊內 typed model 沒建模的內容（例如段落層 `w:pPr/w:sectPr`）仍會遺失。單位是 body 層的區塊：改表格裡的一格，整張表格都會重寫。
+- 同一個 session 裡，只要先做過動到 live tree 的操作，之後的 typed 編輯就全部退回整份重寫，#133 的損失會再出現。這類操作包括：在讀進來的文件上 `appendParagraph`（走 op-log 或 #132 的 graft）、op-log 編輯、`applyFormattingProfile`、`materializeTypedTrees`。讀檔時記下的基準不會跟著 tree 更新（#241）。先做 typed 編輯、再 append 時，append 走 op-log 並經過 `materializeTypedTrees`，物化出來的 tree 帶著 surgery 的輸出，所以 append 之後立刻存檔仍會保留；但 append 之後再做任何 typed 編輯，就會退回整份重寫。
+- 保留的區塊必須維持來源順序。區塊被移動後（刪掉後在別處插入同一個值），只保留來源順序最長的那一串；其餘改用 typed 輸出。被重寫的不一定是被移動的那一個：相鄰兩段對調時，恰有一段被重寫，可能是沒被移動的那一段。
+- 同一個區塊有兩個沒改過的複本時，分不出哪一個是原本的，兩個都改用 typed 輸出，沒被編輯的原區塊也因此失去 typed model 沒建模的內容。Word 2010 以後產生的檔案，段落通常帶 `w14:paraId`，複製時會保留原 paraId（`withStampedParaId` 只替沒有 paraId 的段落配新的），表格、內容控制項等其他區塊則一律不配新 id，所以複製這些值都屬於這種情況。
+- tree-backed 讀法下，被改寫的區塊仍用 typed model 序列化。段落的 runs 是 text-only stub，該段的 drawing、rPr、tab、break 會遺失；tree-backed 表格的儲存格段落同樣是 stub，改到表格就整張表用 stub 重寫。被移動的區塊、兩個沒改過的複本，也都屬於被改寫的區塊。修好 stub 本身需要單一節點的 XML 序列化（見 #129 的討論；#106 卡在同一處）。
+- tree-backed 讀法下，只要有修改直接寫進 tree（例如 `Paragraph.text` 的 setter），tree 就是 dirty，之後的 typed-dirty 存檔都退回整份重寫。
+- tree-backed 讀法下，`updateParagraph` 這類經過 `Paragraph.runs` setter 的修改會被無聲丟掉，與這次的修正無關，舊寫法也一樣（#244）。
+- `deleteImage`、`deleteFootnote`、`deleteEndnote`、`deleteComment` 刪掉資源，但沒有移除正文裡的引用（#245）。tree-backed 讀法下，顯示該資源的段落會沿用原 bytes，存檔後可能引用已經不存在的 relationship、腳註、尾註或註解。舊的整份重寫會把所有段落換成 stub，引用是跟著其他內容一起被丟掉的。預設讀法下，typed 重寫本來就會再輸出這些引用。
+- 刪掉 pretty-printed body 裡的一個區塊時，它前後的縮排空白會接在一起；區塊本身的 bytes 不變。
+- 相關的後續 issue：#241（graft、op-log 之後重新建立基準）、#242（tree-backed 讀法接線的 cursor 錯位；沒被碰的區塊現在依 surgery 自己的配對沿用正確的原 bytes，被編輯的區塊仍受影響）、#244、PsychQuant/che-word-mcp#303（`delete_header` 沒有清掉 `sectPr` 裡的 `w:headerReference`；沒被編輯的段落層 `sectPr` 現在沿用原 bytes，懸空的參照也多了這個來源）。
+
+## [3.21.0] - 2026-11-10
+
+### Added
+
+- **`DocxForm` library product：表單整理，從 macdoc 搬過來**（PsychQuant/ooxml-swift#238）。
+  macdoc 的 `word form classify|apply`（PsychQuant/macdoc#249、macdoc#250、macdoc#252、macdoc#253）背後的函式庫，
+  過去是 macdoc 套件內的 target，只有 macdoc 用得到；搬過來之後 che-word-mcp 也能依賴它
+  （PsychQuant/che-word-mcp#300）。行為不變：
+  - 只以字串修改 `word/document.xml` 裡被點名的元素，其他 part 逐位元組照抄；只依賴 ZIPFoundation，
+    不依賴 `OOXMLSwift`，所以表單不會經過 typed model 重新序列化。
+  - 9 個原始碼檔與 241 個測試從 macdoc `41b6ef38` 逐字搬入。只有兩處不同：註解裡的 issue 編號改寫成
+    `macdoc#N`（在這個 repo，`#250` 指的是另一張 issue）；`FormOperations.swift` 的刪除與截斷那一段
+    原封不動移到 `FormDeletion.swift`，因為原檔已到 800 行上限。
+  - `ApplyOption` 與 `ParagraphKind.applyOption` 沒有搬過來。它們是段落類型對 macdoc CLI 旗標
+    （`--field`、`--tick-list`）的對照，只有 macdoc 的 CLI 用，改在 PsychQuant/macdoc#274 移進 MacDocCLI。
+  - 新的 `DocxFormPublicAPITests` target 不用 `@testable` 匯入 DocxForm，所以呼叫端用到的符號不再是
+    `public` 時，它會編譯失敗。
+  - `FormError` 的訊息仍提到 macdoc CLI 的旗標（例如 `--remove-table`），因為 macdoc 的 CLI 測試比對
+    這些訊息；MCP 那一面要怎麼呈現，留給 PsychQuant/che-word-mcp#300。同樣沿用 macdoc 的還有兩處：
+    `rewriteDocument` 在輸出檔旁建立的暫存目錄仍叫 `.macdoc-form-<UUID>`（寫入中途被中止時會留下），
+    `rewriteDocument` 也沒有參數可以調低 512 MB 的讀取上限（`read` 與 `readParts` 有）。
+
+### Changed
+
+- **ZIPFoundation 下限由 0.9.0 改成 0.9.20**（PsychQuant/ooxml-swift#238）。`OOXMLSwift` 與 `DocxForm`
+  都用會拋錯的 `Archive(url:accessMode:)`，它在 ZIPFoundation 0.9.17 才加入，所以 0.9.0 到 0.9.16
+  本來就編譯不過，只是 SwiftPM 一律解到最新版，平常碰不到。0.9.20 是實際解析並測過的版本。
+
+## [3.20.0] - 2026-11-08
+
+### Added
+
+- **`OOXMLEdit.insertParagraph` 與 `insertParagraphBefore` 可沿用錨點的格式**
+  （PsychQuant/ooxml-swift#234，供 PsychQuant/macdoc#251 的 `docx apply` 使用）。兩個 case 多了
+  `inheritAnchorFormat: Bool = false`；設為 `true` 時，新段落在 reducer 套用時取錨點的格式，規則與
+  macdoc `word form apply --insert-after`（PsychQuant/macdoc#249）一致：
+  - 段落格式：複製錨點自己的 `w:pPr`，去掉 `w:numPr`、`w:sectPr`、`w:pPrChange`、`w:pageBreakBefore`；
+    段落標記的 `w:rPr` 再去掉 `w:ins`／`w:del`／`w:moveFrom`／`w:moveTo`／`w:rPrChange`。清完沒有子元素
+    就不輸出。
+  - 文字格式：錨點第一個有文字的 run（最近的外層 `w:p` 就是錨點、直接的 `w:t` 有文字；文字方塊裡的
+    段落不算，hyperlink 內的 run 算）的 `w:rPr`，去掉 `w:rPrChange`。元素名稱只認 WordprocessingML
+    命名空間：行內數學的 `m:r`／`m:t`／`m:rPr` 不算 run，不會被複製進 `w:r`。
+  - 分節符：插在錨點之後、錨點帶 `w:sectPr` 時，`w:sectPr` 從錨點移到新段落，新內容留在錨點那一節；
+    插在之前不複製也不移動。
+  - 有給 `styleId` 時取代複製來的 `w:pStyle`。
+  - 錨點不是 `<w:p>`、payload 另外指定了段落欄位（對齊、間距、縮排、編號、段落標記 rPr、rsid、textId）、
+    或 `appendParagraph` 帶這個旗標（它沒有錨點）時，reducer 丟 `malformedOp`，不靜默忽略。
+  - 經 op-log 寫進樹，不把 `word/document.xml` 標成 typed-dirty（不走 #133 的 typed 重序列化）。
+  - undo：撤銷這次插入時 `w:sectPr` 會回到錨點（undo 是略過被撤銷的 entry 重播）。與其他結構性 op
+    一樣，插入要包在 `batchBegin`…`batchEnd` 裡才能 undo；reducer 只單獨 undo `setText` 與
+    `setParagraphStyle`。
+  - 帶旗標的 `appendParagraph` 匯出成腳本時走 `// @op` 逃生路徑，旗標不會在 DSL 拼寫裡被丟掉。
+  複製出來的元素不沿用錨點的 `libraryUUID`。`ParagraphPayload` 新增 optional 欄位 `inheritAnchorFormat`；
+  為 `nil` 時不寫進 JSONL，既有 log 的位元組不變、舊 log 照常解碼。
+
+- **`insertParagraphAsRevision(_:at:author:date:)`：以追蹤修訂插入段落**（PsychQuant/che-word-mcp#275）。
+  過去沒有任何追蹤式的段落插入：`insertParagraph(_:at:)` 照原樣插入，所以在修訂模式下為
+  別人的稿子加一段，讀起來像是原作者寫的。Word 對插入的段落記兩次——run 外的 `<w:ins>`，
+  以及段落記號上的 `<w:pPr><w:rPr><w:ins …/></w:rPr></w:pPr>`；模型過去沒有欄位表達後者。
+  新 API 對兩者使用同一個修訂 id，支援所有 `InsertLocation`，修訂模式關閉時丟出
+  `trackChangesNotEnabled`（未追蹤的插入仍走原本的 `insertParagraph(_:at:)`，行為不變）。
+  附加到最後（`.paragraphIndex(body.children.count)`）走 `appendParagraph` 的 graft 路徑，
+  文件其他部分不會從 typed model 重新序列化（那會丟掉中段分節符號等，見 #228）。
+  段落含有超連結、欄位、alternate content 或 content control 時拒絕（這些內容帶不了
+  修訂 id，插進去會變成追蹤段落裡的未追蹤內容）。
+- **`Paragraph.markRevisionId`**：段落記號的插入修訂，輸出為段落記號 `<w:rPr>` 的第一個
+  子元素（CT_ParaRPr 的 track-change 群組在 EG_RPrBase 之前），段落沒有段落記號格式時一併建立
+  `<w:rPr>`。讀檔時 `DocxReader` 也把段落記號上的 `<w:ins>` 讀成這個欄位（Word 給它獨立的
+  id，che-word-mcp 寫的與 run 共用），並移除 raw 副本，存檔時只寫一次；刪除或搬移的段落記號
+  仍保留為 raw。
+
+### Fixed
+
+- **測試 fixture 的數值字元參照還原成原本的寫法；本機 `swift test` 重新全綠**（#222）。
+  2026-09 底改寫 3.19.0 以前的 git 歷史、依 issue 搬遷重新編號 `#數字` 時，替換也套進了
+  XML 數值字元參照：`&#57;`（`9`）變成 `&#211;`，`&#62;`（`>`）變成 `&#214;`，`&#65;`
+  變成 `&#217;`，`&#66;`（`B`）變成 `&#218;`，`&#000000000000000000000054;` 的前導零也被
+  吃掉。fixture 改為解碼成 `rIdÓ`、`AÚ`，預期值仍是 `rId9`、`AB`，所以
+  `Issue137to139InspectorParserTests` 與 `RawChannelSlotTests` 有 7 個斷言失敗；平台 parser
+  與 library 程式碼都沒有問題。3.11.0 以前寫的部分，照改寫前的 3.11.0 內容逐處還原；
+  3.11.0 以後寫的部分本機沒有改寫前的版本，依上下文還原：`rId9` 的預期值，以及 #148
+  重現步驟裡 `Target="a/&gt;b.xml"` 的讀法。這部分包括 `DocxWriter` 與 `RelationshipsOverlay`
+  的註解、本檔兩處，以及 `Issue83_…_WriterRelsTests` 的兩個 fixture。這兩個 WriterRels 測試
+  被改壞後照樣通過：一個只檢查拒絕訊息指名 `#142`，一個只比對三次存檔的位元組相同。所以
+  兩個測試現在都多了一個斷言，確認 fixture 解碼後是預期的值；其他測試的 fixture 被改壞時，
+  會以原本的斷言失敗的形式出現，而不會指名 fixture。CI 只編譯、不執行測試，所以這類損壞
+  在 CI 上看不出來，另見 #235。
+- **`acceptRevision`／`rejectRevision` 依修訂 id 找目標，不再依記錄下來的段落索引與文字比對**
+  （PsychQuant/che-word-mcp#280，併入 #275）。過去兩者用 `Revision.paragraphIndex` 找段落——
+  只在建立時記一次、之後插入或刪除段落就過時，`insertTextAsRevision`／`deleteTextAsRevision`
+  甚至一律記成 0——再用修訂的文字快照對該段每個 run 做 `replacingOccurrences`。結果：在修訂
+  上方插一段之後，接受或拒絕會作用在別的段落；接受「刪除 the」會刪掉同段所有的 "the"；
+  拒絕一個多 run 的插入段落時，文字會沒有修訂標記地併進下一段。現在掃描修訂所屬 part 中
+  帶有該 id 的段落（run 的插入／刪除／搬移與格式修訂、段落記號、段落格式修訂、段落的修訂
+  清單）。退回原本的索引與文字比對只發生在不是讀檔、也不是產生器建立的修訂上（直接透過公開
+  model 建立，即使帶有標記）。讀進來或產生器建立的修訂若已沒有任何段落帶著它（例如段落被
+  `deleteParagraph` 刪掉），視為孤兒：只移除這筆記錄，不動任何文字；包著超連結等內容、以 raw
+  XML 保存的修訂也一樣。`Revision` 以不參與 `==` 的 `isAnchored` 記錄這個差別。
+- **讀檔時，不同種類的修訂共用同一個 id 會被重新編號**（che-word-mcp#275 verify round 3）。run 只帶
+  修訂 id、不帶型別，所以兩筆不同型別的修訂共用一個 id 時，所有只看 id 的查找（寫回時的修訂包裝、
+  段落內的 accept／reject、文件層的修訂清單）都會解析到先出現的那一筆：與段落記號插入共用 id 的
+  run 刪除，存檔後變成包著 `<w:delText>` 的 `<w:ins>`，一次 accept 或 reject 也同時作用在兩筆上。
+  Word 不會寫出這種檔案，其他工具與刻意構造的檔案會。現在讀檔時每筆修訂依種類登記它的 id，後出現、
+  種類不同的那筆改用新的 id（包著超連結等內容、以 raw XML 保存的修訂，新 id 也寫進它的 raw XML）；
+  同種類共用 id 仍視為同一筆修訂（che-word-mcp 寫的段落記號與其 run、被標記切開的同一筆刪除）。
+  新 id 避開檔案中所有修訂 id。
+- **`allocateRevisionId()` 避開只以 raw XML 保存的修訂 id**（刪除或搬移的段落記號、表格列的修訂
+  等）：讀檔時記在不參與 `==` 的 `RevisionsCollection.reservedIds`。過去新修訂可能拿到與它們相同的
+  id。移除沒有呼叫者的 `RevisionsCollection.nextRevisionId()`。
+- **拒絕段落記號插入時不再刪除未追蹤的內容，也不會悄悄變成接受**。Word 自己的 `_GoBack` 書籤
+  與拼字標記不算內容，直接捨棄；段落裡還有其他非 run 內容（書籤、註解範圍——含本 session 以
+  `insertComment` 加的——超連結、欄位、content control、註腳參照等）時，Word 會把它們併進下一段，
+  這還不支援，所以拒絕會在改動任何東西之前丟出 `RevisionError.cannotReject`。只剩 run 時才併進
+  下一段，併入的 run 帶著它們所屬修訂的定義，並排在下一段原有內容之前（模型與存檔順序一致）。
+  header／footer／註腳中的段落記號照同一套規則處理（該 part 至少保留一段）。讀進來的段落記號
+  修訂排在該段修訂清單最前面，`tryRejectAllRevisions`（由後往前）因此先處理內容、最後處理記號。
+  移除插入的 run 之後段落仍留有文字、卻沒有可併入的下一段時（它是該容器的最後一段，或後面接著
+  表格、content control）——例如在表格前的段落中間按 Enter——拒絕同樣丟出 `cannotReject`，而不是
+  只清掉記號（等於接受）。分頁符號（`hasPageBreak`）也算非 run 內容。
+- **段落記號上以 raw 保存的 `<w:del>`／`<w:moveFrom>`／`<w:moveTo>` 緊接在插入記號之後輸出**，
+  不再排在格式之後（CT_ParaRPr 的 track-change 群組在 EG_RPrBase 之前）。
+- **`insertTextAsRevision`／`deleteTextAsRevision` 拒絕在追蹤修訂內部編輯**：把追蹤插入的段落裡的
+  字標成刪除，會把它移出那筆插入，之後拒絕該段落插入時它被併進下一段。巢狀修訂見 che-word-mcp#293。
+- **`allocateRevisionId()` 不再因檔案中的極大 id 而 trap**：id 來自檔案，`Int.max` 會讓
+  `+ 1` 溢位、整個 MCP server 崩潰。最大 id 超過 `Int.max / 2` 時改用最小的、而且下一個 id 也
+  未被使用的正整數（move 會用 id 與 id + 1）。`insertParagraphAsRevision` 內原本的
+  `preconditionFailure` 也改為丟出錯誤；`.paragraphIndex` 超出範圍時與 `insertParagraph` 一樣丟出
+  錯誤；段落含任何非 run 內容都拒收。
+- 新增 `RunProperties.hasDirectFormatting`。
+- **`<w:color>` 的 theme 屬性與 `<w:rFonts>` 的 theme 字型，在任何編輯後存檔不再整份文件消失**（PsychQuant/che-word-mcp#274）：
+  `DocxReader.parseRunProperties` 過去只讀 `<w:color>` 的 `w:val`，以及 `<w:rFonts>` 的
+  `ascii`／`hAnsi`／`eastAsia`／`cs`／`hint`；這兩個元素又列在已辨識的 rPr 子元素集合裡，
+  不會被當原文保留到 `rawChildren`。只存檔不改時原檔位元組直接沿用，所以無損；但只要有
+  任何編輯讓 writer 從 typed model 重新產生該 part，`w:themeColor`／`w:themeTint`／
+  `w:themeShade` 與 `w:asciiTheme`／`w:hAnsiTheme`／`w:eastAsiaTheme`／`w:cstheme` 就從
+  **每一個** run、段落記號 rPr 與樣式 rPr 上消失（同一個 parser 由四處共用）；只有 theme
+  屬性的 `<w:rFonts>` 會整個元素不見。Word 在內文 run 上大量寫入
+  `w:themeColor="text1"` 與 `w:eastAsiaTheme="minorEastAsia"`：實測一份 Word 撰寫的稿件，
+  一次 `insert_paragraph` 加存檔讓 `w:themeColor` 從 2225 處掉到 122 處；修正後同一操作是
+  2225 → 2221，剩下的 4 處都在 Word 寫入的 `<w:rPrChange>` 裡，那是整個元素被丟掉
+  （PsychQuant/che-word-mcp#279），不在本修正範圍。`styles.xml` 的 docDefaults 走另一條
+  保存路徑，不受影響。
+
+  現在 `RunProperties` 新增 `themeColor`／`themeTint`／`themeShade`，`RFontsProperties`
+  新增 `asciiTheme`／`hAnsiTheme`／`eastAsiaTheme`／`csTheme`（輸出為 `w:cstheme`），讀進、
+  寫回；新欄位排在既有屬性之後，沒有 theme 屬性的檔案輸出位元組不變。CT_Color 規定
+  `w:val` 必填，所以有 theme 顏色但沒有明確值時（只帶 theme 的 patch，或來源本身漏寫）
+  輸出 `w:val="auto"`；這種來源存檔一次後再讀回，`color` 會是 `"auto"` 而不是 nil。
+  既沒有 `color` 也沒有 `themeColor` 的 tint／shade 不套用到任何東西，不輸出。`appendParagraph` 的 op-log 路徑把 `RunPayload` 有的三個 theme 字型
+  帶過去；帶有 theme 顏色或 `w:cstheme` 的 run 不走 op-log（`RunPayload` 沒有對應欄位，
+  過去在這裡也會被丟掉），改為嫁接進 live tree、不行再退回 typed 路徑。和既有帶
+  `lang`／`rStyle` 等屬性的 run 一樣，這種 append 之後 undo／redo 沒有 replay base。
+
+  連帶影響：編輯過的 Word 文件現在保留 `w:themeColor` 與 `w:cstheme`，而
+  `ReverseExtractor` 目前不處理這兩個屬性，所以這類段落會改走 raw channel，
+  che-word-mcp `export_script`／`get_script_coverage` 的覆蓋率數字會比過去低。這是回到與
+  未編輯原檔一致的結果（原檔本來就有這些屬性），不是正確性退化。
+
+### Changed
+
+- **Source 相容性：對 `OOXMLEdit.insertParagraph`／`insertParagraphBefore` 做位置式 pattern match 要多一格**
+  （#234）。建構（`.insertParagraph(after:content:styleId:)`）照樣編譯；但 `case .insertParagraph(let a, let c, let s)`
+  與 `case .insertParagraph(_, let c, _)` 這類 tuple pattern 要補第四個位置（`let inherit` 或 `_`）。
+
+- **直接指定 `RunProperties.color` 會清掉 theme 顏色三欄；指定 `RFontsProperties` 某一軸的
+  具名字型會清掉該軸的 theme 字型**（PsychQuant/che-word-mcp#274）。Word 讓 theme 屬性
+  優先於 `w:val` 與同一軸的具名字型（ECMA-376 §17.3.2.6、§17.3.2.26）。這個版本開始讀進
+  theme 屬性之後，若不清除，任何「複製既有 rPr 再改一個欄位」的呼叫端在帶 theme 的 run 上
+  改色或改字型都不會生效，例如 che-word-mcp 的 `format_text(as_revision: true)`，它把複製來的
+  rPr 交給 `applyRunPropertiesAsRevision`，中間不經過 merge。3.19.0 時這些呼叫反而有效，
+  因為 theme 屬性根本沒被讀進來。清除寫在屬性的 `didSet`，`init` 不會觸發；要同時設定
+  兩者時，先設 `color` 或具名字型，再設 theme 屬性，順序反過來 theme 會被清掉。
+  同理，指定 `themeColor` 會清掉 `themeTint`／`themeShade`（它們修飾的是舊的 theme 顏色）。
+- **`RunProperties.merge(with:)` 的顏色規則**（PsychQuant/che-word-mcp#274）：patch 帶
+  `color` 時，theme 顏色三欄清掉（同上）；帶 `themeColor` 時，三欄整組換成 patch 的值，
+  舊的 tint／shade 屬於舊的 theme 顏色，一併換掉，`color` 保留作 `w:val` 的 fallback；
+  只帶 `themeTint`／`themeShade` 時，若已有 theme 顏色就只調整這兩欄，沒有就不做事。不碰顏色的
+  patch 不受影響。tree／op-log 路徑的改色目前仍只改 `w:val`（既有行為，見 #225）。
+
+## [3.19.0] - 2026-09-28
+
+### Changed
+
+- **`Table(rowCount:columnCount:)` 建立的空白表格，記憶體用量大幅降低（#180）**：
+  che-word-mcp#234 實測 65536×63 的空白表格建立後常駐約 9.0 GB、存檔峰值 14.2 GB，平均每個
+  空白儲存格約 2.2 KB——即使該表格存出來只有 0.8 MB。量測 `MemoryLayout` 找到根因：
+  `Paragraph` 的 stride 高達 4128 bytes，其中 `ParagraphProperties`（1944 bytes）被內嵌了
+  **兩次**——一次是一定會用到的 `properties` 欄位，一次是幾乎永遠是 `nil` 的
+  `previousProperties: ParagraphProperties?`（Swift 對 struct 的 `Optional` 即使是 `nil`
+  仍保留完整大小的空間）。加上 `TableCell.init()`／`Table.init(rowCount:columnCount:)`
+  每個儲存格、每一列都重新配置一份全新陣列，即使內容完全相同。
+
+  三處修正（皆為儲存層優化，不改變任何公開型別、輸出位元組不變）：
+  1. `Paragraph.previousProperties` 改為透過內部 reference type 間接儲存（boxed），`nil`
+     時只佔 8 bytes 而非 1944 bytes，`Paragraph` 的 stride 因此降到 2192 bytes——這對所有
+     段落都有效，不限空白儲存格。
+  2. `TableCell.init()` 改用共用的靜態預設段落陣列，同一份空白儲存格的段落陣列在多個儲存格
+     間透過 Array 的 copy-on-write 共用，直到真的被個別修改才各自複製。
+  3. `Table.init(rowCount:columnCount:)` 只建立一列的空白儲存格陣列，所有列共用同一份
+     （同樣透過 copy-on-write），不再每列各自配置。
+
+  實測（debug build，20000 列 × 10 欄 = 20 萬格）：建立表格的常駐記憶體增量從約
+  5895 bytes/格降到約 5 bytes/格。序列化輸出、個別儲存格修改後的正確性（copy-on-write
+  不會外漏到其他儲存格／列）均有測試涵蓋。
+
+- **`insertBulletList`／`insertNumberedList` 批次建立清單從 O(N²) 改為攤銷線性（#88）**：
+  每插入一個段落都會呼叫 `withStampedParaId`，而它每次都對整份文件重新掃描一次
+  （`getAllParagraphs()`，遞迴走訪 body、所有表格儲存格、所有 content control）以取得
+  現有 `w14:paraId` 集合，藉此配發不重複的新 id。清單類 API 逐項呼叫這個函式，插入 M 個
+  項目到已有 N 個段落的文件，成本是 O(M×(N+M))——M 主導時等同 O(M²)。新增
+  `withStampedParaIds`（複數）一次掃描現有 id 集合，再從單一遞增的產生器＋集合為整批
+  段落配發 id，`insertBulletList`／`insertNumberedList` 改為呼叫這個批次版本一次，插入
+  迴圈內每項的 `withStampedParaId` 因為段落已經有 id 而直接走現有的快速路徑。實測
+  （反例：250 項對 1000 項的比值 15.86，接近純二次方的 16；修正後同規模比值約 4.2，
+  符合線性）：新增/移除 id 的行為、id 唯一性、呼叫端可預先指定 id 的既有約定皆不變，
+  純屬效能修正。
+
+### Fixed
+
+- **跨文件 OMath splice（`spliceOMath`／`spliceParagraphOMath`）的 `rPrMode`（`.full`／
+  `.omathOnly`／`.discard`）過去只影響記憶體中的 `Run.properties`，實際存檔時完全不會
+  出現**（#117）。根因是新建的公式 Run 用 `Run.rawXML` 承載複製過來的 OMath 內容，而
+  `Run.toXML()` 對 `rawXML` 的處理是「整個 `<w:r>` 直接原樣輸出」，會在跑到 `<w:rPr>`
+  的輸出程式碼之前就整個函式提前 return，因此不管 `rPrMode` 選哪一種，複製過去的字型、
+  大小、語言、粗體/斜體設定實際存檔後全部消失。現在改用 `Run.rawElements`（現有的
+  「原樣保留 Run 子元素」機制）承載公式內容，讓一般的 Run 序列化路徑照常先輸出
+  `<w:rPr>`（若非空）再輸出公式本體。這只改變 splice API 自己新建的 Run 如何承載公式，
+  不影響 `Run.rawXML` 既有的其他用途（如網域碼、內容控制項）。
+- **`spliceOMath`／`spliceParagraphOMath` 的 `.omathOnly` rPr 模式一直沒有複製
+  `lang`（語言標籤）**（#117）。spec.md／design.md 對 `.omathOnly`
+  白名單的文件從一開始就寫明包含 `rFonts`／`sz`／`lang`／`bold`／`italic`，但實作只
+  複製了前後兩組、漏了 `lang`——這個落差比這批 OMath splice 修正本身還早存在，
+  這次一併補上，`.omathOnly` 現在會正確複製來源的 `<w:lang>`（`val`／`eastAsia`／
+  `bidi` 三軸皆是，逐字複製，因為 `LanguageProperties` 沒有布林欄位，不像
+  bold/italic 需要處理「未指定 vs 明確關閉」）。
+- **跨文件 OMath splice：`.atStart`／`.atEnd` 不再只看 Run 的位置**（#122）。
+  過去計算「插到最前面／最後面」時只看目標段落既有的 Run 位置，忽略段落其餘
+  12 種依位置排序的內容（直接子層公式、超連結、書籤等）。兩個實際後果：
+  (1) 目標段落若含 API 建立、尚未指定位置的 Run（`position == nil`），
+  `.atEnd` 會把新公式插到該 Run **之前**而非之後；(2) 目標段落若含位置較高的
+  直接子層公式（例如既有 `<m:oMath>` 在 position 100），`.atEnd` 算出的新
+  位置可能小於 100，導致新公式被插到既有公式**之前**。現在 `.atStart`／
+  `.atEnd` 一律考量全部 13 種依位置排序的內容決定邊界，且 `.atEnd` 在插入前
+  會先把段落內任何「尚未指定位置」的內容依現有輸出順序賦予明確位置，確保新
+  公式真的排在最後面（而不是被结构性地插到那些內容前面）。
+- **跨文件 OMath splice：直接子層 `oMathPara` 不再被記成 `oMath`**（#124）。
+  `spliceOMath`／`spliceParagraphOMath` 把來源段落裡當作 `<w:p>` 直接子元素的公式
+  （非包在 Run 裡）複製到目標段落時，過去無論來源根元素是 `<m:oMath>` 還是
+  `<m:oMathPara>`，一律把目標的 `unrecognizedChildren` 項目命名為 `"oMath"`，導致
+  型別中繼資料與實際承載的 XML 根元素不一致。現在改為沿用來源自己的根元素名稱，
+  `oMathPara` splice 後仍是 `oMathPara`。
+- **`spliceParagraphOMath`（整段批次 splice）的自動定位在兩種情況會算錯位置**
+  （#125）。(1) 來源段落最前面就是公式、前面沒有任何文字時，過去會被當成「找不到
+  對應內容」而退化成插在目標段落最後面，而不是插在最前面；(2) 判斷「這個公式對應
+  到來源哪個 Run」時是逐位元組比對，但擷取公式時可能會補上原本沒有明講的命名空間
+  宣告，導致比對永遠失敗、每個公式都被誤判成「對應不到」，全部退化成插在最後面
+  ——公式數量看起來還是對的（所以只檢查數量的測試看不出來），但公式在段落裡的
+  相對位置整個錯亂，不再與原文交錯。現在正確區分「對應到來源、但前面沒有文字」
+  （正確地插到最前面）與「真的對應不到來源」（丟出明確錯誤，不再猜一個位置），
+  且比對命名空間時套用與擷取階段相同的正規化。
+
+- **`DocxReader.read` 在 debug build 讀取巢狀表格文件時可能堆疊溢位當掉（#153）**：
+  根因有兩處，皆為 `-Onone` debug build「函式堆疊框大小＝函式內所有區域變數大小總和、
+  不隨執行進度縮小」的已知模式（與 #195 的寫入端根因同類）：(1) `read(from:
+  wireTreeBackedViews:)` 原本是單一約 830 行函式，headers／footers／footnotes／
+  endnotes／core.xml／comments.xml／commentsExtended.xml 等全部依序內嵌在同一函式
+  本體，即使文件完全沒有這些可選 part，對應區域變數仍佔用堆疊空間；(2) `parseTable`／
+  `parseTableCell` 逐層遞迴時，段落解析迴圈與表格屬性解析區塊的區域變數會跨越遞迴呼叫
+  持續留在堆疊上。兩處皆拆成多個 `@inline(never)` 輔助函式，讓區域變數在該階段/該層
+  返回後立即釋放。以 512 KB 執行緒（比照 Swift concurrency 協作執行緒池的堆疊大小，
+  與 #195 相同量測基準）實測：讀取單一表格（無巢狀、無其他可選 part）所需堆疊由約
+  320 KB 降到約 210 KB；讀取到 reader 自身巢狀深度上限（5 層）所需堆疊由約 496 KB
+  （在假設的 512 KB 生產環境堆疊下僅餘約 4% 餘裕）降到約 336 KB（餘裕約 34%）。
+  純讀取行為不變，只改變其堆疊使用量。
+
+- **巢狀表格超過序列化深度上限時，寫入端改為在寫出任何位元組之前偵測並拒絕，不再靜默略過
+  多出的層（#196）**：`#195` 為 `TableCell.toXML(depth:)` 加上的遞迴深度上限
+  （`Table.maxSerializationDepth = 10`）超過時只是在迴圈裡 `continue` 跳過多出的巢狀表格，
+  存出去的檔案就這樣少了內容，`DocxWriter.write`／`writeData` 卻仍回報成功。現在寫入前會先
+  掃描整份文件（body、header／footer、footnote／endnote，含巢狀在 content control 內的表格）
+  量測每個表格自身的巢狀深度，只要有任何一個超過上限就直接丟出既有的
+  `WordError.nestedTooDeep(depth:max:)`（不新增錯誤型別），不寫入任何位元組、不留下部分寫入
+  的檔案或半殘留的目標檔。`toXML(depth:)` 內的截斷防護保留作為最後一道防線（避免萬一繞過此
+  掃描時仍可能發生的堆疊溢位），行為不變。只有直接透過公開 API（`TableCell.nestedTables`
+  沒有深度檢查的設值器）建構的巢狀表格才可能觸發此錯誤——目前沒有已知的一般使用路徑會踩到，
+  `word/comments.xml` 沒有表格序列化的介面，故不在掃描範圍。
+
+- **巢狀內容控制項（`<w:sdt>`）讀取時新增深度上限，補齊與表格深度防護不一致的缺口（#55）**：
+  巢狀表格早就有讀取端深度上限（`DocxReader.MAX_TABLE_NEST_DEPTH = 5`），但巢狀
+  content control（Word 稱「結構化文件標籤」／內容控制項）完全沒有對應的深度檢查——刻意構造的
+  深度巢狀 SDT-in-SDT 文件理論上可以耗盡呼叫堆疊，且沒有任何上限攔截。現在三個獨立的巢狀
+  SDT 解析路徑（段落內 SDT、body 層級的區塊 SDT、header／footer／footnote／endnote 容器
+  內的區塊 SDT）都套用同一個上限（`SDTParser.MAX_SDT_NEST_DEPTH = 5`，比照表格深度上限的
+  數值與理由），超過時丟出既有的 `WordError.invalidDocx`，清楚拒絕而非當機或卡住。一般文件
+  的內容控制項巢狀通常只有一兩層，此變更不影響任何正常使用情境。
+
+- **像素轉 EMU 沒有範圍檢查，極端值會讓整個呼叫端行程當掉（#178）**：`Drawing.from`、
+  `Drawing.anchorFromPixels`、`WordDocument.updateImage` 換算像素到 EMU（乘以 9525）時，
+  像素值大於約 `Int.max / 9525`（約 9.7×10¹⁴）就會觸發整數溢位 trap，直接讓整個宿主行程
+  當掉——任何把外部輸入（MCP 參數、CLI 引數、不受信任檔案讀到的值）轉交給這些 API 的呼叫端
+  都可能被單一參數打掛。負值與 0 先前也不會被擋下。
+
+  **新增 `Drawing.validated(widthPx:heightPx:imageId:name:)` 與
+  `Drawing.anchorValidated(widthPx:heightPx:imageId:position:name:)`**：換算前驗證，非正值或
+  換算後超出 `wp:extent/@cx`／`@cy`（`ST_PositiveCoordinate`，0 至 27273042316900）範圍一律
+  拋出新的 `ImageError.dimensionOutOfRange`，不當機。`WordDocument.updateImage` 本來就會
+  `throws`，直接補上同一套驗證。
+
+
+### 升級注意
+
+- **`.atEnd` splice 可能改寫目標段落既有內容的 `.position` 欄位**（#122）。若目標
+  段落原本就有任何「尚未指定位置」（`position == nil`／`0`，通常是純 API 建立、
+  從未經過任何 position-aware 操作的 Run／hyperlink 等）的內容，`.atEnd` 插入前
+  會先把這些內容依現有輸出順序賦予遞增的正數位置，讓新公式能真正排在它們後面。
+  若呼叫端在 splice 之後直接檢查這些既有內容的 `.position` 欄位，會看到從 `nil`
+  變成一個具體正整數；但序列化順序本身不變（只是把原本靠隱含順序決定的東西變成
+  顯式數值）。**已知限制**：`Paragraph.footnoteIds`／`endnoteIds`（透過
+  `insertFootnote`／`insertEndnote` 設定）不是這 13 種依位置排序的內容之一、沒有
+  `position` 欄位可以賦值，`.atEnd` 因此**不保證**排在既有腳註／尾註參照之後——
+  詳見 spec.md 對應 Scope note 與實作報告的殘留風險段落。
+
+- **`spliceParagraphOMath` 對「真的對應不到來源 Run」的公式，行為由「靜默插到最後面」
+  改為「丟出 `OMathSpliceError.contextAnchorNotFound`」**（#125）。過去這種情況因為
+  命名空間比對的缺陷會被誤判成「對應不到」，因此靜默發生、呼叫端從未見過對應的錯誤；
+  修正比對邏輯後，這類誤判在絕大多數情況下已經不會再發生（公式能正確對應回來源），
+  但若真的遇到公式與 Run 對應失敗的邊界情況，呼叫端現在會收到明確錯誤而非過去那種
+  「呼叫成功但公式位置全部跑掉」的結果。
+
+- **`spliceOMath`／`spliceParagraphOMath` 新建的公式 Run，其記憶體內部承載方式改變**
+  （#117）。呼叫這兩個 API 後、**存檔重讀之前**，若你的程式直接檢查剛建立的公式 Run，
+  過去會讀到 `Run.rawXML` 非 nil；現在 `Run.rawXML` 為 nil，公式改放在
+  `Run.rawElements`（`RawElement(name: "oMath" 或 "oMathPara", xml: ...)`）。這只影響
+  **存檔前、記憶體內**直接讀 `rawXML` 的程式；一旦呼叫 `DocxWriter.write` 存檔、再用
+  `DocxReader.read` 讀回，公式一律回到讀取器慣用的 `Run.rawXML` 表示，與這次修改前後
+  完全一致。若你的程式只在存檔重讀後檢查內容（一般用法），這個改變不可見。
+
+- `DocxWriter.write`／`writeData` 遇到巢狀超過 10 層的表格，改為在寫出任何位元組之前丟出 `WordError.nestedTooDeep(depth:max:)`（#196）。過去會靜默略過多出的層並回報成功。讀取端上限是 5 層，只有直接用公開 API 建構超過 10 層結構的呼叫端會遇到。
+
+- 讀入內容控制項（`<w:sdt>`）巢狀超過 5 層的文件，改為丟出 `WordError.invalidDocx`（#55），與表格的讀取深度上限一致。一般文件的內容控制項只有一兩層。
+
+- `Drawing.from`／`Drawing.anchorFromPixels` 標記為 deprecated（#178）：保留原簽名以維持相容，極端值改為截斷到 `Drawing.maxPositiveCoordinateEMU`（非正值截斷為 0）而不再讓行程當掉，但無法回報錯誤；新程式請改用會拋出 `ImageError.dimensionOutOfRange` 的 `Drawing.validated`／`anchorValidated`。函式庫內部的三個 `insertImage` 多載與 `WordDocument.updateImage` 已改用驗證版本，遇到非正值或超出 `ST_PositiveCoordinate` 範圍的尺寸會丟錯。
+
+## [3.18.1] - 2026-09-28
+
+### Security
+
+- **`DocxReader` 讀入 `.docx` 內嵌圖片時不再受路徑穿越攻擊影響**。過去 `word/_rels/document.xml.rels`
+  的圖片關係 `Target` 屬性會直接與解壓目錄組成路徑後讀取，沒有任何範圍檢查；只要 `Target` 帶足夠的
+  `../`（或以反覆出現的子字串製造出等效的 `../`），讀入端就會把呼叫端主機上、封裝之外的任意檔案內容
+  讀進 `document.images`，並可能經由匯出或存檔再寫出。影響範圍是所有讀入不受信任 `.docx` 的呼叫端
+  （含 che-word-mcp 的 `export_all_images` 等匯出工具）。
+- 圖片關係 `Target` 現在依 OPC（ECMA-376 Part 2 §9.3）規則正確解析：相對路徑以其所屬 `.rels` 對應
+  part 的目錄為基準（`word/_rels/document.xml.rels` 的基準是 `word/`），以 `/` 開頭者以封裝根目錄
+  為基準（不是檔案系統根）；解析、正規化並解開符號連結後，結果必須落在解壓目錄之內且是一般檔案，
+  否則不讀取。`TargetMode="External"` 一律不讀。合法但走訪上層再回到手足目錄的 Target（例如
+  `../media/image1.png`）仍可正常解析，不受影響。
+- 新增 `WordDocument.imageTargetContainmentFailures`（唯讀公開欄位）：記錄因路徑穿越、
+  `TargetMode="External"`、目標為目錄、符號連結逃逸或找不到目標而被拒絕讀取的圖片關係，
+  以關係 `Id` 為鍵。讀入本身不會因此中止，只是該圖片不會出現在 `document.images` 中。
+
+## [3.18.0] - 2026-09-28
+
+### Added
+
+- **`SectionProperties` 新增頁面框線（`<w:pgBorders>`）與欄的個別寬度／等寬／分隔線
+  （`w:equalWidth`／`w:sep`／`<w:col>`）的讀寫**（#191）。讀入含這些設定的文件後，任何無關
+  的 typed 編輯不會再讓它們消失；沒有頁面框線、欄寬相等（schema 預設）的文件輸出不變。
+
+### Fixed
+
+- **表格列（`<w:trPr>`）裡未建模的子元素（條件格式、列前後空欄、列層級儲存格間距覆寫、
+  列的追蹤修訂標記）不再被任何 typed 編輯連帶清除**（#184）。這些子元素會原樣保留並依
+  ECMA-376 schema 順序與其他列屬性一起輸出。
+- **段落與 run 自身的 rsid 屬性（`w:rsidR`／`w:rsidRPr`／`w:rsidRDefault`／`w:rsidP`）不再被
+  任何 typed 編輯連帶清除**（#185）。這些屬性是 Word 用於文件比對／合併修訂的識別碼，過去
+  一次無關的 typed 編輯就會讓整份文件的段落與 run 幾乎全數遺失這些屬性。
+- **表格儲存格底色使用 theme 色（`w:themeFill` 等）時不再被任何 typed 編輯連帶清除**
+  （#188）。讀取路徑補上與段落底色相同的六個 theme 屬性。
+- **關閉底線現在真的會關閉，不再被樣式的底線透過**（#189）。過去關閉底線（`setUnderline(false)`／`format.underline = false`）會直接移除 `<w:u>`；若段落或字元樣式本身有底線，底線會經由樣式繼承透出來，等於關閉沒有效果。現在改為寫出明確的 `<w:u w:val="none"/>` 覆蓋樣式的底線，與 3.15.0 對 `setBold(false)` 的修法一致。
+- **`DocxWriter` 不再把 styles／settings／fontTable／numbering 的關係 id 寫死成
+  `rId1`–`rId4`**（#83、#140、#149）。overlay 模式下，這四個固定身分的 part 一律優先沿用
+  來源封裝裡「同一個 relationship Type」既有的 id 與 Target（例如 python-docx 或其他工具
+  把 styles 編在 `rId9`、fontTable 編在 `rId11`），只有來源沒有該 part 時才配新 id；配新 id
+  時會避開文件裡任何既有的 id（包含 headers／footers／images／hyperlinks 與來源封裝其他
+  relationship），不再無條件套用歷史上的 `rId1`／`rId2`／`rId3`／`rId4`。三個具體後果：
+  來源用非標準 id 編號這四個 part 時，舊版會把它們錯誤地丟棄或與其他 relationship 互換（症狀
+  是 `numbering.xml` 憑空消失、或 styles／settings 的 Target 互相對調）；一份合法封裝若把
+  `rId1` 用在圖片，舊版一律拒絕存檔（`WordError.invalidDocx` 具名指向 #140），現在能正常存檔；
+  依「先插入圖片、再建立編號定義」的一般操作順序，圖片與 numbering 的固定插槽在寫出時
+  搶用同一個 id 導致存檔失敗，現在也已排除。這四個 part 本來就只靠 relationship Type
+  被 Word 找到（`word/document.xml` 內文從不用 id 參照它們），改變它們的 id 不影響其他任何
+  部分。真實 Word 產生的文件本來就把這四個 part 編在 `rId1`–`rId4`，沿用來源 id 的規則對它們
+  是恆等變換，既有的 byte-equal round-trip 測試輸出不受影響。
+- **`hasNewTypedRelationships`（決定是否要重寫 `word/_rels/document.xml.rels` 的判斷）
+  改用與 `PackageInspector` 相同、經 XML parser 解碼過的關係 id 集合比對，不再用原始文字
+  的子字串搜尋**（#142）。過去只要來源 rels 裡出現一段「看起來像宣告」的**註解**（例如
+  `<!-- Id="rId9" -->`），或關係 id 用字元／實體參照書寫（`rId&#57;`），子字串比對就會誤判
+  「這個關係已經存在」，於是新插入的圖片／頁首／頁尾／超連結關係完全不會被寫進 rels——存檔
+  仍回報成功，但該關係已靜默消失。現在改成對照解碼後的 id 集合，註解與跳脫寫法都會被正確
+  判斷為「這是新的」；若封裝裡的 rels 含有註解或跳脫寫法而導致合併本身無法安全進行，會改為
+  具名拒絕存檔（而不是像過去那樣悄悄丟掉關係）。
+- **關係合併不再對已經跳脫過的 `Type`／`Target`／`TargetMode` 值重複跳脫**（#148）。
+  overlay 模式下，來源 rels 裡未被型別模型管理的 relationship（theme／webSettings／
+  customXml 等）在合併時會原封不動地帶著原始屬性文字寫回，不再拆解成欄位後重新跳脫——
+  過去若這類欄位含有字元或實體參照（例如 `Target="a&#47;&#62;b.xml"`），每次觸發 rels
+  重寫都會多包一層 `&amp;`，跳脫層數隨儲存次數持續累加。
+- **`DocxWriter` 的輸出可以逐位元組重現**（#151）。zip entry 的修改時間改為固定值，所以帶有自身 `created`／`modified` 的文件（所有從檔案讀入的文件）不需任何設定，兩次存檔的位元組就相同。沒有時間戳的新文件，`docProps/core.xml` 預設仍記錄存檔當下的時間；需要逐位元組比對時，把新增的 `WordDocument.timestampForUnsetProperties` 設為固定值。
+
+### 升級注意
+
+- 關閉底線後的輸出多了一個 `<w:u w:val="none"/>`（#189）。依賴「關閉底線就是移除 `<w:u>`」的呼叫端或位元組比對工具會看到差異；讀回時 `underline` 為關閉。
+
+## [3.17.0] - 2026-09-28
+
+### Added
+
+- **解壓與讀取有大小上限了（#130、#157）**：`ZipHelper.unzip`／`ZipHelper.Limits` 新增單一
+  entry 上限、封裝總量上限、壓縮比上限（500×）、entry 數上限（50000）。`DocxReader.read`／
+  `PackageInspector.imageConsistencyReport`／`RawPartChannel.readAllParts` 都新增可選的
+  `limits:` 參數，未指定時沿用預設值，行為完全向下相容。宣告值與解壓後實際位元組數各擋
+  一次（央目錄可能說謊）；**新增 `ExtractionBudget` 在解壓「進行中」即時計數並中止**
+  （#157），宣告過小、實際遠大的封裝不會把整份內容先寫到磁碟才被拒絕，超出上限後最多只多寫
+  一個 16 KiB 區塊。`ZipHelper.readPart` 在讀入單一 part 前先檢查檔案大小，擋住把展開後的
+  part 整份讀進記憶體再解析所造成的 RSS 暴漲（PoC：0.56 MB 檔案膨脹到 1.7 GB RSS）。
+  `RawPartChannel.readAllParts`（`macdoc word render --verify-against`、`execute_script`／
+  `export_script` 的 `source_path` 等入口）同樣補上宣告與實際位元組數（逐區塊即時檢查）、
+  entry 數上限（#107）。
+
+  **升級注意——上限值與如何覆寫**：
+
+  | 上限 | 預設值 | 依據 |
+  |---|---|---|
+  | 單一 entry（`maximumEntryBytes`）| 512 MB | 單張未優化 300 dpi A4 點陣圖約 26 MB，約 20× 餘裕 |
+  | 封裝總量（`maximumTotalBytes`）| 4096 MB（4 GiB）| 內嵌約 200 張 300 dpi 掃描圖的論文或報告約 1–2 GB，約 2–4× 餘裕 |
+  | 壓縮比（`maximumCompressionRatio`）| 500× | 真實語料（738 份文件）最高 117.8×，4.24× 餘裕 |
+  | 單一 part 讀入記憶體（`maximumPartBytes`）| 512 MB | 與單一 entry 同值（「一個 part 不會比一個 entry 大」，非獨立量測）|
+  | entry 數（`maximumEntryCount`）| 50000 | 無語料依據，純粹餘裕判斷（真實文件通常數十到數百個 part）|
+
+  超過上限的合法大文件會被拒絕，這是代價本身，不是副作用。有理由的呼叫端可自行覆寫，三個
+  入口（`DocxReader.read(from:limits:)`、
+  `PackageInspector.imageConsistencyReport(of:/ofPackageAt:/extracting:listSubpaths:listDirectory:limits:)`、
+  `RawPartChannel.readAllParts(from:limits:)`）皆可傳入自訂的 `ZipHelper.Limits(...)`，
+  例如 `ZipHelper.Limits(maximumTotalBytes: 8 * 1024 * 1024 * 1024)`。
+
+  **上限值的依據**：738 份真實文件都是小文件，無法代表大文件的需求，所以單一 entry 與封裝
+  總量改以「內嵌大量掃描圖的論文或報告」估算：單張 300 dpi A4 未優化點陣圖約 26 MB；真實 Word
+  文件內嵌的多是壓縮後的 JPEG/PNG（單張約 5–10 MB），200 張約 1–2 GB。**真正擋住 zip bomb 的是
+  壓縮比上限**：真實圖片不會被 DEFLATE 壓出離群的高比值，而一個真的這麼大的封裝必須真的寫出
+  那麼多位元組，成本不會被放大，所以放寬總量與單一 entry 上限不會削弱這一層防護。
+
+### Fixed
+
+- **`ZipHelper.zip(_:to:)` 目的地若為既有目錄，不再遞迴刪除整棵樹**（#110）。過去
+  `fileExists(atPath:)` 只回答「這裡有東西」，不分辨是檔案還是目錄，目錄存在時同樣進入
+  刪除分支；現在改用型別感知的檢查，目的地是目錄時直接拒絕，不論該目錄底下裝了什麼。
+- **`writeAuthoringPackage` 在建立目錄或寫檔前，一律驗證 part 路徑安全**（#93）。
+  `apply(operations:)` 雖已對 `.carryPart` 路徑做過 `isSafeRelativeOOXMLPath` 檢查，但
+  `carriedParts` 是 `public internal(set)`，`SyncOrchestrator` 會直接從 Word 寫出的封裝讀出的
+  part 指派給它，這條路徑完全繞過上述檢查。現在寫入邊界本身（`writeAuthoringPackage` 的
+  `write` 內部函式）不論路徑如何進入 `carriedParts`，一律驗證安全相對路徑並額外做一次
+  標準化路徑的目錄包含檢查。
+- **`ZipHelper.unzip` 的 entry 路徑檢查改為套用 `isSafeRelativeOOXMLPath`**（#145），
+  不再是手刻的子集。舊檢查只在 `..` 這一種形狀上守住，百分號編碼跳脫
+  （`%2e%2e`、`%2f`、`%5c`）、反斜線分隔的 `..`、控制字元、超長路徑都會漏放；macOS 上這兩者
+  目前都到不了跳脫（ZIPFoundation 解壓時不解碼 `%2e`、也不把 `\` 當作路徑分隔符），
+  屬於加固而非補洞，但現在全庫只剩一份「安全相對路徑」定義，而且是較嚴格的那份。
+- **`PackageInspector` 宣告的圖片關係與 reader 實際載入的不再有落差**（#143）。
+  掃描 rels 的 `Type` 屬性時，判準從 `hasSuffix("/image")`（同時吃到 transitional 與
+  strict OOXML 兩種命名空間）改為與 reader 的 `RelationshipType.image` 精確比對（只認
+  transitional URL）；strict 命名空間的封裝過去會被 inspector 宣告成「有圖片關係」，但 reader
+  根本不會把它載入 `WordDocument.images`，造成看似存在、其實從未被讀取的幻影孤兒。
+- **`XmlTreeReaderError` 現在有 `errorDescription`**（#146）。過去這個列舉沒有
+  `LocalizedError` 實作，`DocxReader` 十餘處呼叫 `XmlTreeReader.parse` 的地方也都沒有
+  接住它，rels 引號不成對等畸形輸入會讓它原封不動地逸出到呼叫端，`String(describing:)`
+  只印得出案例名稱與一個位元組偏移量（例如 `unexpectedEOF(at: 248)`），沒有任何說明。
+  現在每個案例都補上一句人類看得懂的原因（仍保留位元組偏移量方便除錯），嵌入訊息的輸入內容
+  （非預期字元、標籤名、實體參照）一律先經過 `ZipHelper.displayName` 的跳脫與 480 字元上限——
+  這些欄位來自攻擊者可控、長度不受限的輸入。錯誤型別本身不變（既有的逐案例比對測試不受影響）。目錄 entry 帶不含 owner-write 的權限位
+  （如 0500）導致解壓中途 EACCES 的部分，3.7.0 起已由 `ZipHelper` 統一包成具名的
+  `WordError.invalidDocx`，不再逸出裸 POSIX／Cocoa 錯誤——這部分經查證確認已解決，
+  本次僅補上 `XmlTreeReaderError` 這一層。
+- **`XMLParser` 自己的解析錯誤文字，經過與封裝 entry 名稱相同的跳脫與長度上限**（#150）。
+  `RawChannelSlotSurgery` 對手術後 `word/document.xml` 做的健全性檢查，過去把
+  `parser.parserError` 原封不動地嵌進錯誤訊息；對抗性輸入可讓這段文字長達數千字元、數千行
+  （PoC：relationship id 塞 9000 個 `&#1;` 參照，讓錯誤文字膨脹到 441000 字元）。現在改走
+  `ZipHelper.displayName`，套用與封裝 entry 名稱、relationship id 相同的跳脫與 480 字元
+  上限。
+
+  同一套跳脫也套用到另外兩處把輸入內容嵌進錯誤的地方：`XMLHardeningError.invalidAttributeName`／
+  `.attributeValueTooLarge` 的屬性名稱（NameChar 規則只限字元類別、不限長度）；`DocxReader`
+  寫入公開屬性 `document.xmlTreeLoadFailures` 時改用 `error.localizedDescription`——原本的
+  `String(describing: error)` 走 Swift 對列舉關聯值的反射輸出，會繞過 `errorDescription`
+  逐字洩漏原始內容。
+
+### Known limitation
+
+- **目錄 entry 帶不含 owner-write 的權限位時，即使封裝內容完整可讀，仍會整份被拒絕**
+  （#147）。根因是 ZIPFoundation 的 `unzipItem` 會把封裝宣告的權限位套用到解壓出的目錄，
+  子項目排在該目錄 entry 之後時就會 EACCES；唯一的修法是不再整體依賴 `unzipItem`、改成
+  自行走訪並套用權限，這會重新碰觸 #137–#139 十餘輪刻意維持不動的解壓核心路徑。
+  真實 Word 文件不含這種 entry（1025 份語料 0 命中），fail-closed 本身安全，此次評估後
+  判定不值得為一個可用性問題承擔重寫解壓路徑的風險，留待專門的後續改動處理。
+
+## [3.16.2] - 2026-09-28
+
+### Fixed
+
+- **巢狀表格文件在 debug build 下存檔會讓行程因 stack 溢位當掉**（#195）。實測情境：對一份兩層巢狀表格文件的最外層儲存格編輯後存檔，debug build 3/3 次 `EXC_BAD_ACCESS`；backtrace 總共只有 29 個 frame、`Table.toXML` 只遞迴 3 層。根因不是遞迴太深，而是這條路徑上的 frame 太大：`Paragraph.toXMLSortedByPosition()`（每個從文件讀入的段落都走這條路）把十多個迴圈的區域變數擠在同一個函式，`-Onone` 下每個變數各佔一個 stack slot；`TableCell.toXML()` 又把整個 `Paragraph` 結構跨越遞迴呼叫留在 stack 上。而呼叫端（例如 che-word-mcp）的存檔跑在 Swift concurrency 的工作執行緒上，stack 只有約 512 KB，不是主執行緒的 8 MB。現在把這些函式拆成 `@inline(never)` 的小函式，跨遞迴邊界只傳已組好的字串：同一份三層文件在 debug build 下所需的最小 stack 從約 536 KB 降到 200 KB 以下，五層（讀取端上限）約 210 KB。序列化輸出位元組不變。release build 在五層以內修正前後都能正常存檔。
+- **寫出端新增巢狀深度上限 `Table.maxSerializationDepth = 10`**（#195），依「512 KB 執行緒、debug build」的實測餘裕選定，作為 stack 溢位的最後防線。
+
+### 已知限制
+
+- 超過 10 層的巢狀表格存檔時，多出的層會被略過，**不會丟錯，`DocxWriter.write` 仍回報成功**。讀取端上限是 5 層，che-word-mcp 的 `insert_nested_table` 也限制 5 層，所以只有直接用公開 API（`TableCell.nestedTables`）建構超過 10 層結構的呼叫端會碰到；改為寫入前具名失敗追蹤於 #196。
+
+## [3.16.1] - 2026-09-28
+
+### Fixed
+
+- **`setRunFormatInRange` 切出的片段前後有空白時，Word 顯示時字會黏在一起**（PsychQuant/macdoc#232）。切分 run 時，新片段的 `<w:t>` 沒有補上 `xml:space="preserve"`；原本的 `<w:t>` 空白都在中間所以不需要這個屬性，但切開之後「The 」的結尾、「 word」的開頭都有空白，Word 會忽略沒有這個屬性的前後空白，畫面變成「TheTARGETword」。現在前後有空白的片段一律帶上 `xml:space="preserve"`。以 3.16.0 發布的 macdoc binary 實跑時發現。
+
+## [3.16.0] - 2026-09-28
+
+### Added
+
+- **新操作 `Operation.setRunFormatInRange`／`OOXMLEdit.setBoldInRange`**（PsychQuant/macdoc#232）：以「段落 ElementID ＋ `substring`（可指定第幾次出現，預設第 1 次）」定位段落中的一段文字並套用格式。過去只能對單一 `<w:r>` 套格式（`setBold`／`setRunFormat`），指向段落一律失敗。
+  - 範圍邊界落在 run 中間時就地切分 run；切出的每一段保留原 run 的全部格式（含未建模的 `<w:rPr>` 子元素），只有比對到的文字被改動。邊界剛好落在 run 邊界時不切分、直接改該 run。
+  - 切分後只有第一個片段（依文件順序）保留原 run 的 ElementID，其餘片段以該次操作的 `opID` 決定性地衍生新 ID（新的公開 API `ElementID.derivedFragmentID(fromOpID:index:)`），所以文件內不會出現重複 ID，重播同一份 op-log 會得到相同的 ID。
+  - 可比對的範圍只在「簡單 run」之間：`<w:rPr>` 加上恰好一個 `<w:t>`，可另帶一個 `<w:lastRenderedPageBreak/>`（切分後只留在一個片段）。段落層級的零寬標記（`proofErr`、書籤、註解範圍、`permStart`／`permEnd`、移動範圍標記，共 11 種的封閉清單）視為透明、原位保留。插入與刪除修訂、超連結、SDT、含多個 `<w:t>` 的 run 視為邊界：比對範圍碰到它們時明確拋錯，錯誤訊息指名擋住的是哪一種，不會把兩側文字當成相鄰。`<w:del>` 裡的文字不算在可比對的文字中。
+  - 目前只實作 `bold`；`RunFormatPayload` 的其他欄位若不是 `nil` 會明確拋錯，不會靜默忽略。`value: false` 寫出明確的 `<w:b w:val="0"/>`，覆蓋樣式的粗體（與 #161 一致）。
+  - 找不到 `substring`、`substring` 為空、段落不存在時拋出帶具體原因的錯誤。
+
+### Fixed
+
+- **`ReducerError` 的錯誤原因不再在上層遺失**（PsychQuant/macdoc#232）：`ReducerError` 補上 `LocalizedError`。過去 `localizedDescription` 被橋接成通用的 NSError 訊息（「… ReducerError error 1.」），`WordDocument.apply` 包裝 reducer 失敗時只剩「error 1」，看不到真正原因（例如「setRunFormat target must be <w:r>」）。現在四種錯誤都有對應的說明文字。
+
+## [3.15.0] - 2026-09-27
+
+### Added
+
+- **測試防呆：來源不得再出現 host-absolute fixture 路徑**（#162）。新增守門測試掃描
+  `Tests/`／`Sources/`／`scripts/` 下所有 `.swift` 檔，偵測寫死的本機使用者目錄路徑；
+  找不到 repo 根目錄時測試本身會失敗（不是安靜跳過）。`V1BenchmarkTests` 與
+  `Issue66HeaderVMLProbeTests` 兩處殘留的本機路徑／專屬環境變數一併遷移到共用的
+  `TemplateFixtureGate`（`MACDOC_TEMPLATE_DIR`）。
+- **測試防呆：reader namespace 洩漏偵測邏輯收斂為共用 helper**（#152）。新增
+  `ReaderNamespaceLeakProbe`（root／snapshot／leaked 判定）與
+  `XCTestCase.readAutoClosing(from:)`——透過 `DocxReader` 開檔時自動在
+  `addTeardownBlock` 註冊 `close()`，避免測試忘記關檔而在共用的 reader 暫存命名空間
+  留下大量殘留目錄。既有三處重複實作的洩漏偵測邏輯改為呼叫共用版本。
+- **測試防呆：`macdoc` 版本落地**（#111）。`MdocxFixtureCorpusTests` 的 reverse-CLI
+  斷言（Requirement 15）改為先確認本機 `macdoc` 版本達到下限，未達下限或找不到執行
+  檔時清楚 skip 並附上「需要版本／目前版本」，不再讓過舊或缺失的 `macdoc` 顯示成
+  來源回歸或含糊的「command not found」。
+- **測試覆蓋：canonical 5-run SEQ 邊界案例**（#29、#30、#31）。補齊 `SEQ Table` 識別字、
+  19 段混合 Figure／Table 的計數累加、同段落多個 canonical SEQ、缺結尾 fldChar 的
+  截斷 span 等邊界情境。
+- **防禦性強化：canonical 5-run 解析改為逐片段掃描**（#32）。`FieldParser` 對
+  begin／instrText／separate／end 訊號的偵測不再對每個 run 先配置一份 joined
+  字串，新增大量空白 run 的防禦性效能測試。
+- **具名判別式：baked-form／canonical cached run**（#33）。`WordDocument.updateAllFields`
+  抽出 `isBakedFormCachedRun(_:)`，並新增 round-trip 前後兩種快取 run 形態的覆蓋
+  測試，避免未來 refactor 讓 canonical 快取 run 被誤判成 baked form。
+- **測試覆蓋：header／footer／footnote／endnote 容器的巢狀 SDT-表格與多實例情境**
+  （#51、#52、#53、#54）。補齊 `.contentControl` 包 `.table` 的四個容器覆蓋、
+  endnote 的 `modifiedParts` 斷言、多個 header／footnote／endnote 實例的計數器
+  累加與共用 dirty-bit 情境。
+- **段落框線／底色的 typed 模型補上 theme 色、`bar` 邊、`shadow`、`frame`**
+  （PsychQuant/ooxml-swift#179）。#176 已讓 `DocxReader` 把 `<w:pBdr>`／`<w:shd>` 讀進
+  typed 欄位，未被指派時原樣輸出來源原文；但 typed 模型本身表達不了 `themeColor`／
+  `themeTint`／`themeShade`、`shadow`、`frame`（每邊都有）、`bar` 邊，以及底色的六個
+  `theme*` 屬性，所以只要 `border`／`shading` 被指派過一次（即使設回同一個值、或只改其中
+  一邊），來源原文就被捨棄、改走 typed 輸出，這些屬性隨之消失。現在 `ParagraphBorderStyle`
+  補上 `themeColor`／`themeTint`／`themeShade`／`shadow`／`frame`，`ParagraphBorder` 補上
+  `bar`，`CellShading`（`ParagraphShading` 的底層型別）補上對應六個 `theme*` 屬性；
+  `DocxReader` 讀入、`toXML()` 依序輸出。已知限制：`CellShading` 的 theme 欄位目前只有
+  段落底色的讀取路徑（`parseParagraphShading`）會填入；表格儲存格底色（`w:tcPr/w:shd`）
+  的讀取路徑尚未涵蓋，欄位對表格一律 nil，不影響既有輸出，但也代表儲存格底色的 theme
+  屬性仍有本文件所述的同一種遺失風險（留待未來處理）。
+
+### Fixed
+
+- **執行任何 typed 編輯存檔後，其他未觸及的文字執行（run）會丟掉模型沒有欄位的 `<w:rPr>`
+  子元素**（PsychQuant/ooxml-swift#164）。`<w:bCs>`、`<w:iCs>`、`<w:vanish>`（隱藏文字）等
+  `RunProperties` 沒有對應欄位的屬性，只要文件裡任何一段落被 `updateParagraph`／`replaceText`／
+  che-word-mcp 的 `format_text` 編輯過，就會讓整份 `word/document.xml` 用 typed model 重新
+  序列化，連沒被碰到的執行也一起遭殃——`<w:vanish/>` 一旦被拿掉，隱藏文字就變成可見文字，且
+  沒有任何警告。現在 `DocxReader` 會把這些未建模的子元素原樣保留下來，存檔時照原順序放回去；
+  已知限制：目前只涵蓋直接掛在 `<w:rPr>` 下的子元素（`RawElement` 承載，同一套機制已用於
+  `Run.rawElements` 與 `ParagraphProperties.rawChildren`）。
+- **屬性值裡的換行／CR／tab 經 typed 重新序列化後寫成字面字元，下一次解析就變成空白**
+  （PsychQuant/ooxml-swift#165）。XML 1.0 規格規定：屬性值裡的字面換行等空白字元，任何
+  正規的 parser 讀回時都會正規化成單一空白；只有寫成字元參照（`&#10;`／`&#13;`／`&#9;`）才能
+  存活。`escapeXMLAttribute`（`Models/*.swift` 廣泛使用的 typed 輸出跳脫函式）、
+  `DocxWriter` 文件根標籤的屬性跳脫，以及圖片替代文字 `wp:docPr/@descr`／`name` 的跳脫，
+  都只處理 `& < > " '` 五個字元，沒有處理這三個空白字元。第一次存檔看起來沒事（原始的字元
+  參照被解碼成真正的換行，重新輸出時又寫成字面字元，位元組雖變了但內容還對），但接下來
+  只要再解析一次，該屬性值就被正規化掉、內容永久性改變。現在這三處都會把這三個字元轉成
+  字元參照。**R2 更新（獨立審查 finding F2）**：同一缺陷類別在既有程式碼的其他屬性值
+  寫出路徑一樣存在——書籤名稱（`Bookmark.escapeXML`）、註解作者／縮寫
+  （`Comment.escapeXML`）、追蹤修訂作者（`Revision.escapeXML`，`<w:ins>`／`<w:del>`／
+  `<w:moveFrom>`／`<w:moveTo>`／`<w:rPrChange>`／`<w:pPrChange>`／`<w:cellDel>`／
+  `<w:cellMerge>` 共用）、內容控制項的 `alias`／`tag`／`displayText`／`w15:val`／
+  `prefixMappings`／`xpath`／`storeItemID`（`Field.swift` 11 個各自獨立的 `escapeXML`／
+  `escapeXMLForField`）、超連結的 `tooltip`／`anchor`／自訂屬性（`Hyperlink.escapeXML`，
+  審查清單未列出、由本次 grep 盤點另外找到）、容器根標籤 xmlns（`ContainerRootTag.escapeAttr`，
+  即上一段「已知限制」點名的那個）、`DocxWriter` 的關聯 `Target` 屬性、`[Content_Types].xml`／
+  `.rels` 覆蓋層的屬性（`ContentTypesOverlay`／`RelationshipsOverlay` 的 `escape`）——全部
+  已改為委派給同一個已修好的 `escapeXMLAttribute`，不再各自維護一份只處理 `& < > " '`
+  五個字元的複本。已知限制：僅供元素文字內容跳脫、從未用於屬性值的 `escapeXML`
+  （`Footer`／`Footnote`／`Run`／`MathComponent` 等——文字節點的字面換行本身合法，不受
+  此規格條款影響）不在此次調整範圍，未強制統一以避免無關改動。
+- **`<w:sectPr>` 自己的 rsid 屬性經 typed 重新序列化後消失**（PsychQuant/ooxml-swift#112）。
+  `w:rsidR`／`w:rsidRPr`／`w:rsidSect` 是直接掛在 `<w:sectPr>` 標籤本身的屬性（不是子元素），
+  過去讀取時完全沒被看到，任何一次分節重新序列化都會讓它們消失。對排版沒有影響，但 Word
+  的文件比較／合併功能靠這些屬性辨認修訂工作階段，遺失代表這份出處資訊回不來。現在
+  `SectionProperties.rsidAttributes` 原樣保留 `<w:sectPr>` 自身所有 `rsid*` 屬性
+  （涵蓋整個 `AG_SectPrAttributes` 群組，不只issue原本點名的三個），`toXML()`／
+  `toSectionBreakXML()` 依固定順序寫回開頭標籤。已知限制：段落／文字執行／表格列層級
+  也各自有自己的 rsid 屬性家族（`w:rsidP`、`w:rsidR`、`w:rsidRPr`、`w:rsidTr` 等），一樣會
+  在 typed 重新序列化時消失，本次修法範圍僅止於 `sectPr`；已在真實文件上量到編輯前後
+  幾乎全數消失（`w:rsidR` 168→1、`w:rsidRPr` 257→1，見 PsychQuant/ooxml-swift#185），
+  追蹤留待該張 issue 處理。
+- **Tree-backed Edit API 的 `setBold(false)` 直接刪掉 `<w:b>`，讓套用了粗體樣式的段落／文字
+  執行沒辦法真正取消粗體**（PsychQuant/ooxml-swift#161）。`OperationReducer.setBooleanRunProperty`
+  對 `enabled == false` 呼叫的是刪除元素，而不是寫明確關閉值；對繼承自 Heading 或粗體字元樣式
+  的文字執行來說，刪掉 `<w:b>` 反而讓它重新繼承樣式的粗體，`setBold(false)` 在最需要生效的
+  情況下變成沒有作用。現在改成寫 `<w:b w:val="0"/>`（明確關閉），與 #115 替 `RunProperties.toXML()`
+  訂下的慣例一致；重新開啟時（`enabled == true`）會清掉先前留下的 `w:val="0"`，避免殘留互相
+  矛盾的屬性。同一函式也管 `setItalic`，一併受益。
+- **`updateCell` 對含多個段落的儲存格，只保留第一段，其餘段落靜默丟失**
+  （PsychQuant/ooxml-swift#182）。呼叫端只想更新格子文字，`updateCell` 卻把整個
+  `paragraphs` 陣列換成單一新段落，同格其餘段落連同格式一起消失，同時照常回報成功。
+  決定採用 issue 討論的選項 A：`updateCell` 只改寫第一段（索引 0），其餘段落原樣保留；
+  需要定址特定段落請改用 `updateCellParagraph`（che-word-mcp#194）。此決定同時記在
+  `updateCell` 的 doc comment 裡。
+- **含巢狀表格的儲存格，每經一次 typed 重新序列化就多長一個空段落，沒有上限**
+  （PsychQuant/ooxml-swift#155）。`TableCell.toXML()` 只要儲存格有巢狀表格就無條件在
+  表格後補一個空段落——註解寫「缺的時候才補」，程式碼其實從不檢查。因為 model 不記錄段落與
+  巢狀表格的相對順序（`paragraphs` 一律排在 `nestedTables` 之前輸出），來源裡表格後面那個
+  OOXML 規格要求的空段落，被讀成一個普通的「表格前」段落，於是每存一次檔，就把它留在原地、
+  再無條件多補一個——如此往復，不受限制地長下去。現在如果儲存格最後一個段落沒有任何
+  run，就重複使用它作為表格後的段落（搬到巢狀表格之後），不再留在原地又另外新增，讓重複
+  存檔具備冪等性。已知限制：這是局部修法，不是本族問題（#133／#129）需要的架構修正——如果
+  剛好有一個「沒有 run 但帶特定格式」的段落原本刻意放在表格前的最後一個位置，會被搬到表格
+  後面，這個取捨是 issue 本身認可的範圍。
+
+## [3.14.0] - 2026-09-27
+
+### Fixed
+
+- **表格編輯後存檔，未觸及的列/格會靜默丟格式**（PsychQuant/che-word-mcp#185、PsychQuant/che-word-mcp#224）。
+  `DocxWriter` 只要文件裡任何一個 typed 編輯把 `word/document.xml` 標記 dirty，就會用 typed model
+  重新序列化**整份**文件；typed model 對某些既有 XML 讀不進來或沒有欄位可放的內容，因此從**所有**
+  未觸及的表格一起消失，不只是被編輯的那一格——這正是三張 issue 都描述的「零編輯 round-trip 沒事、
+  一編輯就全域遭殃」的共同放大機制：
+  - **垂直合併續格 `<w:vMerge/>`（無 `w:val`）讀不進來**（che-word-mcp#185）。OOXML 允許省略 `w:val`
+    表示 continuation（ECMA-376 Part 1 對 `w:vMerge` 的定義），是 Word／python-docx 產生續格最常見的寫法，但
+    `DocxReader.parseTableCellProperties` 原本要求 `w:val` 存在才設定 `verticalMerge`，讀不到就當
+    `nil`，整份重寫時把續格從所有列一起剝掉。現在讀入時把無 `w:val` 的 `<w:vMerge/>` 視為
+    `.continue`；寫出時 `.continue` 一律輸出裸 `<w:vMerge/>`（不帶 `w:val`），貼近真實文件的來源
+    字節，`.restart` 維持既有的顯式 `w:val="restart"`。
+    **位元組變動（照實揭露）**：來源若以明確的 `w:val="continue"` 寫續格，任何其他 typed 編輯觸發整份重寫後，該格會被寫成裸 `<w:vMerge/>`。兩者在規格上語意相同，但檔案位元組會改變；Word 產生的文件本來就用裸形式，不受影響。
+  - **`update_cell` 對空段落（無 run）的 cell 丟掉既有 `pPr`**（che-word-mcp#224a）。官方表單裡待填寫
+    的欄位常是「無 run 但仍帶 `pPr`」的段落（樣式、精確行距、對齊、東亞字型預設），`updateCell` 原本
+    直接用 `Paragraph(text:)` 建一個全新段落蓋掉整個 `paragraphs` 陣列，連 `pPr` 一起丟棄。現在比照
+    `updateCellParagraph`（che-word-mcp#194）已驗證的做法：就地改既有段落的 `.runs`，`.properties` 原樣保留。已知限制：多段落儲存格經 `updateCell` 仍只保留第一段（v3.13.0 就存在，追蹤於 PsychQuant/ooxml-swift#182）。
+  - **表格列屬性 `<w:trPr>` 沒有 `jc` 欄位、`heightRule` 為 `nil` 時被無中生有補上 `w:hRule="auto"`**
+    （che-word-mcp#224b）。`TableRowProperties` 原本沒有欄位能放列級水平對齊（`<w:trPr><w:jc>`），讀寫
+    兩端都直接漏掉；`TableRow.toXML()` 把「來源沒有 `w:hRule`」跟「明確要 auto」混為一談，任何原本沒寫
+    `w:hRule` 的 `<w:trHeight>` 存檔後都會被加上該屬性。現在補上 `justification: Alignment?`（讀寫皆
+    支援，沿用 `TableProperties.alignment` 已在用的列舉），且 `heightRule == nil` 時不再輸出 `w:hRule`
+    （OOXML 對該屬性的規格預設值本來就是 `auto`，語意不變）。順手修：稽核 `CT_TrPrBase` 時發現
+    `<w:hidden/>` 跟既有 `isHeader`／`cantSplit` 同形狀（純布林旗標），一併補上；`cnfStyle`、`divId`、
+    `gridBefore`／`gridAfter`、`wBefore`／`wAfter`、`tblCellSpacing`、`ins`／`del`／`trPrChange` 等其餘
+    `CT_TrPrBase` 子元素仍是已知缺口，留待未來處理。
+
+## [3.13.0] - 2026-09-25
+
+### Fixed
+
+- **`w:pPr` 子元素依 ECMA-376 `CT_PPr` schema 順序輸出**（PsychQuant/ooxml-swift#175）。`ParagraphProperties.toXML()`
+  過去以固定、非 schema 的順序輸出（pStyle → numPr → jc → spacing → ind → keepNext → … → rawChildren → rPr），
+  `jc` 寫在 `spacing`／`ind` 之前、#168 的 `rawChildren` 一律擠在 typed 欄位之後。現在 typed 欄位與 `rawChildren`
+  依元素名稱排進同一張 `CT_PPr` 位置表（ISO/IEC 29500-4 transitional `wml.xsd`，與 python-docx `CT_PPr._tag_seq`
+  核對）；來源本來是 schema 順序、且每個 typed 元素的屬性都在 typed 模型表達範圍內的段落，typed 重新序列化後
+  pPr 逐位元組等於來源（typed 元素本身丟屬性的既有缺口——例如 `w:ind` 的 `w:firstLineChars`、`w:spacing` 的
+  `w:beforeLines`——不在本次範圍）。表外子元素（`w14:`／`w15:` 擴充、
+  `mc:AlternateContent`、與 schema 同名但不同命名空間的 `w14:jc`）的規則：讀進來的，以元素身分（XML 相等、依序
+  對應）找回讀取時記下的錨點，緊接在來源中前一個 schema 已知兄弟的位置之後、沒有前一個就放最前——呼叫端之後增刪
+  `rawChildren` 或移除錨點元素都不會讓它移動；沒有讀取紀錄的（呼叫端自組或新加入）`mc:AlternateContent` 佔它
+  `mc:Choice`／`mc:Fallback` 第一個 `w:` 子元素的位置（經 MCE 處理後仍是合法順序），其他則以 `rawChildren`
+  陣列中的前一個 schema 已知元素為錨、沒有就放最前。同時：
+  `ParagraphBorder.toXML()` 改依 `CT_PBdr` 順序（top, left, bottom, right, between）；reader 的 raw 捕捉改以
+  qualified name 判斷是否為已建模元素（`w14:jc` 過去被當成 `w:jc` 丟掉）、並以自閉合寫法保存空元素。
+  **輸出位元組會改變**：typed 重新序列化的 pPr 子元素順序不同（語意不變）。`Issue168PPrRawChildrenTests`
+  一處期望值隨之由來源順序改為 schema 順序。見 `PPrSchemaOrderTests`。
+
+- **段落框線（`w:pBdr`）與網底（`w:shd`）讀進 typed 欄位，typed 重新序列化不再遺失**（PsychQuant/ooxml-swift#176）。
+  `DocxReader.parseParagraphProperties` 過去從未讀這兩個元素，#168 的 raw 捕捉又刻意排除它們，所以任何觸發
+  `markTypedDirty("word/document.xml")` 的 typed 編輯都讓**整份文件**的段落框線與網底消失（樣式的 pPr 同理）。
+  現在讀進 `ParagraphProperties.border` / `.shading`。typed 模型表達不了來源的全部內容（沒有 theme 色、
+  themeTint／Shade、shadow、frame、`bar` 邊，`ParagraphBorderType`／`ShadingPattern` 只涵蓋少數值），所以
+  同時保存來源原文：讀取後**沒被指派過**就原樣輸出原文（每個屬性都在）；任何指派（setter、直接指派、
+  `merge(with:)` 取用呼叫端自組的值）都清掉原文、改走 typed 輸出——即使新值剛好等於有損的投影（例如來源
+  `pct10` 投影成 `pattern: nil`，`setParagraphShading` 省略 pattern 時仍會輸出 `clear`）；設成 nil 就不輸出。
+  不會把「整個遺失」換成「部分遺失」。兩者仍留在 raw 捕捉的排除集合，setter 之後只有
+  一份。投影規則：來源有元素就是非 nil；邊的 `w:val` 對不上 enum 則該邊不投影；缺席的 `color` → "auto"、
+  `space` → 0、`sz` → 0，`w:shd` 缺 `fill` → "auto"、`val` 對不上 enum → `pattern` 為 nil。
+  **行為改變**（下游可見）：
+  - 讀進來的段落 `border`／`shading` 不再永遠是 nil；讀出 typed 值、改一個欄位再寫回（read-modify-write）會走
+    typed 輸出，typed 表達不了的屬性在這條路上不保留（讓 typed 模型能表達這些屬性，追蹤於 PsychQuant/ooxml-swift#179）。
+  - **`ParagraphProperties` 的 `==` 語意改變**：它現在包含 internal 的來源原文（`sourceBorder`／`sourceShading`，
+    以及 #175 的表外子元素錨點），所以讀進來、帶框線／網底（或表外子元素）的段落，與呼叫端自組、typed 值相同的
+    段落不再 `==`；`Paragraph` 的 `==` 因為比較 `properties` 也跟著改變。讀進來的段落彼此比較、以及經
+    輸出再讀回的比較仍然相等。以 `==` 判斷「格式是否相同」的下游程式要注意（本 repo 與 che-word-mcp、
+    md-to-word、html-to-word 已盤點，沒有受影響的用法）。
+  - word-to-md-swift 的 `MetadataCollector`（`hasBorder`／`hasShading`）現在會為讀進來的文件輸出段落框線與網底
+    metadata（以前永遠沒有）；只有投影不了的邊（例如只有 `bar`）的 pBdr 會輸出全空的 `ParagraphBorderMeta`。
+  見 `PPrBorderShadingReadTests`。
+
+### Tests
+
+- **線性時間測試改以規模比例斷言，不再對絕對秒數斷言**（PsychQuant/ooxml-swift#174）。
+  `testCharacterReferenceCauseIsNamedForQuotedAndSpacedSpellingsAndStaysLinear` 的 `< 5.0 s` 在機器負載高時
+  （6.8 s、7.86 s、12.96 s）與改動無關地失敗。新增 `XCTAssertScalesLinearly`（`Tests/.../Helpers/ScalingAssertion.swift`）：
+  輸入在 n 與 4n 各建一次（不計時）、交錯各量 5 次，量**本執行緒的 CPU 時間**（`CLOCK_THREAD_CPUTIME_ID`，
+  被搶占與等待排程的時間不算）、取**最小值**（干擾只會讓時間變長），斷言比值 < 8（線性約 4、平方約 16）；4n 的
+  最小值低於 50 ms 時不判比值。會被判定的呼叫點 n 端約 100 ms。另外 7 處「其實是在宣稱線性」的秒數上限一併改成
+  比例，writer 拒絕之外另補一個讀取端（`DocxReader.read`）的比例斷言；一處「不得等到逾時」改成計數（`acquire`
+  只被呼叫一次）；一處依賴 3 秒時間窗的跨行程鎖測試改成握手（子行程持鎖直到 stdin 關閉）；兩處本質上是牆鐘時間
+  的上限（實體展開炸彈的防 hang、鎖逾時）保留並註明理由、放寬到仍能區分兩種結果的值。以暫時注入的平方時間版本
+  實測過抓得到回歸。（第一版量牆鐘時間、取中位數，獨立審查在並行負載下量到誤報，已改。）
+  thread CPU 看不到被派到其他執行緒的工作，所以斷言同時記錄 process CPU：被量的工作若跑到其他執行緒
+  （process CPU 超過 thread CPU 的 1.5 倍），直接失敗並說明原因，不用少算的 thread CPU 判定而默默通過。
+  第二輪審查把一段平方時間的工作搬到 `DispatchQueue.global()` 上執行，舊版 thread CPU 比值 4.46、照樣通過；
+  現在以「process/thread CPU 79.83」失敗。正常執行時比值是 1.00–1.01。
+
+## [3.12.0] - 2026-09-25
+
+### Added
+
+- **`ReverseExtractor.paragraphsOnly(url:slots:)`**（PsychQuant/ooxml-swift#172）。docx → paragraphs-only
+  `.mdocx.swift` 腳本（段落文字 + `pStyle`，其餘 body-level 內容一律省略）的單一函式庫實作，取代 macdoc CLI
+  `word reverse --paragraphs-only` 與 che-word-mcp `export_script(paragraphs_only: true)` 兩份各自維護、
+  依 #227 說明是逐行照抄的實作。回傳腳本文字與被略過的區塊清單，略過原因是新增的封閉 enum
+  `ReverseExtractor.OmittedBodyBlockReason`（`table` / `contentControl` / `bookmarkMarker` /
+  `rawBlockElement(name:)`，逐一對應 `BodyChild` 除 `.paragraph` 外的四個 case，無 `default` 分支）——
+  新增 case 為 minor release，改名或移除既有 case、或改變 `rawBlockElement` 的 payload 形狀為 major
+  release。不讀 oplog sidecar（呼叫端各自決定 sidecar 優先權，行為不變）。輸出對 macdoc 0.11.0 CLI 逐位元組相同
+  （見 `Issue172ParagraphsOnlyReverseTests`，含 `--slot` 情境）。
+
+### Fixed
+
+- **typed 編輯不再讓未被編輯的段落遺失未建模的 `w:pPr` 子元素**（PsychQuant/ooxml-swift#168，
+  PsychQuant/macdoc#156）。`updateCell`、`updateCellParagraph`、`insertParagraph` 等會觸發
+  `markTypedDirty("word/document.xml")` 的 API，過去會讓 `w:kinsoku`、`w:snapToGrid` 等 typed model
+  未建模的 pPr 子元素從**整份文件**的所有段落上消失，不只是被編輯的那個。`DocxReader.parseParagraphProperties`
+  現在把這類子元素捕捉進新增的 `ParagraphProperties.rawChildren`（沿用 `Run.rawElements` 的「不認得就原樣保留」
+  模式），`toXML()` 在既有 modeled 欄位之後、段落標記 `<w:rPr>` 之前原樣寫回。`w:sectPr`／`w:pPrChange`
+  刻意排除在外（各自已有獨立處理，且直接搬進這個插入點會把位置敏感的元素放錯地方）——中段落分節屬性
+  未被 reader 解析成 typed 欄位仍是既有、另外追蹤的缺口，本次不擴大範圍去修。見 `Issue168PPrRawChildrenTests`。
+
+- **`DocxReader` 依 relationship 解析格式 part 與主 part**（PsychQuant/ooxml-swift#173）。styles／theme／fontTable／
+  numbering 不再讀固定路徑，改依 `word/_rels/document.xml.rels` 的 relationship 解析實際 part，共用
+  `importOfficial`（3.11.0）的 `ProfileXML.implicitPart(of:in:)` 正規化與重複／External／結尾斜線檢查，兩條讀取路徑
+  對「哪一個 part 是 styles」終於一致。與 `importOfficial` 的差異：relationship 無法唯一解析、或指向套件內不存在的
+  part 時，回退預設路徑而不是整份文件讀取失敗。解析出的內容仍存進 canonical key，writer「發布到預設路徑、改指
+  relationship」的既有行為不變，因此讀到的內容與寫回的內容是同一份。主 part 依 `_rels/.rels` 的 officeDocument
+  relationship 決定；無法唯一解析時回退 `word/document.xml`。**行為變更**：`_rels/.rels` 明確指向其他主 part
+  時改為拒絕讀取，不再默默讀取可能過期的 `word/document.xml`。
+- **`DocxReader` 對所有 part 一致解碼，typed model 與 tree 得到相同文字**（PsychQuant/ooxml-swift#171）。過去
+  document.xml 的 typed model 依 XML 宣告解碼、tree 一律以 UTF-8 解碼；宣告與位元組不一致時兩者讀出不同文字，
+  編輯後存檔會悄悄改變 Word 看到的**未編輯**文字。現在：位元組本身是合法 UTF-8 就原樣使用（沿用 3.11.0 對
+  styles.xml 鎖住的政策）；否則依宣告真正轉碼（UTF-16 BE／LE、ISO-8859-1、Shift_JIS），其餘編碼拒絕。轉碼以純文字
+  改寫宣告，不經過 XML parser，whitespace-only 的 run 不會遺失。typed model 由同一份轉碼後的 tree 建構，套用範圍
+  涵蓋 document、numbering、settings、headers、footers、footnotes、endnotes、comments、docProps／core 與所有 rels。
+  沒被碰過的 part 仍逐位元組保留。
+
+## [3.11.0] - 2026-09-24
+
+### Changed
+
+- **格式 profile 匯入：依 relationship 讀 part、只收 UTF-8、缺少的預設值指名到欄位**（PsychQuant/macdoc#213、
+  PsychQuant/macdoc#214、PsychQuant/macdoc#212）。三項都沒有新增或變更 `DocumentFormattingProfileError` 的 case，
+  exhaustive `switch` 不受影響；改變的是 associated value 的字串與哪些範本會被拒絕，各項末尾列出。
+  - **styles／theme／fontTable 依 relationship 解析實際 part**（PsychQuant/macdoc#213）。`importOfficial` 不再讀固定路徑，
+    改讀 `word/_rels/document.xml.rels` 裡對應 relationship 指向的 part（沿用 3.10.0 的詞法正規化與同 Type 重複檢查），
+    所以 Target 指向 `word/customStyles.xml` 之類非預設 part 的範本可以匯入，預設路徑上的過期 part 不會被讀到。
+    沒有 styles relationship（含整個 rels part 不存在）丟 `missingRequiredFormatting("word/_rels/document.xml.rels 沒有 styles relationship")`；
+    relationship 指向套件內不存在的 part 丟 `missingRequiredFormatting("<Type> relationship 的 Target「…」指向不存在的 part …")`；
+    `TargetMode="External"` 丟 `invalidSnapshot`。theme 與 fontTable 沒有 relationship 時視為不存在，即使預設路徑上有
+    孤立的 part 也不讀（樣式仍引用 theme 字型時照舊以 `theme used by styles` 拒絕）。numbering 只用來決定是否拒絕、
+    不進快照，所以 relationship 指向的 part 與預設的 `word/numbering.xml` 都檢查，任何一個有編號定義就拒絕；numbering
+    relationship 同樣套用重複、結尾斜線與 External 檢查。主 part 仍固定為 `word/document.xml`（不讀 `_rels/.rels`）。
+    **套用與寫出**：writer 一律把格式 part 發布到預設路徑，並把同 Type 的每一筆 relationship 改指向它（3.10.0 的決策），
+    寫出的套件本身一致；但既有文件的格式狀態由 `DocxReader` 從固定路徑讀入，relationship 指向非預設 part 的文件在套用
+    profile 或 typed style 編輯後，會以預設路徑上的內容（或空白）為準，原本的 part 變成孤立 part。這是一般讀取器的
+    既有限制，本版未改。**相容性**：過去能匯入、現在會被拒絕的範本——沒有 styles relationship（包括只放
+    `word/styles.xml`、`word/document.xml` 而沒有 `word/_rels/document.xml.rels` 的最小合成套件，下游測試常這樣建範本；
+    這類 fixture 要補上 rels，theme 也要有對應的 relationship 才會被讀到）；formatting
+    relationship 指向不存在的 part 或 External；theme 只以孤立 part 存在而樣式引用 theme 字型；非預設路徑的 numbering
+    part 有編號定義。relationship 指向非預設 part 的範本，現在讀到的是那個 part，不再是預設路徑上的 part。
+  - **格式 profile 路徑只收 UTF-8**（PsychQuant/macdoc#214）。`importOfficial` 讀的每個 part（rels、numbering、styles、
+    document、theme、fontTable），以及快照 decode 與套用時的 XML payload，都必須是合法的 UTF-8（可帶 UTF-8 BOM、
+    不含 NUL），而且 XML 宣告沒有 `encoding` 或宣告為 `UTF-8`（不分大小寫）。宣告其他編碼（`ISO-8859-1`、
+    `Shift_JIS`、`UTF-16`…）、位元組不是合法 UTF-8，或宣告不符合 XML 1.0 的 `XMLDecl` 文法（缺 `version`、名稱不是
+    `version`／`encoding`／`standalone` 或順序不對、重複、pseudo-attribute 之間沒有空白、值不合文法）時丟
+    `invalidSnapshot`，訊息指出是哪個 part、宣告了什麼。宣告不在最前面（在註解或其他 PI 之後）、出現第二個宣告，或寫成
+    `<?XML` 也拒絕——tree reader 會把這些當一般 prolog 略過。宣告前的空白不是 XML 1.0 允許的寫法，但 tree reader 容忍，
+    這裡也容忍並照樣檢查其後的宣告。以前這些位元組一律當成 UTF-8 存進快照（不合法的位元組變成 U+FFFD），與 Word 依宣告解碼看到的文字
+    可能不同。UTF-16 維持 3.10.0 的拒絕（不擴充字元集），訊息由 `malformed XML` 改為指名編碼。3.9.0 起匯入寫出的
+    快照一律宣告 `UTF-8`，既有快照不受影響。一般的 `DocxReader` 行為不變，現況已用測試鎖住並寫進註解：
+    `word/styles.xml` 的位元組只要是合法 UTF-8 就以 UTF-8 解碼、不看宣告；`word/document.xml` 則不一致——typed model
+    由 `XMLDocument(data:)` 建立、依宣告解碼，lossless tree 以 UTF-8 解碼，未編輯的存檔逐位元組保留，編輯後的存檔把
+    宣告改寫成 `UTF-8` 而保留原位元組，Word 看到的未編輯文字因此改變。後者是鎖住的現況，不是認可的行為。
+    **相容性**：UTF-16 範本的 `invalidSnapshot` 訊息改變；任一 part 宣告非 UTF-8 編碼或含不合法 UTF-8 位元組的範本，
+    過去能匯入，現在會被拒絕。
+  - **缺少的 docDefaults 欄位指名到欄位並附修法**（PsychQuant/macdoc#212）。範本仍須明確寫出預設字級與段落預設值，
+    本 library 不代為補上 Word 的隱含預設值。`missingRequiredFormatting` 的內容由籠統的
+    `docDefaults/rPrDefault/sz and pPrDefault` 改為實際缺少的欄位：`docDefaults/rPrDefault/rPr/sz`、
+    `docDefaults/pPrDefault`，兩者都缺時以 `, ` 串接；空的 `<w:pPrDefault/>` 照舊接受（`90_template_ja.docx` 只缺字級）。
+    `errorDescription` 附上修法：在 Word 的「字型」或「段落」對話框按「設為預設值」並只套用到這份範本後存檔，或直接
+    寫入對應的 XML。字級存在但不是正整數時改丟 `invalidSnapshot`。`unsupportedNumbering` 的說明改為指出觸發條件
+    （numbering 定義或非零 numId）、第一版整份拒絕，以及可改用不含編號的範本或 `inherit`。**相容性**：比對
+    `missingRequiredFormatting("docDefaults/rPrDefault/sz and pPrDefault")` 字串的呼叫端要改比對新的欄位字串；字級無效
+    改丟 `invalidSnapshot`；`unsupportedNumbering` 的 `errorDescription` 文字改變。
+
+## [3.10.0] - 2026-09-24
+
+### Changed
+
+- **文件格式 profile、設定檔與表格 cell 段落的一批後續修正**（PsychQuant/macdoc#195、PsychQuant/macdoc#196、
+  PsychQuant/macdoc#194、PsychQuant/macdoc#204、PsychQuant/macdoc#156）。
+  - **`canonicalWordTree` 只在 root 宣告一次 `xmlns:w`**（PsychQuant/macdoc#195）。`word/styles.xml` 的每個元素先前都各自
+    帶一份 `xmlns:w` 宣告，每次開檔再 typed edit 會讓宣告數隨輪數複合成長；別名／未知 namespace 的決議邏輯與
+    `DocxReader` 替 detached `docDefaults` clone 補上 root 宣告的既有行為不變。
+  - **OPC relationship Target 改為純詞法正規化，重複 relationship 一律 fail closed**（PsychQuant/macdoc#196）。
+    `styles.xml`、`./styles.xml`、`/word/styles.xml`、`../word/styles.xml` 視為同一個 part；percent-escape 只解碼
+    RFC 3986 unreserved 字元（`%73tyles.xml` 即 `styles.xml`），其餘 escape（`%2F`、`%5C`、`%25`…）一律保留並把 hex
+    轉為大寫，所以 `a%252Fb.xml` 與 `a%2Fb.xml` 是不同 part；移除結尾的 `.`／`..` 會留下結尾斜線（`styles.xml/.` 是
+    `/word/styles.xml/`，不是 part `styles.xml`），空 segment 保留，大小寫不摺疊。不再使用會查主機檔案系統的
+    `NSString.standardizingPath`（它把 `/private/tmp` 與 `/tmp` 當成同一個 part）。main part 的 styles／theme／fontTable
+    同一 Type 指向不同 part 時丟新的 `DocumentFormattingProfileError.duplicateRelationship`，Target 解析成以 `/` 結尾的
+    路徑（不是 OPC part 名稱）時丟新的 `invalidRelationshipTarget`：`importOfficial`、
+    `applyFormattingProfile`（任何變更之前）都會檢查，兩個 writer 則共用一道寫入前檢查。**寫入端的決策**：本 library
+    保留它沒碰的內容——既不發布格式 part、也不改寫 `word/_rels/document.xml.rels` 的存檔（例如只改本文）照原樣保留
+    既有的畸形 relationship，不拒絕；只要會發布格式 part（套用 profile、typed style／theme／font 編輯）或改寫
+    relationships（typed relationship 變動、本 session 以 op 修改過的 relationship tree、Target 修復），就在寫任何 part
+    之前檢查，拒絕時來源 archive 與既有目的檔都不變；兩個 writer 都依自己實際發布的 rels 判斷（carried bytes 視為
+    未改寫）。Target 修復會把同 Type 的每一筆等價註冊都改指向發布的 part（保留每筆註冊與 Id，不去重），修復後的最終
+    集合寫入前再驗一次。`importOfficial`、快照 decode、套用與寫出時讀的 relationship XML 都與 `DocxReader` 一致拒絕
+    DOCTYPE。section 快照接受 ECMA-376 的 `sectPr/type` 與 `pgSz/@code`（真實範本 `90_template_ja.docx` 的最終
+    section 兩者都有）。另補上 UTF-16 四種 BOM／位元組序、BOM 與編碼宣告不一致、四軸 `rFonts` 字型中立的回歸矩陣。
+  - **匯入上限、權限與快照維護**（PsychQuant/macdoc#194）。`importOfficial` 的 4 MiB 上限改以實際解壓出的位元組計算
+    （ZIP metadata 謊報大小也擋得住）。`DocumentProfileStore` 的 profiles 目錄為 0700，快照與 `config.json` 一律 0600、
+    不受 umask 影響；快照維持不覆寫既有檔名（含 symlink）。`resolve` 找不到快照檔時丟新的
+    `DocumentProfileStoreError.snapshotFileMissing`，且在設定檔鎖內讀參照與快照，不會與快照清理競爭。設定目錄不可寫
+    時不取鎖直接讀——這只是 best effort、不保證無競爭，快照消失時會重讀參照並重試一次。新增
+    `garbageCollectOfficialSnapshots(dryRun:)`，只列出／刪除未被目前 `officialSnapshot` 參照的 `profiles/official-*.json`。信任邊界為單一使用者的 `~/.config`，不是多租戶環境。
+  - **`config.json` 跨程序鎖**（PsychQuant/macdoc#204）。`DocumentProfileStore` 的寫入（`setDefaultProfile`、
+    `importOfficial`、快照清理）與 pdf-to-latex-swift 的 `AIConfig.save` 採用同一套協定：`<config>.lock`、
+    `flock(LOCK_EX|LOCK_NB)` 只在競爭（EWOULDBLOCK／EAGAIN）時每 50 ms 輪詢、EINTR 立即重試，其他 errno 立即丟出，
+    5 秒預算以單調時鐘計、逾時丟新的 `DocumentProfileStoreError.configLockTimeout`；鎖檔 `fchmod` 失敗時帶 errno 丟出。
+    鎖涵蓋整段 read → merge → 原子寫入，鎖檔 0600 且永不刪除。兩邊實作必須保持一致；另以 perl 的 `flock` 在獨立程序
+    持鎖驗證跨程序互斥。
+  - **表格 cell 段落級定址**（PsychQuant/macdoc#156）。新增 `WordDocument.cellParagraphTexts(tableIndex:row:col:)` 與
+    `updateCellParagraph(tableIndex:row:col:paragraphIndex:text:)`：只改寫 cell 內指定的段落，沿用原第一個 run 的
+    格式，段落中 typed model 認得的 pPr 與同格其他段落不動；座標在任何寫入前檢查。多段落 cell 不再只能整格覆寫或全域
+    取代。未建模的 pPr 子元素（如 `w:kinsoku`）在 typed 寫入時會從整份文件消失，屬既有限制，見 #168。
+  - **相容性（對 exhaustive `switch` 是 source-breaking）**：`DocumentFormattingProfileError` 新增 `duplicateRelationship`
+    與 `invalidRelationshipTarget`，`DocumentProfileStoreError` 新增 `snapshotFileMissing` 與 `configLockTimeout`；
+    對這兩個 enum 做 exhaustive `switch`
+    （沒有 `default`）的呼叫端會編譯失敗，必須補上新 case。`DocumentProfileStoreError` 改為 `Equatable`。
+    `importOfficial` 現在會拒絕 `word/_rels/document.xml.rels` 格式錯誤、含 DOCTYPE 或含重複 implicit relationship 的範本；
+    會發布格式 part 或改寫 relationships 的存檔也會拒絕這類畸形套件。
+
+## [3.9.0] - 2026-09-24
+
+### Added
+
+- **文件格式 profile：安全的範本格式快照與明確的繼承模式**（#158；PsychQuant/macdoc#185）。
+  - `DocumentFormattingProfile` 有兩種 `Kind`：`inherit` 沿用文件本身的格式；`official` 套用從官方範本匯入的快照
+    （`importOfficial(from:)`）。
+  - 快照只收 styles、section、theme、fonts 四類 XML，匯入時經允許清單與 namespace-aware 驗證。
+  - 帶 `schemaVersion`，原範本只讀不寫。
+  - 不支援的 styles 編碼在 XML 解析之前就拒絕。
+  - v1 明確拒絕帶實際 numbering 的範本。
+- **`WordDocument.applyFormattingProfile(_:)`**：須明確指定 `DocumentFormattingContext`（`newDocument` / `existingDocument`），
+  不會隱式讀取使用者設定。
+  - 一般 writer 與 authoring writer 都同步持久狀態，保留目標文件的 styles、頁首頁尾與 UTF-16 附屬 part。
+  - `ScriptPipelineExecute` 在驗證與發布之前套用 profile。
+- **`effectiveThemeData()`**：讀取端與 writer 共用同一個有效 theme 來源。套用 profile 之後再做 theme、typed 或 carry 修改，
+  都不會被舊 theme 蓋掉。
+- **`DocumentProfileStore`**：以明確的 `configURL` 保存預設 profile 與 official 快照，供 macdoc CLI 與 che-word-mcp 共用。
+  `resolve` 以呼叫端明確指定者優先；既有文件沒有指定時回傳 `nil`、不讀設定檔；只有新文件才退回設定檔的預設 profile。
+  `importOfficial(from:)` 先寫出完整的新快照檔、再更新參照，不改使用者的預設選擇。
+- 繁體中文字型序列化為 `DFKai-SB`；Mac Word 實際匯出確認顯示為標楷體。
+
+### Fixed
+
+- **raw-channel slot 填入空白段落時，run 繼承段落標記的 rPr**（PsychQuant/macdoc#199）。官方表單的待填欄位通常是只有
+  `<w:pPr>`、沒有任何 run 的段落；先前坍縮出來的 run 沒有 `<w:rPr>`，Word 因此套用 docDefaults，填入的文字落在
+  新細明體／Times New Roman，而不是表單的標楷體。現在段落裡一個 run 都沒有時，改用段落標記的 `<w:pPr><w:rPr>`，
+  與 Word 在空段落打字的行為一致；已有 run 的段落維持「文字最長的 run」規則。段落標記的 `w:ins`／`w:del`／
+  `w:moveFrom`／`w:moveTo` 與 `w:rPrChange` 描述的是段落標記本身，不會複製到 run 上。
+
+## [3.8.0] - 2026-09-23
+
+### Added
+
+- **Op-level slot 支援多 run 段落**（#131 in PsychQuant/macdoc, PR #92）。3.7.0 只接受最後一次 `setRuns` 恰好一個 run
+  的段落；把多 run 段落指定為 slot 會拋 `TranscodeError.slotDesignationFailure`（reason 含 `needs a single-run setRuns`），
+  而真實範本（90_template_ja 的題名與本文）的格式化段落幾乎都是多 run。現在 slot 預設值是最後一次 `setRuns` 各 run 文字
+  依序串接的結果；以預設值執行時 run 的切分原封不動，重建結果仍 byte-equal。呼叫端給了不同文字時，每個 run 與其格式欄位
+  都保留，新文字放進一個 carrier run、其餘 run 的文字清空；新文字首尾有 XML 空白時 carrier 加上 `xml:space="preserve"`。
+  所有 run 文字皆空的段落仍然拋 `slotDesignationFailure`。**限制**：carrier 固定是第一個文字不全為空白的 run（沒有就取第一個
+  非空 run，再沒有就取第一個 run），替換後的文字一律套用它的格式，呼叫端無法指定別的 run。
+
+### Fixed
+
+- **`bold` / `italic` / `strikethrough` / `noProof` 分得出「沒寫」「開」「明確關」三種狀態**（#115；PsychQuant/macdoc#173、#174）。
+  過去這四個 on/off 屬性只有一個 `Bool`：`<w:b w:val="0"/>` 讀進來是 true，於是任何觸發 typed 重寫的存檔，都會把**沒被動到的**
+  run 改成粗體；反過來，`RunProperties()` patch 裡的 `bold = false` 在 `merge` 時被當成「沒寫」，無法取消既有粗體。現在：
+  - reader 依 ST_OnOff 解析 `w:val`：`0` / `false` / `off` 為關，省略或 `1` / `true` / `on` 為開。非標準的 `no` **維持 3.7.0 的讀法（關）**；
+    其他無法辨識的值與過去一樣讀成開。
+  - writer 對明確關輸出 `<w:b w:val="0"/>`，不再塌成缺席或裸 `<w:b/>`；`merge`、`rPrChange` 的 previous format、tree-backed append
+    與 run payload 這四條平行路徑都保留明確關。`merge` 同理區分底線：patch 明確賦值 `underline = nil` 會移除既有底線，沒賦值則不動。
+    reader 只在認得的樣式與明確的 `w:val="none"` 時才設定底線；`UnderlineType` 沒有的 ST_Underline 值（`wavyDouble`、
+    `dottedHeavy` 等）與 3.7.0 一樣維持未指定——若也當成明確指定，編輯過的段落會把它寫成 `w:val="none"`，連樣式帶來的底線一起取消。
+  - 同一套解析也用於 `styles.xml` 裡樣式的 `rPr`：樣式的 `<w:b w:val="0"/>` 過去同樣讀成粗體，樣式經 typed 重寫（例如 `updateStyle`）後變成 `<w:b/>`；現在一併修正。
+  - `rPr`、`t` 與上述四個元素改以 namespace URI 辨識，不再只認字面的 `w:` 前綴。以前別的前綴（例如 `x:` 綁到 WordprocessingML）
+    的 run，其 `rPr` 與文字會**靜默消失**——typed 查找找不到，raw 保留又依 local name 把它們當成已處理而跳過。`rPr` 內其他子元素
+    （`sz`、`color`、`rFonts` 等）仍只認 `w:`，這個既有不對稱不在本次範圍。
+- **追蹤修訂的 `rPrChange` 改用與 run 相同的 `rPr` 輸出**。舊版另寫了一套只含粗體、斜體、底線、顏色、字級、字型六項的輸出，
+  其餘屬性（樣式、四軸字型、刪除線、highlight、上下標、字距、語言等）在「修改前格式」裡一律消失；字級還被多乘一次 2
+  （`fontSize` 本來就是半點），12pt 記成 24pt。現在修改前格式是完整的 `rPr`，字級正確。
+- **`ScriptExporter.quote()` 正確跳脫 CRLF**（#131 in PsychQuant/macdoc, PR #92）。Swift 把 `"\r\n"` 視為單一
+  `Character`，它既不等於 `"\r"` 也不等於 `"\n"`，所以舊版逐 `Character` 的 `switch` 把 CR LF 原樣寫進字串字面值：slot
+  預設值或段落文字含 CRLF 時，匯出的腳本會在字面值中間斷行。現在逐 Unicode scalar 跳脫，CR 與 LF 各自輸出為 `\r`、`\n`。
+  同一個原因也讓 3.7.0 的 op-level slot 在新文字以 CRLF 開頭或結尾時漏加 `xml:space="preserve"`；邊界空白判定同樣改為逐
+  scalar 檢查。
+
+### Changed
+
+- **對這四個屬性賦值 `false` 現在是「明確關」**。公開介面仍是 `Bool`，初始化參數預設由 `false` 改為 `nil`（既有呼叫點照常編譯），
+  但 `props.bold = false` 這類賦值會讓 writer 輸出 `<w:b w:val="0"/>`，過去則什麼都不輸出。沒有套樣式的段落裡兩者顯示相同；
+  段落樣式本身是粗體時（例如 Heading），明確關會蓋過樣式——這正是本次要修的語意，但依賴 byte-level 輸出比對的下游會看到差異
+  （例如 `tex-to-docx-swift` 對每個 run 都寫 `props.bold = bold`）。要表達「不指定」，請不要賦值。
+  `underline` 同理：賦值 `nil` 是明確移除，輸出 `<w:u w:val="none"/>`（例如 `md-to-word-swift` 在 `</u>` 後以
+  `props.underline = base.underline` 還原，`base` 沒有底線時就會輸出它）。
+- `RunProperties` 的 synthesized `Equatable` 會一併比較「是否明確指定」：Bool 值相同、但一方明確關一方沒寫的兩個實例不再相等。
+- `RunPayload` 新增 `strikethrough`、`noProof` 兩個 optional 欄位；舊的 JSONL log 缺這兩個 key 時解碼為 `nil`。
+
+
+## [3.7.0] - 2026-09-08
+
+### Fixed
+
+- **`PackageInspector` 改用 `XMLParser` 掃描，不再用屬性 regex**（#137 + #138 一次改寫；cluster PR #141）。舊版用四條
+  `NSRegularExpression` 抓 `Id` / `Type` / `*:embed|link|id` 的**字面值**，於是 (a) `Id="rId&#54;"` 在 inspector 是
+  `rId&#54;`、在 `DocxReader`（NSXML）是 `rId6`，任何把兩邊放一起比的 consumer 都會誤判（#137）；(b) 註解剝除的
+  `<!--.*?-->` 對未閉合 `<!--` 二次退化，2 KB 的 .docx 就能讓呼叫端卡 35–60 s（#138）。現在：
+  - **屬性值由 parser 交付**——實體解析與屬性空白正規化（字面 TAB/CR/LF → 空格、CRLF 先折成一個 LF 再變一個空格；`&#13;`
+    這類字元參照則保留原字元）都是 libxml2 的事，不是本 library 自己實作的。`ImageRelationshipRef.id` 因此定義上等於
+    reader 讀到的字串（verify 以 14 種寫法對真實 `DocxReader` 管線端到端比對，14/14 一致）。**引用側同樣解碼**，
+    `r:embed="rId&#x36;"` 對 `Id="rId6"` 的宣告不再誤報孤兒。
+  - **元素比 local name、屬性比精確名**——`local-name()='Relationship'` 與 `attribute(forName: "Id")`，就是 `DocxReader`
+    的兩個查找。`xmlns:Id` / `r:Id` / `p:Type` 不是那個屬性（第一版 verify 抓到 local-name 比對讓 `Id` 與 `r:Id` 並存時答案
+    由字典迭代順序決定）。
+  - **註解與 CDATA 是結構不是文字**：多行註解裡的 `<Relationship>` 不再被算成宣告，CDATA 裡的 `<Relationship>` 與字面
+    `<!--` 也不再影響判定。反方向同樣改變：CDATA 裡的**引用**（`<![CDATA[<a:blip r:embed="rId4"/>]]>`）3.6.4 會算、3.7.0
+    不算——那本來就是文字。
+  - **線性位元組預檢 + 上限**（#138 的 Expected 第二條）：換掉 regex 只是把二次退化搬進 libxml2——註解裡的 `--`（XML 1.0
+    本就禁止）會走它的錯誤回復路徑，仍是 O(N²)（verify 實測 4.6 KB 的 .docx → 82 s）；單一元素的屬性數也是二次（實測 32k
+    屬性 0.3 s、加倍 ×3.5）。所以每個 part 進 parser 前先過一次線性掃描：註解內含 `--`、未閉合的註解或 CDATA、單一 start tag
+    超過 `maxAttributesPerElement`（4096）個屬性 → 該 part 直接歸入 `unparsableParts`，不進 parser。剩下的是 libxml2 對同一份
+    位元組本來的成本——包括它的 namespace 簿記，在**每個元素的 `xmlns` 宣告數**這一軸超線性（verify R3 實測 4 MB 的 .docx
+    200 元素 × 4000 xmlns → inspector 27 s、reader 63 s；R3 另一次量到 78 s，機器負載不同）；這一軸與 package 大小一樣沒有上限，兩者都是 #130。
+  - **DTD 政策單一來源**：沿用 `DocxReader.rejectDTD`（位元組級 `<!DOCTYPE` 即拒），與 reader 對同一份位元組的處置相同；不再
+    自己維護一套 delegate 級的宣告攔截（那一版對空值實體、外部實體宣告與外部子集會放行）。實體展開炸彈因此根本進不了
+    parser；外部實體另明寫 `shouldResolveExternalEntities = false`。
+  - **拒絕一個 part 的理由是封閉列舉，且 inspector 對 namespace 比 reader 寬鬆——這是刻意的**（verify R2/R3）：R2 那版寫
+    「reader 拒絕的 inspector 也拒絕」並宣稱開 namespace 處理就讓未宣告前綴成為解析錯誤；verify R3 四個 lens 證明那是假的
+    （libxml2 SAX 只記錄 `nsWellFormed`、`XMLParser.parse()` 不看它；守門測試把 `<zz:x/>` 放在根元素之後、因 extra content
+    誤過；把整個修法 revert 掉測試照綠），DA 更證明 `XMLDocument` 與 `XMLParser` 在 **12 類** namespace 錯誤上分歧、端到端
+    10 種封裝 reader 打不開而 inspector 報一致。逐類補齊等於在 delegate 裡重寫 libxml2 的 namespace 層——正是本 cluster 從
+    consumer 端拆掉的反模式。所以 3.7.0 的立場改為：**拒絕的理由只有四類**（DTD、線性預檢擋下的位元組、`XMLParser` 解析
+    失敗、元素或屬性用了 parser 沒回報宣告的前綴——沒宣告、或 `xmlns:zz=""` 綁空 URI（libxml2 對它不回報 mapping，那是
+    parser 的回報不是我們的規則）；真實 writer 唯一會產生的那一類，掃描器自己判、`abortParsing`；測試改用真實
+    `DocxReader.read` 為 oracle）；其餘 namespace 錯誤（QName 兩個冒號／尾隨冒號、預設 namespace 下的前導冒號、前綴綁不合法
+    URI、`xml` 綁錯 URI、展開後屬性重複）**明寫不模擬**，並以測試逐一釘住這條邊界（DA 的十種形狀：reader 拒；inspector 對
+    綁空 URI 的兩種拒、其餘八種收，報告的宣告與引用仍精確）。**`isConsistent` 是關於關係的陳述，不是「reader 開得起來」**——reader 自己也只對 document / header /
+    footer / footnotes / endnotes / comments 及其 rels 走 `XMLDocument`，chart / settings 走寬鬆的 tree reader，根本沒有
+    單一謂詞可對齊。**不是合法 UTF-8**
+    的 part 拒絕（UTF-16 BOM、任何壞位元組；含 NUL 的位元組串是合法 UTF-8 但不是合法 XML 1.0，同樣拒；UTF-8 BOM 接受）——這比 reader **嚴**：reader 對壞位元組以 U+FFFD 代換後
+    繼續，但含壞位元組的 id 在兩邊不可能是同一個字串，拒絕是唯一誠實的答案；巢狀超過 1024 層拒絕——鏡射 `XmlTreeReader` 的
+    上限，**且與它同法計數（自閉合元素也算一層）**（每層一個 `xmlns` 的深巢狀在 libxml2 是二次的：13.8 MB → 31 s，reader
+    15 ms 就拒）。反方向（reader 開得起來、inspector 拒）在四處是**刻意**的：屬性數上限、註解含 `--`、非合法 UTF-8
+    （reader 的 rels 路徑是 `XMLDocument`，連 UTF-16 都收）、以及掃描範圍內 reader 不解析或不會到達的 part（未引用的 header、有 rels 的
+    chart）裡的未宣告前綴——規則對每個掃到的 part 一律套用、不依 part 路由；那是成本上限與確定性規則，不是對齊。
+  - **引用要在 relationships namespace 裡**：`fake:embed="rId4"`（`fake` 綁到別的 namespace）不是引用、不能滿足宣告；前綴任意
+    但綁到 transitional 或 strict 的 relationships namespace 才算。`bodyDrawingCount` 同樣改依 namespace 判 `w:drawing`。
+  - **封裝用 reader 自己的路徑解壓，part 從檔案系統讀回**（verify R3）：R2 那版用 `lowercased()` 建大小寫不敏感索引、同名
+    第一個勝出——但檔案系統依**名字**選、索引依**封裝順序**選（`WORD/DOCUMENT.XML` 在前、`word/document.xml` 在後時，index
+    看前者、reader 讀後者，3.6.4 會報的孤兒 3.7.0-rc 反而報一致），而且 `lowercased()` 不是檔案系統的 case folding（APFS 把
+    U+017F 長 s 摺成 `s`，Swift 不會）、也不會收合 `word/_rels/./x.rels` 的 `.`。用程式碼模擬檔案系統，和下游用 regex 模擬
+    libxml2 是同一個坑。現在 `imageConsistencyReport` 呼叫 `ZipHelper.unzip`（reader 的同一個函式、同一個暫存位置），每個
+    rels 都以 OPC 位址 `<dir>/_rels/<name>.rels` **組字串交給檔案系統查**（reader 就是這樣找每一份 rels 的），所以檔案系統
+    對名字做的任何事（摺大小寫、收合 `.`、拒絕第二個落在同一檔案上的 entry）對兩邊都一樣。列出的名字**剩下的所有問題**（是不是
+    document、是不是 `<x>.xml`、上層是不是 `_rels`、是不是 `<x>.rels`）一律用**檔案 identity**（組出候選名、比 device+inode）
+    回答，不再有任何 `lowercased()` / `caseInsensitiveCompare`（verify R4 抓到 rc3 殘留三處字串摺疊：缺 part 的 rels 用後綴比對、
+    document 去重用 `caseInsensitiveCompare`、頂層拼法）。**掃描範圍回到 92befb9 的契約**：document 一定掃；其餘 `word/**/*.xml`
+    **只在它的 rels 至少宣告一條關係時**才讀（rc3 把所有 `.xml` 都讀了，rc4 只看「有沒有 rels」，一個 reader 根本不開的壞 XML
+  配一份空 rels 就能讓可讀封裝報不一致——verify R4 B2、R5 L4）；不讀的理由是「它不宣告任何關係、沒有東西要對帳」，不是
+  「reader 不讀它」——reader 讀的是被引用的 header/footer，與有沒有 rels 無關。`word/` 下每一份 owner 是 `.xml` 的 rels（`<name>.xml.rels`，`<name>` 非空——光禿的 `_rels/.xml.rels` 沒有 owner，不讀不報，#146）仍全部對帳、reader 讀不讀它都一樣，讀不到就是無定論；
+  owner 不是 `.xml` 的 rels（`vmlDrawing1.vml.rels`）不對帳，見 #144；
+    rels 存在但 part 缺席 → 宣告視為孤兒（3.6.x 判定）。**解壓失敗的封裝（同名或僅大小寫不同的重複 entry、逃逸路徑、壞成員、
+    含 symbolic-link entry）、沒有 `word/document.xml` 的封裝、解壓後目錄列舉或 stat 失敗、或無法建立檔案 identity，改為拋 `WordError.invalidDocx`**——reader 對
+    這些是 `NSCocoaError 516`／「找不到 word/document.xml」，開不了的封裝沒有一致性可言，回一份報告就是「無定論＝一致」的靜音
+    開關。`ZipHelper.unzip`（reader 與 inspector 共用）**拒絕含 symbolic-link entry 的封裝**：解出來的連結會被之後的每次讀取跟隨，
+    `word/alias.xml → document.xml` 會變成第二份 document（真實語料 0/740）。新增 `imageConsistencyReport(ofPackageAt:)` 給已在
+    磁碟上的封裝（與 `of:` 一樣讀進記憶體、寫一份私有副本再解壓，只省掉呼叫端自己讀檔）。
+  - **「讀不到」與「沒有」分開，且讀不到＝不一致；宣告兩次＝不一致**：present 但被預檢拒絕或 XML 解析失敗的 part 進 `unparsableParts`：讀不到的 `.rels`
+    不貢獻任何宣告（解析錯誤前收到的 prefix 不是清單）；讀不到的**內容 part** 則保留其 rels 的宣告在清單裡、但不貢獻引用、也不對它判孤兒
+    （未知不等於缺席）——兩者都不產生孤兒，但 **`isConsistent` 為假**。第一版 verify 證明
+    「無定論 = 通過」是攻擊者可控的靜音開關：在 `word/charts/chart1.xml` 尾端加一個 `<` 就能把真孤兒藏掉。`.rels` 存在但
+    part 缺席則維持 3.6.x 的判定（關係無人引用 → 孤兒），因為那是可知的。
+- **`RelationshipsOverlay.merge` 不再 `fatalError`**（#139）。`Dictionary(uniqueKeysWithValues:)` 對重複 relationship id
+  直接 trap，而那些 id 來自磁碟上的檔案：一份 `word/_rels/document.xml.rels` 宣告兩次 `rId5`（或 `rId5` 與 `rId&#53;`，
+  reader 解碼後同號）就能讓整個 process 以 SIGTRAP 結束——下游實測是一個 MCP server 連同所有開啟中文件的未存編輯一起消失。
+  merge 兩個 pass 都改 first-wins、永不 trap；**裁決移到 `DocxWriter.writeDocumentRelationships`**：序列化前偵測重複 id
+  並拋 `WordError.invalidDocx`——typed model 自身重複、與 writer 固定槽 `rId1`–`rId4` 相撞（#140）、或**原始 rels 本來就宣告
+  兩次**（first-wins 會靜默丟一條並「成功」存檔）三種都拒（訊息依成因分句：model 自己帶了兩次是文件的問題；與固定槽相撞則明說文件是好的、是 writer 還不會重編號——#140；兩種成因不互斥，同一個 id 兩者都成立時兩句都印）。原始 rels 的重複用 inspector 的解碼掃描判定（`rId9` 與
+  `rId&#57;` 是同一個），且**原始 rels 讀不到、或其 id 的原始寫法 ≠ 解碼後**（字元參照、空白正規化）也拒絕——merge 用的
+  regex 索引的是原始文字，與 model 持有的解碼 id 是兩套視角，硬合會寫出重複或錯接的關係（regex 本身另立 #142）。
+  **判斷「rels 存在」看檔案存在而非字串非空**（verify R3）：R2 那版以 `!originalRelsXML.isEmpty` 當閘，零長度的 rels 檔、或
+  讀不成 UTF-8 的 rels 檔（`try? … ?? ""`）都會被當成「沒有 rels」而走 scratch 路徑——那條路把 typed model 不管的每一條關係
+  全丟掉。現在存在但讀不成 UTF-8 → 拒絕；存在但掃不出結構 → 拒絕。**regex 看不到的結構一律拒絕，由 parser 事件判定而非
+  regex**（verify R4：rc3 的 regex 對合法 PI 假陽性、對非 ASCII 前綴假陰性）：原始 rels 含 XML 註解、CDATA、processing
+  instruction、或任何帶 namespace 前綴的元素（3.6.4 會把註解裡 regex 看得見的假宣告當成活的寫進去，或把前綴元素整條丟掉；
+  真實語料 738 份 rels 零命中這四類）。id 清單不一致時**逐 id 診斷成因**（單引號、`=` 旁空白、非自閉合、字元參照／空白、
+  以及「text scan 看得到、parser 看不到」），不再列一串可能原因。觸發面比 issue 原文寬：`writeDocumentRelationships` 選 overlay
+  的條件是 `archiveTempDir != nil`，**與 `overlayMode` 旗標無關**，所以 `writeData` 對「從磁碟讀入的文件」也走這條路。
+
+### Added
+
+- `ImageConsistencyReport` 新增三個欄位（加法，既有 consumer 不受影響）：
+  - `declaredImageRelationshipRefs` — 每個 part 宣告的**全部** image relationship（宣告順序，id 已解碼；同一 id 宣告兩次就出現
+    兩次，與 `imageRelationshipCount` 同一母體）。media 檔缺失或 external target 的 relationship 永遠進不了
+    `WordDocument.images`，consumer 要把清單與封裝對帳就需要這個。
+  - `duplicateRelationshipRefs` — 同一 part 內宣告 ≥2 次的 id（任何 type，每個 id 一次）。OPC 禁止，且 writer 會拒絕序列化。
+  - `unparsableParts` — 被預檢拒絕或解析失敗的 package 路徑（`.rels` 或 part，各以自己的路徑具名；已排序）。
+  - `PackageInspector.maxAttributesPerElement`、`PackageInspector.maxElementDepth`、`ImageConsistencyReport` 的 public memberwise init。
+  - `PackageInspector.imageConsistencyReport(ofPackageAt:)`——對磁碟上的封裝檢查；與 `of:` 相同路徑（讀進記憶體、預掃、寫一份 owner-only 私有副本再解壓），只省掉呼叫端自己讀檔，峰值磁碟不變。
+  - `ZipHelper.unzip(data:)`（位元組已在手上時的公開入口）、`ZipHelper.readerNamespace`（`che-word-mcp`）與 `ZipHelper.inspectorNamespace`（`ooxml-swift-inspector`）——兩個解壓命名空間的具名常數。
+
+### Changed
+
+- `bodyDrawingCount` 數的是真正名為 `w:drawing` 的**元素**，不再是字串 `<w:drawing` 的出現次數：註解或 CDATA 裡的
+  `<w:drawing/>`、`<w:drawingSuffix/>` 這類前綴誤命中，3.6.4 各算 1、3.7.0 算 0。語意變好，但是改變。它數的仍是**所有**
+  drawing（圖表／文字方塊／SmartArt 也是 `<w:drawing>`），不可用它判斷封裝有沒有圖片。
+
+### 升級注意
+
+- **序列化的失敗集合擴大**：重複 relationship id 的文件從「trap 打死 process」變成拋 `WordError.invalidDocx`。**這個集合
+  不只是「rels 宣告兩次」**：writer 把 `rId1`–`rId4` 寫死給 styles/settings/fontTable/numbering，所以任何 header / footer /
+  image / hyperlink 佔用 `rId1`–`rId4` 的**合法** Word 文件也在裡面——verify 實測本 repo 自己的 golden fixture
+  `multi-section-document.docx`、`field-trip.docx`、`image_vml.docx` 三份，3.6.4 全部 SIGTRAP、3.7.0 具名拒絕。根治是 #140
+  （固定 part 的 id 走 allocator）。**scratch 路徑另有一種輸入從「成功」變「失敗」**：3.6.4 的 scratch writer 對同號 typed
+  rel 不 trap、直接寫出一個 `rId1` 宣告兩次、違反 OPC 的封裝；3.7.0 拒絕它。
+- **原始 rels 有九種合法寫法從「可存」變「拒存」**（verify R3/R4 逐一對照 3.6.4；這九種是逐一對照 3.6.4 確認的、不保證窮盡——verify R7 requirements 找到第十種：前綴屬性（`xmlns:Id`／`r:Id`／`data-Id`）排在真 `Id` 之前時，merge 的 text scan 曾把前者當成 `Id` 而拒存（真實語料 0／1092 份 rels 命中）；3.7.0 的 text scan（`RelationshipsOverlay`）逐屬性走訪、永不看進別的屬性值裡，與成因判定對「哪個屬性是 `Id`」同一定義（標籤名以空白／`/`／`>` 結束的 `<Relationship>` 起始標籤內——`<Relationship-2>` 兩側都不算——屬性名位置的 `Id`；text scan 只讀 `Id="…"` 這一種可讀形式，其他拼法視為「在但讀不到」而拒存；可選的 `TargetMode` 也一樣——單引號、`=` 旁空白的「在但讀不到」拒存、不再當成沒有，verify R10 DA N-DA10-1：一次合法編輯曾把外部連結靜默改成內部 part 路徑；用參照拼的 `TargetMode="Ex&#116;ernal"` 屬 #148）——這種形狀現在照常存檔（fix round 7／9）。tokenizer 與舊 regex 的差分（verify R9 requirements：80 萬次隨機查詢）有四類：(a) 別的屬性值裡的 `Id=`（舊讀到誘餌 → 新讀到真值）、(b) `<Relationship-2>`（舊當成 Relationship → 新不算）、(c) 屬性名前面是非名稱非空白字元如 `·Id`／`!Id`（舊讀到值 → 新回 nil，fail-closed；非合法 XML 名、reader 先拒，不可達）、(d) 值沒有收尾引號——值裡出現 `/>` 時標籤 regex（惰性到 `/>`）把屬性文字切在值中間。**舊側不是「讀到截斷值」**（verify R11 requirements N-R11-1 逐形狀實測）：必要屬性被切 → 整個標籤丟掉；可選／額外屬性被切 → 讀到完整但少一欄的 descriptor（`TargetMode` 被當成沒有——這正是本輪把它納入 gate 的理由）。新側一律回 nil、整個標籤不信任而拒存；四類都以 parser 為準：(a)(b)(c) 新結果與 parser 相同，(d) parser 讀得到完整的 `Target`、text scan 讀不到，所以是拒存而非讀對。(d) 的歷史另記：fix round 9 曾讓 tokenizer 回傳截斷的前綴——**fail-open，merge 寫出截斷的 `Target`、丟掉 `TargetMode`**，verify R9 logic／requirements 抓到、fix round 10 收掉）：
+  `<Relationship …></Relationship>`（非自閉合）、單引號屬性值、`Id = "…"`（`=` 兩側有空白）、任何帶前綴的元素
+  （`<pkg:Relationship>`、帶前綴的 root）、含 XML 註解、含 CDATA、含 processing instruction、**`Id="rId&#54;"`（id 用字元參照或 `&amp;` 這類實體參照
+  ——#137 issue 本文舉的那個形狀）**、**`Id` 含會被屬性正規化改寫的空白（換行／tab）**。九種都是 well-formed XML、reader 開得起來，但**不全是合法 OPC**（`Id` 是 `xsd:ID`，合法與否看**解碼後**的值：第九種解碼後帶空白、`&amp;` 解成 `&`，都不是合法的 NCName；`&#54;` 這種解成合法字元的參照則仍是合法 id——拒絕的理由是 text scan 讀不到它，不是它不合法）；3.6.4 對前四種
+  **靜默丟掉那條關係**後回報成功（只有 typed model 不管的關係會消失；model 持有的會從 model 重建），對 regex 看得見的註解、CDATA、PI 內的假宣告：
+  **非 typed-managed 型**（theme、webSettings……）的**寫成真的**進輸出（實測 `rId98→theme/ghost.xml` 進了輸出），image 這類 typed-managed 型的則被 overlay
+  當成刪除靜默丟掉——所以 3.6.4 寫出的不是「指向不存在 media 的 image 關係」，是幽靈的非 image 關係；後兩種 3.6.4 對 typed
+  model 不管的關係（如 webSettings）不會丟，只在 model 也持有同一個 id 時才會寫出兩套視角。第九種精確地說是「會被 XML 屬性正規化改寫的空白」（換行、tab、CR）——普通的單一空格 parser 與 text scan 看到的
+  一樣，不會被拒。3.7.0 具名拒絕：結構四類由 parser 事件判定、逐 id 說出成因（raw 的 `Id` 拼法——雙引號、單引號、`=` 旁空白都算——先解碼比對一次，字元或實體參照與正規化空白
+  據此具名；單引號、`=` 旁空白、非自閉合另有各自的判定；`r:Id`／`xmlns:Id`／`data-Id` 這類屬性不是 `Id`、別的屬性值裡出現的 `Id="…"` 也不是——text scan 與成因判定同一定義（fix round 7 前 text scan 會把排在前面的前綴屬性當成 `Id`、fix round 9 前會讀到 `Target='x Id="HIJACK"'` 裡的 HIJACK，見上）；成因除拼法外也會指出「標籤裡另一個屬性（如 `Type`）是單引號或帶空白，text scan 整個標籤跳過」；訊息最多列 20 個 id；
+  兩份清單等長但成員不同時訊息明說「同數、不同組」，不並列兩個相同的數字；成因判定的成本有明確上限（verify R7 codex R7-2／R7-3）：只讀 `<Relationship …>` 起始標籤裡、前面是空白的 `Id`（`data-Id`／`foo.Id`／`r:Id` 都不是），一次掃描；不含參照的拼法不動 parser（只做屬性空白正規化），含參照的拼法最多解碼 200 個、單一拼法超過 4 KB 不解碼，掃到前 20 個差異 id 都有拼法就停；成因最多 20 條、等多重集不同順序的 fallback 最多 20 對、訊息中的拼法最多顯示 120 個 scalar、渲染結果封頂 480 字（與下方錯誤訊息一段同一個上限）——verify R6 DA 抓到 R6 快照 `ba4ccbe` 對 N 個全字元參照 id 的 rels 是 O(N²)：lead 的 release probe 量到 400／800 個 = 1.0／3.9 s（DA 在自己的 APFS clone build 上量到 400／800／1600 個 = 12／50／202 s，環境不同、不可與前者串成一條曲線）；3.7.0 同一個 release probe 量到 400／800／1600／3200 個 = 13／21／39／70 ms（fix round 7 head；fix round 6 為 11／21／41／80），長度不等的兩份清單直接並列、不逐項錯配。這些文件要先用 Word 另存一次；
+  merge 用的 regex 本身是 #142。
+- **3.7.0 不擋的幾件事**（既有行為、v3.6.4 相同、不是本次的迴歸；verify R10 抓到，各開 issue 追蹤）：(1) merge 重寫 rels 時 `Type`／`Target`／`TargetMode` 的字元或實體參照會被**二次轉義**（`&amp;` → `&amp;amp;`，逐代累積、exit 0）——id 有 gate、這三欄沒有；真實語料 0／1025 走到（#148）。(2) 原始 rels 裡 **unmanaged 類型佔住 writer 的固定槽**（如 webSettings 佔 `rId3`）時，writer 自己的 fontTable relationship 不追加、靜默消失並留下孤兒 part（3／1025，#149）——升級注意那句「佔用 `rId1`–`rId4` 的合法文件會被具名拒絕」只涵蓋 typed model 認領的 id。(3) `XMLParser` 自己的錯誤文字逐字、多行、無上限進 `localizedDescription`（id 裡 9000 個 `&#1;` → 441 000 字，#150）——下方的跳脫只涵蓋 entry 名、relationship id 與姊妹屬性名。另兩件與 library 行為無關、但會誤導量測的：存檔的位元組數本來就不可重現（`docProps` 時間戳預設 `Date()`，加上 zip entry 未傳 `modificationDate`，#151），拿輸出大小當回歸 oracle 會偽陽性；測試套件自身每跑一次會在 reader 的暫存命名空間留下約 292 個目錄（測試沒有 `close()`，非 library 洩漏，#152）。
+- **inspector 對開不了的封裝改為拋錯而非回報告**：解壓失敗（重複 entry、逃逸路徑、symbolic-link entry）、沒有
+  `word/document.xml`、目錄列舉失敗 → `WordError.invalidDocx`。3.6.x 對前者回一份「一致」的報告。消費端把 throw 當拒絕即可
+  （che-word-mcp 已如此）。**reader 同步變嚴五種 entry**：`DocxReader.read` 與 inspector 共用 `ZipHelper.unzip`，對「ZIPFoundation 會解壓成 symbolic link 的
+  entry」、路徑含 `..` 成分、絕對路徑、空路徑或含 NUL 的 entry 一律先拒；解壓出的檔案一律 0600／目錄與解壓根目錄 0700（封裝自帶的 setuid／sticky／world-writable 位不再照搬；命名空間目錄以 `mkdir(0700)` 原子建立或得到 EEXIST，再以 `O_NOFOLLOW|O_DIRECTORY` 開成 fd、對 **fd** 做 `fstat` 驗 type／uid／mode（路徑不信任第二次：verify R7 codex R7-1 的「檢查後建立」race），UUID 子目錄用 `mkdirat` 建、cleanup 在建立前就 arm；私有副本用 `openat(O_CREAT|O_EXCL, 0600)` 原子建立、經 fd 寫入；symlink、檔案、他人的目錄一律拒（verify R6 security N2）。**威脅模型邊界（verify R8 security 實測）**：這些檢查擋得住預植或並行建立的異物、以及**不同的非 root uid**——前提是母暫存目錄是 per-user 0700（macOS 的 `NSTemporaryDirectory()`，忽略 `TMPDIR`，實測）或 sticky，那樣的 uid 改不了、換不掉我們的 0700 目錄；root 在任何模型之外；擋不住**同 uid** 的行程——解壓與之後的每次讀取都走路徑（ZIPFoundation 與 reader 只接受路徑，macOS 不解析 `/dev/fd/N/child`，實測），同 uid 隨時能把我們的目錄 rename 走再放 symlink（20 秒競態實測仍能導走少量解壓），但它本來就讀得到文件、也能換掉來源檔——這在模型之外，不是模型裡的洞；解壓出的項目在 walk 重設前帶封裝自己的 mode（0755／0644 取樣可見），全程位於我們的 0700 目錄內；權限重設的
+  walk 中任何列舉或 stat 失敗都是錯誤、不是部分結果）。
+- **inspector 判定收緊四處**（下列是消費端看得到的變更；Fixed 段「刻意比 reader 嚴的四處」是另一份、從 reader 對照的角度列的）：
+  (1) **掃描範圍內**的 part 讀不到 → `isConsistent == false`（3.6.4 對非 well-formed 的 part 照樣給答案；含屬性數上限與註解含
+  `--` 這兩種預檢拒絕；掃描範圍＝document ＋ 每個 rels 至少宣告一條帶 `Id` 的 `Relationship` 的 `.xml` part ＋ `word/` 下每一份 `<name>.xml.rels`，`<name>` 非空）；(2) CDATA 內的
+  引用不再算引用；(3) 不是合法 UTF-8 的 part 視為讀不到（reader 會以 U+FFFD 代換後繼續）；(4) 掃描範圍內、reader 不解析或不會
+  到達的 part（未引用的 header、有 rels 的 chart）裡的未宣告前綴也拒——規則對每個掃到的 part 一律套用；`settings.xml` 幾乎從不
+  帶自己的 rels（1025 份真實文件中 3 份），所以通常不在範圍內。消費 `isConsistent` 當 save gate 的 consumer（che-word-mcp）會對這些封裝拒絕存檔——這是
+  刻意的：全部都是「回報管道不該對讀不懂的東西說沒事」。
+- **效能：inspector 現在付的是 reader 的解壓成本，比 3.6.4 慢、不是快**（release build、740 份真實 .docx；三代在**同一輪交錯**
+  跑三回合、每檔 3 次取平均、各取三回合最小值——不同時段量測的合計可差 ±20%、中位數與單檔可差更多（verify R6 另一時段量到 3.7.0 中位數 +36%），只有同輪並列的數字可以互比）：
+
+  | | 合計 740 份 | 中位數／份 | 最慢單檔 | 24.6 MB 樣本 |
+  |---|---|---|---|---|
+  | 3.6.4 `17e9f38`（archive 直讀 + regex）| 2156 ms | 0.23 ms | 300 ms | 33 ms |
+  | rc2 `92befb9`（archive 直讀 + `lowercased()` 索引）| 1795 ms | 0.14 ms | 234 ms | 36 ms |
+  | **3.7.0**（`ZipHelper.unzip` 解壓 + 磁碟讀回）| **7247 ms** | **6.95 ms** | **300 ms** | **105 ms** |
+
+
+  每份多出的約 7 ms 是固定的解壓 IO（位元組進記憶體預掃、寫出私有副本、解出所有 part、重設權限位、掃完刪除）；rc2 那個 0.84× 是靠索引模擬檔案系統換來的，
+  verify R3 證明那個模擬本身就是靜音開關（見 Fixed）。這是 save gate 的成本（每次存檔一次），與存檔本身寫 zip 同量級；
+  兩個入口（`of:` 與 `ofPackageAt:`）都把位元組讀進記憶體、預掃、再寫一份 owner-only 的私有副本解壓；`ofPackageAt:` 只是
+  省掉呼叫端自己讀檔，不省寫出。#138 的 payload（2 KB、註解未閉合）6026 ms →
+  約 2–3 ms（含解壓與私有副本；rc2 時代不解壓是 0.2 ms）。**debug build 下數字全變**（預檢是 Swift），量測務必 `-c release`。
+- **磁碟與對抗軸的成本也要一併知道**（verify R4 security）：3.6.4 的 inspector 純記憶體、零磁碟；3.7.0 每次檢查把整份封裝解壓到
+  `FileManager.default.temporaryDirectory`（`ooxml-swift-inspector/<UUID>/`——與 reader 的 `che-word-mcp/` 命名空間分開，
+  reader 端「有沒有漏暫存目錄」的檢查不受並行 inspection 干擾（verify R5 regression：共用時兩個既有 hermetic 測試在有並行
+  inspector 工作時必然失敗）；命名空間目錄與 UUID 目錄建立時即 0700（`mkdir`／`mkdirat` 帶 mode；**既有的命名空間目錄若不是 0700 會被改成 0700**——舊版建立的 `che-word-mcp/` 預設 0755，升級後第一次讀檔就會發生，verify R7 requirements N-R7-4）、私有副本 `openat(O_CREAT|O_EXCL, 0600)` 原子建立（inode 從未以其他 mode 存在）；回傳前刪除，屬 best-effort——失敗路徑先把整棵樹改回 owner-writable 再刪（封裝把目錄 entry 存成 0300／0400／0500 時 `removeItem` 原本刪不掉、整棵樹含私有副本留在共用命名空間，verify R7 logic N-L1-R7／security S-R7-3），仍刪不掉時印到 stderr、不回報給呼叫端；兩條 walk 都用 `lstat`＋`fchmodat(AT_SYMLINK_NOFOLLOW)`，永不跟隨 link（verify R8：`chmod` 曾跟著解壓樹裡被植入的 link 改到樹外檔案的 mode）——嚴格 walk 遇到 link 或特殊檔直接拒；建立目錄就失敗時不清理也不報（沒有東西可清）；所有錯誤訊息不含任何**檔案系統**路徑（封裝內部的 entry 名稱會出現，見下；清理失敗時 stderr 那一行刻意帶路徑——那是唯一有用的地方）、描述由 errno／error code 產生而非錯誤文字（verify R8：對文字做 token 過濾會留下帶引號的路徑、又砍掉只是以 `/` 開頭的字）；封裝自帶的 entry 名稱、rels 訊息裡的每個 relationship id、以及成因訊息裡的姊妹屬性名（**只會是 merge 真正會讀的四個屬性之一**——`Id`／`Type`／`Target`／`TargetMode`；R11 DA N-DA11-3：具名任意屬性等於指認旁觀者，`xmlns:foo='urn:x'` 單獨存在根本不造成拒存，照訊息去修會拿到同一則拒存），進訊息前一律跳脫（含反斜線與反引號本身——R11 security N-S11-1：字面 `\u{202E}` 與真的 U+202E 曾渲染成同一串、無法回推；N-S11-3：id 裡的反引號能關掉訊息用來包住攻擊者文字的 code span）——判準是 Unicode 屬性、不是手寫清單：一般類別 Cc／Cf／Zl／Zp 的 scalar、以及 Default_Ignorable_Code_Point 為真的 scalar（涵蓋控制字元、U+2028／U+2029、零寬字元、雙向控制、BOM、軟連字號 U+00AD、U+061C、U+180E、變體選擇器、U+FFF9 等）——最多顯示 120 個 scalar、渲染結果封頂 480 字。**「可見文字原樣通過」只對不含不可見連接符的文字成立**——emoji 的變體選擇器與 ZWJ 屬 Cf／DI，會被跳脫（`❤️` 顯示成 `❤\u{FE0F}`），這在錯誤訊息裡是刻意的；Zs（NBSP 等）不在判準內，同形空白不區分（R11 logic N-L11-4、regression N-REG11-4）。（verify R8 security N-S8-1：entry 名裡的換行曾偽造出第二行輸出；R9 security N-S9-1／N-S9-2：parser 解出的 id 逐字進訊息可注入真換行、U+2028 對渲染端同樣是換行；R9 logic：轉義展開後「120 字」不成立；R10 requirements N-R10-2／security N-S10-3：fix round 9 的手寫清單漏掉 U+00AD／U+061C／U+180E／U+FFF9；R10 security N-S10-1：姊妹屬性名曾逐字進訊息、9000 字 1:1）；entry 名相對於解壓 root 的計算把 root 只解析一次、item 先比未解析路徑（R10 security N-S10-4：每項各解析一次 root 讓 32 000 個 entry 的走訪慢約 1.6×）；`PackageInspector` 的錯誤描述同樣由 code 產生、讀 part 失敗也包成 `invalidDocx`（R10 DA N-DA10-6：原始 `NSError` 的 `userInfo` 帶暫存路徑，`String(describing:)` 會印出來）；同 uid 競態把整棵樹 rename 走時清理不再印偽警告（verify R8 security N-S8-3：存在性檢查本身 TOCTOU，競態期間曾印 793 行帶路徑偽警告）；
+  `of:` 版本不再先寫 scratch 檔，兩個入口都寫一份私有副本），**峰值磁碟 ≈ 解壓後大小 ＋ 一份私有副本，沒有上限**——1 MB 的 zip bomb 解出 1 GB、4 MB 解出 4 GB 就吃那麼多（清理正常，殘留 0），且 `TMPDIR` 不能把它導到有配額
+  的卷。對抗性的 xmlns 密集 part（200 元素 × 4000 xmlns、4 MB）inspector 26.7 s（3.6.4 是 1.0 s，reader 63 s）。兩者都歸 #130。
+- **inspector 從純函式變成會寫暫存檔的函式**，這是 3.6.x 消費者升級最該知道的一件事。解壓政策與 reader 共用（`ZipHelper.unzip`）：
+  會解壓成 symbolic link 的 entry、含 `..` 成分、絕對路徑、空或含 NUL 路徑的 entry 一律先拒、**不解出任何 entry**——verify R4
+  security 實測 ZIPFoundation 0.9.20 對「指向 `.` 的 symlink ＋ `..` 成分」的合取擋不住（`isContained` 逐字收合、核心原地解析），
+  能在解壓目錄外建立任意路徑的檔案；3.6.4 的 **reader** 本來就有這個洞，3.7.0 一起關掉。**預掃與解壓看的是同一份不可變位元組**
+  （verify R5：先掃一次 URL、再開一次 URL 解壓，兩次開啟之間換掉來源檔就把逃逸鏈換回來）：位元組先進記憶體、以 in-memory
+  archive 預掃，再寫成 UUID 命名的私有副本解壓；`imageConsistencyReport(of: Data)` 因此不再先寫 scratch 檔。真實語料 0/740
+  含這些 entry。
+- 已知的不對稱（follow-up）：strict-namespace 的 image relationship inspector 收、reader 的 `RelationshipType.image` 只認 transitional
+  → #143。
+- **語意面 740 份真實 .docx 逐檔對照 3.6.4**：`isConsistent` / 孤兒 / 宣告 零差異、零 `unparsableParts`、零新增不可存檔
+  （9 次 SIGTRAP 變具名拒絕；738 份 rels 中零筆命中上述九種被拒形狀）。三個非語意差異：(1) `mediaEntryCount` 不再把
+  `word/media/` 這個**目錄 entry** 算進去（3.6.4 與 rc2 都算；740 份中 7 份因此少 1，那不是 media）；(2)
+  `declaredImageRelationshipRefs` 的 part 順序改為 document 先、其餘依路徑排序（同一 part 內仍是宣告順序；rc2 是封裝順序）；
+  (3) `ImageRelationshipRef.part` 對 document 一律是 `word/document.xml`（reader 的名字），其餘 part 是 `word/` 加上檔案系統列出的子路徑拼法。
+  另有一份沒有 `word/document.xml` 的封裝（主文件在 `word/document2.xml`）從「一致」變拋錯——reader 對它本來就是
+  「找不到 word/document.xml」。
+- 上限離真實資料很遠：740 份中只有 2 份含 XML 註解、零份註解內含 `--`、最寬的 start tag 37 個屬性（上限 4096）。namespace
+  處理對 1025 份真實 .docx（3590 個 part）零附帶影響（verify R3 requirements lens 實測）。
+- 大小寫等價的重複 entry、`./` 路徑成分、U+017F 這類名字，在**大小寫敏感**的暫存卷上兩邊的行為會一起改變（都開得起來、
+  都各自視為不同檔案；`word/Document.xml` 在那種卷上是另一個 part，會被當成自己的 part 掃）——這是設計：inspector 不再對名字
+  有自己的意見。唯一的例外是「哪些 part 算 `.xml` part」：inspector 問檔案系統「`<stem>.xml` 是不是同一個檔」，所以在大小寫敏感卷上
+  `word/DOCUMENT.XML` 不算 `.xml` part、不會被掃、也不進 `unparsableParts`（verify R6 security N1；出貨平台上不可達，與 #144「非 `.xml` 名字的 part 不對帳」同一類）。本機實測（macOS 27，系統卷 APFS 大小寫不敏感）`FileManager.default.temporaryDirectory` 落在系統卷、且不受
+  `TMPDIR` 影響；這是量到的現況，不是 Foundation 的保證。
+- 1500+ 個測試（含既有 #175 家族）全綠、28 個既有 env-gated skip（精確數字見 PR）。fix round 11 依 verify R10 DA 的 mutation probe 補四個守衛測試：私有副本在解壓期間一律 0600、extraction walk 不跟隨走訪中被換入的 link、writer 的 `<Relationship>` 標籤名界線（`<Relationship-2>` 誘餌不成為成因）、`decodeBudget`——四處行為本來就對，但把它們改回舊寫法時 1546 個測試全綠。
+
+## [3.6.4] - 2026-09-03
+
+### Fixed
+
+- **Graft no longer touches the document element** (PsychQuant/macdoc#175 verify R3, logic N1 —
+  a 3.6.3 regression). 3.6.3 repaired missing namespace declarations by setting attributes on the
+  root, which marked the root dirty and sent the writer down the synthesized-tree branch: a CRLF
+  prolog came out as LF and a trailing epilog was dropped on 70 of 80 real files (3.6.2 preserved
+  both). Declarations now go on the grafted `<w:p>` itself, only for prefixes the root lacks or
+  binds to a different URI (logic N2). The root, its prolog and its epilog are byte-identical after
+  a graft; the namespace-repair loop can no longer leave the tree half-modified (regression R3-4).
+
+### Corrected
+
+- The 3.6.3 entry said real Word documents "were unaffected" by the declaration repair. They were
+  not: 26 of 27 real files had `xmlns:a` / `xmlns:pic` added to their root (harmless for Word,
+  but a byte change — R3 requirements). With 3.6.4 nothing outside the grafted paragraph changes.
+- Scope of the graft, stated precisely: it applies to **`appendParagraph`** when the part is not
+  already typed-dirty — i.e. the appended image is the first typed change to `document.xml` in the
+  session. Anchored inserts (`insertParagraph(at:)`, `insertImage(at: index)` and the other
+  `InsertLocation` forms) and any earlier typed mutation still re-serialize the part from the typed
+  model, which is lossy for some real files (PsychQuant/ooxml-swift#133). The 3.6.2 entry's
+  "append-image no longer triggers that path" holds only under that condition.
+
+
+## [3.6.3] - 2026-09-03
+
+### Fixed
+
+- **Grafted paragraphs declare their namespace prefixes** (PsychQuant/macdoc#175 verify R3, codex F1).
+  3.6.2's graft parsed the paragraph under a scratch wrapper's declarations, but those declarations
+  did not travel with the node: on a document whose root declares only `xmlns:w`, the written
+  `document.xml` used undeclared `w14:` / `wp:` / `a:` / `pic:` prefixes and was not well-formed
+  (Word refuses such a file). Every prefix the grafted subtree uses is now declared on the document
+  element when missing (its open tag is re-emitted; children still blob-copy); a prefix with no
+  known URI makes the graft fall back to the typed path. Real Word documents already declare these
+  prefixes and were unaffected.
+- **`PackageInspector` nested-part path formula** (codex F5): OPC places the relationships of
+  `<dir>/<name>` at `<dir>/_rels/<name>.rels`, so `word/charts/chart1.xml` is served by
+  `word/charts/_rels/chart1.xml.rels` — 3.6.2 looked under `word/_rels/charts/…` and never found it.
+
+
+## [3.6.2] - 2026-09-03
+
+### Fixed
+
+- **Non-representable appends are grafted into the live tree instead of re-serializing
+  `word/document.xml` from the typed model** (PsychQuant/macdoc#175 verify R2). The R2 regression
+  lens A/B-tested 27 real documents with che-word-mcp's settings: 3.6.0/3.6.1's typed-dirty
+  fallback rewrote body text in 4 of them (one document lost 73 paragraphs) because the typed model
+  is lossy for real Word files. `appendParagraph` now serializes only the new paragraph, parses it
+  under the document's namespace declarations, detaches it from the scratch buffer, and inserts it
+  before `<w:sectPr>` — every other byte of the part is blob-copied. The part becomes tree-fresh;
+  if a prior typed mutation left the tree stale, the typed-dirty path is used as before. This also
+  closes the append case of #129 (tree-backed documents keep their existing drawings).
+- **Run-layer tree-backed guard**: a `Run(xmlNode:)` inside a detached paragraph exposed stub
+  properties and slipped through the whitelist (R2 logic N1) — guarded like the paragraph layer.
+- Whitelist consults `Paragraph.hasSourcePositionedChildren` in addition to the explicit list, so
+  the two cannot drift (R2 regression M4).
+- `PackageInspector`: commented-out `<Relationship>` elements are not declarations; a `>` inside a
+  quoted attribute value no longer hides the element (fail-open); nested parts
+  (`word/charts/…`, `word/diagrams/…`) are included.
+- The tree-backed known-limitation test is now `strict` (the fixture reproduces #129).
+
+
+## [3.6.1] - 2026-09-03
+
+### Fixed
+
+- **`appendParagraph` whitelist completed at the `Paragraph` layer** (PsychQuant/macdoc#175 verify R1).
+  3.6.0's `isOpPayloadRepresentable` guarded `Run`/`RunProperties` completely but missed seven
+  source-positioned `Paragraph` collections — `commentRangeMarkers`, `permissionRangeMarkers`,
+  `proofErrorMarkers`, `smartTags`, `customXmlBlocks`, `bidiOverrides`, `unrecognizedChildren`
+  (four of them carry visible run text) — plus `rFonts.cs`; each was proved lost on append by
+  probe tests. All are guarded now (typed fallback), and tree-backed paragraphs
+  (`Paragraph(xmlNode:)`, whose getters return stubs the whitelist cannot see) never take the
+  fast path. `w14:textId` and `xml:space="preserve"` are now **projected** into the op payload
+  instead of being dropped — leading/trailing whitespace on an appended paragraph no longer
+  disappears in Word.
+- **`PackageInspector` scopes relationship ids per part.** 3.6.0 read declarations from
+  `document.xml.rels` only and matched references across every `word/**.xml`, so header/footer
+  image orphans were structurally invisible and a `rId` referenced by a header could mask the
+  same `rId` orphaned in the body. Every `word/_rels/*.rels` is now compared against its own
+  part; XML comments are stripped before scanning; both quote styles and any namespace prefix
+  are accepted; `Type` is matched by exact `/image` suffix. New `orphanImageRelationshipRefs`
+  (part-qualified) is the authoritative signal; `orphanImageRelationshipIds` keeps the
+  document-part bare-id view for 3.6.0 callers. Coverage limits are stated in the doc comment.
+
+### Noted
+
+- 3.6.0's fix also covered `insertPageBreak(at: nil)` and `insertSectionBreak(at: nil)`, which
+  were silently dropped by the same projection — unreported at the time.
+- **Known limitation** (PsychQuant/ooxml-swift#129): documents opened with
+  `wireTreeBackedViews: true` lose existing `<w:drawing>` on any typed re-serialization
+  (pre-existing; `insertParagraph(at:)` triggers it on 3.5.0 too). #128 re-routed append-image
+  onto that path, so on tree-backed documents the failure changed from "new image lost" to
+  "existing images lost". che-word-mcp never enables tree-backed views and is unaffected;
+  `Issue175R2WhitelistInspectorTests` documents it as an expected failure until #129 lands.
+
+## [3.5.0] - 2026-08-27
+
+### Added
+
+- Raw-channel slot support (`// @slot-raw <name> <paraId>` grammar token,
+  PsychQuant/macdoc#171): slot designation and run-level text substitution on
+  documents whose `word/document.xml` rides the raw channel. Structure-aware
+  paraId location (only `<w:p>`-owned attributes anchor; `<w:tr>` ids and
+  text-content occurrences refuse loudly), depth-aware surgery (`w:txbxContent`
+  nesting, `w:pPrChange`/`w:rPrChange`), identity-shortcut defaults keeping
+  all-default replay byte-equal, import-time guard re-application, and
+  post-surgery well-formedness verification. New error case
+  `TranscodeError.rawSlotExecutionFailure`.
+
+## [3.4.0] - 2026-08-20
+
+### Fixed
+
+- **`<w:cols w:space>` 被固定改寫成 720**（PsychQuant/che-word-mcp#176 的殘留）。
+  `SectionProperties` 模型有欄數、沒有欄間距，而 `toXML()` 把 `w:space="720"`
+  寫成字面值 —— 於是任何使用其他間距的 section，只要 typed model 被重新序列化就會
+  被換掉，靜默發生在**完全沒碰版面的編輯**上。
+
+  透過 MCP server 在 A4 表單上實測（用原始回報的 mutation 組合：兩次 `update_cell`
+  ＋兩次 `replace_text`，然後存檔）：
+
+  ```
+  before  <w:cols w:space="425"/>
+  after   <w:cols w:num="1" w:space="720"/>
+  ```
+
+  reader 其實早就知道：它自己的 doc comment 就把「a non-720 `<w:cols w:space>`」
+  列為已知無法表達的屬性。該註解的另一半 `<w:docGrid w:type>` 已經補上，所以註解一併
+  更新，而不是留著描述一個只剩一項的缺口。
+
+  reader 現在分別讀 `w:num` 與 `w:space`。舊寫法用單一 `if let` 串在 `w:num` 上，
+  在「有間距、沒欄數」的形狀會把間距整個丟掉 —— 而被實測的那份文件正是這個形狀。
+
+  輸出的屬性順序不變、預設仍是 720，所以沒指定過間距的 section 產出逐位元組相同。
+  這點在此很要緊：writer 的 canonical form 對 transcoder 是凍結的，形狀一變，所有
+  byte-equality fixture 會跟著移動。已用一條測試釘住「預設情況仍輸出舊字串」。
+
+### 仍未修（回報者自陳無視覺影響）
+
+- `w:rsidR` / `w:rsidSect` 等 revision-save id 仍在重新序列化時遺失。#176 原文將其
+  歸類為「僅 revision-save id、無視覺影響，但屬 round-trip fidelity 損失」。
+
+## [3.3.0] - 2026-08-20
+
+### Fixed
+
+- **#106 (partial) — `resyncBodyFromDocumentTree` dropped body-level bookmark
+  markers from the typed view.** The rebuild re-typed only `<w:p>` and
+  `<w:tbl>`; everything else hit `default: continue`. Measured on a body shaped
+  `[p, bookmarkStart, bookmarkEnd, p]` — what any bookmark spanning more than
+  one paragraph produces, TOC anchors included:
+
+  ```
+  after read              ["p", "bookmarkMarker", "bookmarkMarker", "p"]
+  after setParagraphText  ["p", "p"]
+  ```
+
+  Editing one paragraph's text removed the document's bookmarks from the
+  caller's view of the body. **The bytes were never at risk** — they stay in
+  `xmlTrees` and a save still emits them — which is precisely why this lasted:
+  every byte-fidelity test passes while it happens. The casualty is the typed
+  projection, and that is the thing downstream indexes against (che-word-mcp
+  reports insert positions as offsets into `body.children`, its #213), so two
+  dropped entries put every later position out by two.
+
+  Same shape as #104 at the call sites #104 did not touch: #104 stopped
+  `appendParagraph` from depending on the lossy rebuild, but the eight other
+  callers still call it and `setParagraphText` is one of them.
+
+### 已知殘留（未修，刻意）
+
+- Body children with no typed `BodyChild` case — `<w:sdt>`, vendor extensions,
+  other `EG_BlockLevelElts` — **still leave the typed view**. Re-typing them as
+  `.rawBlockElement` requires serializing a single `XmlNode` back to XML, which
+  this layer cannot do: `XmlTreeWriter.emitElement` is private and takes
+  `sourceBytes`/`dirtyMap`, and `DocxReader` only manages it because it holds a
+  Foundation `XMLElement`. Pinned by an `XCTExpectFailure` test so closing that
+  half cannot happen unnoticed. #106 stays open.
+
+### 已知紅燈（既有，非本次造成）
+
+- `MdocxFixtureCorpusTests.testAllFixtures` fails on fixture
+  `15-reverse-cli-roundtrip` (canonicalized reverse source ≠ expected source).
+  Confirmed pre-existing by stashing this change and re-running — it fails
+  identically without it. Full suite otherwise 1417 tests / 0 failures.
+
+## [3.2.0] - 2026-08-19
+
+### Fixed
+
+- **`<w:tcBorders>` 的 `insideH` / `insideV` 在 mutation 後消失**（#99 殘留）。`CellBorders`
+  model **根本沒有這兩個欄位**，所以 reader 讀不進、writer 也寫不出——與 #101 當初的
+  `<w:tcMar>` 是同一種「model/reader/writer 三側皆無」。實測（released MCP face，帶六個
+  子元素的儲存格經 `update_cell` + save）：
+
+  ```
+  before: ['top', 'left', 'bottom', 'right', 'insideH', 'insideV']
+  after:  ['top', 'bottom', 'left', 'right']
+  ```
+
+- **`<w:tcBorders>` 子元素輸出順序不符 schema**。`CT_TcBorders` 是 `xsd:sequence`
+  （top, start|left, bottom, end|right, insideH, insideV, tl2br, tr2bl），writer 原本輸出
+  `top, bottom, left, right`。四個邊都在、看起來沒有遺失，但輸出是 schema-invalid；Word
+  容忍它，這正是它能一直留著的原因。
+
+### Added
+
+- `CellBorders.insideH` / `CellBorders.insideV`（附帶預設值的 init 參數，既有呼叫端不受影響）。
+
+### Notes
+
+- #99 原本描述的「reader 只讀對角線、四個邊從不解析」**在本版之前就已修好**；本版處理的是
+  該 issue 剩下的兩個殘留。issue 描述與現況的落差，是因為當初的證據是用「數元素個數」蒐集的。
+- **驗證方法的教訓**：這一輪先後用「元素個數」與「regex 抓自閉合標籤」兩種方式檢查，各自給出
+  一個**有信心但相反**的錯誤答案（前者說全部沒事、後者說六個邊框全滅）。writer 從自閉合改成
+  顯式結束標籤就足以讓 regex 全盤誤判。只有真正的 XML parse 給出正確結果。要複驗這一族，
+  請解析 XML，不要數元素、不要用 regex。
+- 同族的 #101（`tcMar`）與 PsychQuant/macdoc#142（`tblPr` 子元素）經同一輪驗證確認**已修好**。
+
+## [3.1.0] - 2026-08-19
+
+### Fixed
+
+- **輸出路徑是既有目錄時，該目錄會被換成檔案並回報成功**（#109）。含 `data.txt` 與
+  `nested/deep.txt` 的目錄在 `--force` 下變成一般檔案，exit 0、印「已寫入」，原內容
+  無法取回（讀取時得到 `NSPOSIXErrorDomain Code=20 "Not a directory"`）。
+
+  **根因是把「存在」讀成「型別」**：`fileExists(atPath:)` 丟棄型別資訊，於是閘門把目錄
+  當成既有檔案、而 `replaceItemAt`（規格上用於檔案）接受目錄目的地並成功。同一個根因
+  也解釋了為什麼拒絕訊息說「輸出**檔案**已存在」——使用者被告知一件假事，而訊息本身
+  建議的補救（加 `--force`）正是摧毀那棵目錄樹的動作。
+
+  **不是本次 staging 重構引入的**：以 A/B 確認而非讀 code 推斷——完全早於覆寫閘與
+  staging 的 **0.6.0** release 行為相同。`replaceItemAt` 自 `96abe91` 起就在
+  `writeAuthoringPackage` 結尾，v2.1.0 已在。長期潛伏，因 #108 診斷觸發檔案系統邊界
+  情境而浮出。
+
+  修法：閘門改用型別感知的 `fileExists(atPath:isDirectory:)`（同套件 `ZipHelper` 早已
+  採用的慣用法），目錄**無論 `overwrite` 與否一律拒絕**——該旗標的語意是「取代既有的
+  檔案」，沒有任何讀法授權刪除目錄樹。`publish()` 內另做一次同樣檢查，關掉閘門與寫入
+  之間的窗口（同一根因的兩個位置）。
+
+### Added
+
+- **`ScriptPipelineError.outputIsDirectory`** —— 訊息明說是目錄，且刻意不提供覆寫建議。
+
+### Notes
+
+- 新增 public enum case 對 exhaustive `switch` 是 source-breaking；兩個 consumer 目前都以
+  `catch let error as ScriptPipelineError` 收尾、非窮舉，但這點在 pin bump 時要重新確認、
+  不可假設。
+- 殘留：`fileExists(atPath:)` 在本套件他處仍有使用，每一處都可能是「用存在代替型別」的
+  同型問題。本版未做該掃描。
+
+## [3.0.1] - 2026-08-19
+
+### Fixed
+
+- **覆寫閘在寫入當下被重新打開。** `publish()` 原本依「輸出路徑目前是否存在」分支，
+  而不是依呼叫端給的 `overwrite`。後果：閘門在函式開頭因為路徑上沒東西而放行，若在
+  parse / replay / staging 這段窗口內有另一個行為者在該路徑建檔，`publish()` 會在寫入
+  當下重新求值、走進 `replaceItemAt` 分支——而該 API 對一般檔案**無條件成功**——於是
+  那個檔案被靜默覆寫，儘管呼叫端明確要求不要覆寫任何東西。
+
+  實測（獨立探針，非推論）：`replaceItemAt` 對一個並發建立的檔案回報成功，內容被取代。
+
+  改為依 `overwrite` 分支：拒絕覆寫的呼叫端一律走 `moveItem`，它在目的地已存在時會失敗，
+  所以並發出現的檔案得以保存。四種情境皆實測：競態情境拒絕且資料保留（EEXIST），另外
+  三條正常路徑照常發布。
+
+  **誠實邊界**：這個競態無法用單元測試決定性重現（需要在窗口中途注入檔案），因此沒有
+  常駐測試覆蓋它。保證來自程式碼結構與上述探針，不來自 CI。
+
+  來源：che-word-mcp #180/#181 的 5-lens 驗證輪，由 security lens 提出；logic lens 曾
+  判定失敗形式是拋錯而非靜默覆寫，經實測證明該判定有誤。
+
+## [3.0.0] - 2026-08-19
+
+### Breaking
+
+- **`ScriptExecuteResult.written` 由 `String` 改為 `String?`。** `nil` 代表**什麼都沒有
+  publish**。這與 `verified` 早已遵守的規則一致——缺席代表「這件事沒發生」，不是
+  「發生了而答案是否」。舊形狀無條件回報請求的輸出路徑，即使該路徑上仍是原本的
+  位元組；那是一句**正面的假陳述**，比缺少訊號更糟。
+
+- **驗證失敗不再 publish 任何東西。** 舊實作先把重建結果寫到最終輸出路徑，再讀回來
+  比對，所以「驗證失敗」這個結論**永遠在原檔已被摧毀之後才抵達**。實測（新測試
+  `testFailedVerificationLeavesExistingOutputUnmodified`）：輸出路徑上原本 1299 bytes
+  的文件，在一次失敗的驗證後變成 1271 bytes 的重建結果。
+
+  現在改為 staging → verify → move：重建結果寫進**輸出檔同目錄**的暫存路徑，驗過才
+  搬進位。同目錄是為了讓最後那步是 rename 而非跨檔案系統的複製。失敗時輸出路徑保持
+  原狀——原本有檔就原封不動，原本沒檔就不會憑空出現。
+
+### Added
+
+- **`scriptPipelineExecute(…, overwrite:)`**，預設**拒絕**覆寫既有輸出檔，並在**替換
+  腳本之前**就拒絕（不付 parse 與 replay 的成本）。
+
+  這道閘刻意放在共用入口而非任一 wrapper。CLI 早有 `--force`、MCP 完全沒有保護，正是
+  因為它長在 wrapper 上——「兩個 face 共用實作所以行為一致」這句保證**只涵蓋共用函式
+  內部**，bolt 在單一 wrapper 上的東西依定義就在保證之外。放進入口後，未來第三個
+  consumer 不必做任何事就繼承這道保護。
+
+  連帶結果：把同一路徑同時當 output 與 reference（「這份腳本能不能逐位元組重建這份
+  文件？」）**必然**指向既有檔案，因此需要顯式 `overwrite: true`。這是正確結果而非
+  要繞過的特例——那個 caller 確實在覆寫參考檔。
+
+上游 issue：PsychQuant/che-word-mcp#180（驗證失敗不回錯誤）、
+PsychQuant/che-word-mcp#181（覆寫保護只長在 CLI 一側且破壞性寫入早於驗證）。
+規格：macdoc Spectra change `script-pipeline-failure-contract`。
+
+## [2.1.0] - 2026-08-19
+
+> 補記：此版當時已打 tag 並推上 remote，但漏了 CHANGELOG 條目。此處補上，避免文件
+> 看起來從 2.0.1 直接跳到 3.0.0。
+
+### Added
+
+- **`scriptPipelineExecute`** —— 把 `.mdocx.swift` 腳本執行的編排（parse → replay →
+  寫檔 → part 比對）從 che-word-mcp 提升到 `Transcode`，成為單一共用入口，讓
+  `macdoc word render` CLI 與 che-word-mcp 的 `execute_script` 由結構保證一致，而非
+  靠慣例。`verified` 為 optional：未驗證時缺席，不得被讀成通過。
+
+  規格：macdoc Spectra change `script-pipeline-surface`。
+
+## [2.0.1] - 2026-08-18
+
+### Fixed
+
+- **#104 — `appendParagraph` 覆蓋鄰近的非段落 body child**（#96 引入的迴歸）。
+  #96 給 `appendParagraph` 加了一條 op-log 分支，只要文件從磁碟載入就會走它，
+  結尾呼叫 `resyncBodyFromDocumentTree()` 後 `return`——繞過原本的
+  `body.children.append(...)`。而該 resync 只重建 `p` 與 `tbl`（其註解自承
+  「disappear from body.children typed view」），兩者相乘讓 append 變成覆蓋：
+
+  ```
+  round-trip 後      [paragraph, bookmarkMarker, paragraph]  count 3
+  appendParagraph 後 [paragraph, paragraph,      paragraph]  count 3
+  ```
+
+  XML 位元組始終完好（留在 `xmlTrees`），丟的只有 typed 投影——而那正是下游索引的
+  依據，所以任何只驗 byte-equality 的測試都看不到它。修法讓 append 精準更新 typed
+  view（它知道自己改了什麼），不再走整份重建的有損路徑。
+
+  下游驗收：che-word-mcp 全套從 **7 failures 回到 0**（v2.0.0 下 `Issue61V315PointReleaseTests`
+  16 tests 有 7 個 assertion 失敗）。上游 1398 tests / 0 failures。
+
+### 已知殘留（新增）
+
+- `resyncBodyFromDocumentTree` 在**另外 8 個呼叫點**仍會讓非段落子節點從 typed view
+  消失（#106）。那是 #96 之前就存在的既有行為，非本次迴歸；要修需先開放節點層的
+  XML 序列化能力（`XmlTreeWriter.emitElement` 目前 private 且需 `sourceBytes`/`dirtyMap`）。
+
+## [2.0.0] - 2026-08-18
+
+Word round-trip fidelity — 一次 mutation 不再靜默改寫文件。四個獨立的 reader/writer
+缺口合併修復（#84 / #97 / #99 / #101），加上 #96 的 lossless round-trip pipeline。
+
+**Major bump 的原因**：#96 移除了 9 個 public 宣告（含 `Hyperlink.rawChildren` 與數個
+`public init`）。已確認 macdoc 與 che-word-mcp 對這些符號零使用，但依 semver 仍屬破壞性變更。
+
+### Fixed — 「一次編輯就換掉整份文件設定」的四個缺口
+
+修復前，任何讓文件 dirty 的操作（哪怕只取代一個字串）都會在重新序列化時丟掉下列內容，
+**包含從未被觸碰的部分**。零編輯的 `open` → `save` 走 raw byte channel、不經模型，所以無損
+——這正是四者都長期隱形的原因：**只有真的編輯過才會壞，而且沒有任何工具會報錯。**
+
+以一份真實的 A4 官方表單（20 列 × 2 欄）走一次 `updateCell` 實測：
+
+| 元素 | 修復前 | 修復後 | Issue |
+|---|---|---|---|
+| `<w:tcBorders>` | 40 → **0** | 40 | #99 |
+| `<w:tcMar>` | 40 → **0** | 40 | #101 |
+| `<w:tblCellMar>` / `<w:tblLook>` | 1 → **0** | 1 | #97 |
+| `<w:tblLayout>` | 1 → **2**（重複輸出，無效 OOXML） | 1 | #97 |
+| `<w:pgSz>` | A4 `11906x16838` → **US Letter `12240x15840`** | A4 | #84 |
+| `<w:pgMar>` | 1276/1077 → 1440 全邊 | 1276/1077 | #84 |
+| `<w:footerReference>` | `rId7` → **消失** | `rId7` | #84 |
+| `<w:docGrid>` | `type="lines" linePitch="571"` → `linePitch="360"` | 原樣 | #84 |
+
+- **#99 — `DocxReader` 只讀 `<w:tcBorders>` 的兩條對角線**。`CellBorders` 早已宣告四個
+  邊框、`toXML()` 早已輸出六個方向，缺口純在 reader（#49 當初只為對角線加）。
+- **#101 — `<w:tcMar>` 在 model／reader／writer 三側皆無**。型別複用表格層已在用的
+  `TableCellMargins`。順帶修正 `CT_TcPr` 的輸出順序（`vAlign` 原本排在 `tcBorders`／`shd`
+  之前，不符 schema sequence；`tcMar` 的正確位置在其間，故排序修正是插入的前提）。
+- **#97 — `<w:tblPr>` 的子元素**。採「保留 source XML、只替換真正改動的子元素」策略
+  （`sourceOrder(forWMLName:)`），涵蓋 conditional style 與 `mc:AlternateContent` carrier。
+- **#84 — `DocxReader` 從不指派 `sectionProperties`**，`DocxWriter` 因此每次都輸出預設
+  建構值。效果不是掉一個屬性，是**整段 section 被換成另一份文件的**。紙張尺寸在螢幕上
+  看不出來、要列印或轉 PDF 才發現；頁尾常承載版本日期。新增
+  `parseSectionProperties`，涵蓋範圍**刻意等於 `SectionProperties.toXML()` 能輸出的集合**，
+  使讀寫對稱。
+
+### Added
+
+- `TableCellProperties.margins`（`<w:tcMar>`，#101）
+- `DocumentGrid.type`（`<w:docGrid w:type>`，#84）——先前完全未建模。`w:type` 缺席在 Word
+  中意謂「無格線」，所以丟掉來源的 `w:type="lines"` 等於把 CJK 行格線關掉、改變中文排版。
+- #96：`xmlTrees` 納入 relationship parts；lossless round-trip acceptance corpus。
+
+### Changed (breaking)
+
+- 移除 `Hyperlink.rawChildren`（v1.0 bridge 退場，#96）與 8 個其他 public 宣告。
+
+### 一條值得留下的方法論
+
+四個缺口是**同一個形狀**：writer 寫得出、reader 讀不進 → 重新序列化時補預設值。
+這個不對稱**可機械偵測**：
+
+> 對 `w:tcPr`／`w:tblPr`／`w:sectPr` 的每一個 writer 會輸出的子元素，
+> reader 必須有對應的 `elements(forName:)` 解析。
+
+寫成測試（枚舉 writer 的 `parts.append` 分支 vs reader 的解析呼叫）比維護元素名清單耐久
+——清單會過期，不對稱不會。#219／#221 仍是同一個不對稱的未修實例。
+
+### 已知殘留
+
+- `<w:cols w:space>` 非 720 時不保真（writer 硬寫 720）
+- 多 section 文件的 `sectPr` 塌陷仍未修（#219）——本次只驗證單 section
+- `<w:tcPr>` 內段落級定址仍缺（PsychQuant/macdoc#156），多段落 cell 的整格覆寫仍會塌段落
+
+## [1.5.0] - 2026-07-18
+
+authoring-canonical-conformance — the authoring path (DocxWriter + typed
+models) emits transcoder-canonical document.xml; pure-paragraph self-authored
+documents now upgrade to the DSL channel and round-trip byte-equal. Verified
+by a two-round 6-AI cross-review (R2 PASS, tag `idd-85-verified`). See
+PsychQuant/ooxml-swift#85 (PR #91); follow-ups #87-#90.
+
+### Changed (byte-level behavior — downstream goldens will differ)
+
+- **Create-from-scratch root namespace cloud** — documents built without a
+  source archive now emit the full Word-canonical root namespace cloud
+  (every `xmlns:*` declaration plus `mc:Ignorable`, values and order captured
+  from the real-Word `90_template_ja.docx` baseline) instead of the minimal
+  `xmlns:w` + `xmlns:r` pair. Refs PsychQuant/ooxml-swift#85.
+- **`w14:paraId` stamping at authoring chokepoints** — paragraphs entering
+  through `appendParagraph` / `insertParagraph(_:at: Int)` /
+  `insertParagraph(_:at: InsertLocation)` (body-level targets only; table-cell
+  targets stay attribute-free) receive a generated 8-uppercase-hex paraId
+  unique within the document. Caller-preset IDs pass through verbatim; parsed
+  paragraphs are never backfilled. Legacy captured roots lacking `xmlns:w14`
+  gain the declaration when (and only when) stamped content requires it.
+- **Authoring `document.xml` is transcoder-canonical** — no inter-element
+  whitespace; `<w:cols>` attribute order matches the reducer's canonical emit
+  (`w:num` before `w:space`). Pure-paragraph authoring documents now
+  reverse-extract on the DSL channel (per-part coverage 100%) and round-trip
+  byte-equal (export → execute).
+
+Consumers pinned `from: "1.4.0"` (che-word-mcp — PsychQuant/che-word-mcp#173;
+macdoc) pick these byte-level changes up on their next `swift package update`
+after the release tag and refresh authoring goldens accordingly.
+
+## [1.4.0] - 2026-07-09
+
+word-canonical-forms — real Word documents upgrade from the raw byte-equal
+floor to the typed DSL channel, and content slots work on them. Additive
+throughout (no breaking change). See PsychQuant/macdoc#131.
+
+### Added
+- **Form-gap measurement** (Phase 1): `ReverseExtractor.Result` gains
+  `formGaps: [FormGap]` (`partPath` / `xmlPath` / `contentClass`), empty on a
+  clean upgrade. The bail path records the XML path of the first unsupported
+  form, turning the extractor into a self-reporting work queue.
+- **`setDocumentRoot`** op + `RootAttribute {prefix, localName, value}`:
+  order-significant wholesale replacement of `<w:document>` root attributes
+  (the foreign-namespace cloud + `mc:Ignorable`). Extraction emits it first
+  when the reference root differs from the authoring default.
+- **`setParagraphContent`** op + `InlineItem` (`.run` | `.marker`) +
+  `InlineMarker {localName, attributes}`: paragraph inline content becomes an
+  ordered run|marker sequence, carrying `bookmarkStart`/`bookmarkEnd`/
+  `proofErr`/comment markers verbatim as opaque inline nodes in position.
+- **`setDocumentProlog`** op: carries Word's CRLF XML declaration
+  (`<?xml …?>\r\n`) so the prolog survives byte-equal.
+- **Word-canonical payload vocabulary** (additive `ParagraphPayload` /
+  `RunPayload` / `SectionPayload` fields): rsid family (`rsidR`/`rsidRPr`/
+  `rsidRDefault`/`rsidP`/`rsidSect`), `textId`, `xml:space="preserve"`
+  (`preserveSpace`), rFonts long-tail (`hAnsi`/`hint`/`asciiTheme`/
+  `eastAsiaTheme`/`hAnsiTheme`), `bCs`/`iCs`/`szCs`, first-line/hanging char
+  indents, paragraph-mark run properties, `docGrid`, section `type`, and the
+  numeric `pgSz` code — each stamped in the measured Word attribute order
+  behind the existing trial-rebuild byte-equal gate.
+- **Op-level content slots** (task 3.2b): the slot mechanism now covers
+  *formatted* paragraphs that ride the raw `// @op` escape (not just
+  DSL-spellable `Paragraph(id){text}`). `ScriptExporter.exportSwift(log:slots:)`
+  classifies each slot as DSL or op-level; op-level slots emit a
+  `// @slot <name> <paraId>` directive and `ScriptImporter.parse` substitutes
+  the paragraph's text-bearing op (single-run `setRuns` preferred, else
+  non-empty `appendParagraph` text) with the call-site value. Strict mode: a
+  paragraph with no unambiguous text target throws `slotDesignationFailure`.
+
+### Changed
+- Operation taxonomy 35 → 38 (`setDocumentRoot`, `setParagraphContent`,
+  `setDocumentProlog`). `XmlTree` gains `synthesizedProlog` for the CRLF
+  declaration branch.
+
+### Notes
+- `90_template_ja.docx` (real JPA template) document.xml now upgrades to the
+  DSL channel with per-part coverage 100% and `--slot` works end-to-end on it.
+  document-fixture stays on the raw channel (out-of-scope structures) — no
+  regression. Payload struct layouts changed: run `swift package clean` in
+  downstream consumers after bumping.
+
+## [1.3.0] - 2026-07-08
+
+format-alignment-engine Phase D — named content slots + gated visual-diff
+harness + end-to-end acceptance. See PsychQuant/macdoc#130.
+
+### Added
+- **Content slots** (task 4.1, `template-content-slots`):
+  `ScriptExporter.exportSwift(log:slots:)` emits a parameterized script —
+  designated paragraphs' text becomes Swift function parameters
+  (`func makeDocument(title: String, …)`), the call site carries the
+  extracted content as default arguments, and every non-slot op is emitted
+  exactly as the canonical form. `ScriptImporter.parse` understands the
+  parameterized form (signature, bare-identifier slot references,
+  call-site bindings). Strict mode: unusable designations throw the new
+  `TranscodeError.slotDesignationFailure` — no inference, no silent
+  degradation. Empty slots delegate to the canonical exporter
+  (no-designation invariant, task 4.2: byte-equal Stage B, pinned).
+- **Visual-diff harness** (task 4.3, `docx-visual-diff-testing`):
+  `VisualDiffTests` gated behind `RUN_WORD_INTEGRATION=1` — docx→PDF via
+  live Microsoft Word (AppleScript), PDFKit/CoreGraphics page render,
+  per-page pixel-difference ratio vs threshold. Identical-documents-pass +
+  layout-drift-caught scenarios; loud skip without the gate or Word.
+- **Acceptance run** (task 4.4): `FormatAlignmentAcceptanceTests` — synthetic
+  five-layer (57.5% DSL coverage), committed CJK template (honest 0%), and
+  env-gated real template (`MACDOC_TEMPLATE_DIR`) through reverse → script →
+  rebuild → Stage B, printing the coverage numbers recorded in macdoc's
+  docs/format-alignment-baselines.md.
+
+## [1.2.0] - 2026-07-08
+
+format-alignment-engine Phase B — five-layer reverse extraction with the
+byte-equal upgrade rule (raw→DSL upgrades accepted only when the trial
+rebuild reproduces the source bytes; Decision 3, no canonical-form
+exemptions). See PsychQuant/macdoc#130.
+
+### Added
+- **Payload additive extensions** (task 2.1): `RunPayload` gains
+  fontAscii/fontEastAsia/sizeHalfPoints/underline/vertAlign;
+  `ParagraphPayload` gains alignment/spacing*/indent*/numId/numLevel;
+  new `SectionPayload` + `HeaderFooterReference`. All optional — v1.0.x/v1.1
+  JSONL sidecars decode unchanged.
+- **`Operation.setSectionProperties(at:section:)`**: typed `<w:sectPr>`
+  stamping — `at: nil` = trailing body sectPr, `at: <paragraph>` = mid-body
+  section break inside that paragraph's pPr (placed last per CT_PPr).
+- **`Operation.appendTable(in:table:)`** (task 2.5): one-op table authoring
+  from `TablePayload.cells` (additive row-major grid text) — no table
+  ElementID needed, so it round-trips scripts losslessly. Canonical minimal
+  form: `tblGrid` of bare gridCols + rows of single-paragraph cells.
+  Operation taxonomy 33 → 35 cases.
+- **ReverseExtractor** (`Transcode/ReverseExtractor.swift`, tasks 2.2–2.5):
+  full-package reverse with the upgrade rule — document.xml is trial-rebuilt
+  from typed ops (paragraph pPr, run rPr, sections, canonical tables) and
+  upgraded to the DSL channel only on byte equality; everything else (and
+  every failed trial) stays on the raw channel. `Result.rawReasons` names
+  the content class that blocked each upgrade ("table", "hyperlink",
+  "byte-mismatch", …) for the coverage report.
+- **Reducer stamping**: makeParagraph builds full pPr (pStyle, numPr,
+  spacing, ind, jc in CT_PPr order); setRuns builds full rPr (rFonts, b, i,
+  color, sz, u, vertAlign in CT_RPr order).
+- **UpgradeClassGuardTests** (task 3.3): parameterized regression pin — every
+  upgraded content class must keep Stage B green through the full script
+  round-trip.
+
+### Fixed
+- **ScriptExporter lossy paragraph block**: the DSL `Paragraph(…) { text }`
+  spelling silently dropped the new pPr fields; payloads carrying any
+  extended field now fall back to the lossless `// @op` escape.
+
+## [1.1.0] - 2026-07-08
+
+format-alignment-engine Phase A — dual-track acceptance foundation (raw-channel
+byte-equal floor + DSL coverage metrics). See PsychQuant/macdoc#130. (The v1.1.0
+tag points at the code commit; this CHANGELOG entry lands in the follow-up docs
+commit on main.)
+
+### Added
+- **PartFidelity** (`Transcode/PartFidelity.swift`): per-part byte-diff (Stage A
+  per-part verdict, Stage B full-set verdict, first-divergence offset) and
+  DSL/raw coverage accounting — the truthful imitation metric for the
+  format-alignment pipeline.
+- **`Operation.carryPart(partPath:xml:)`** + all-parts raw channel: sibling XML
+  parts (styles.xml, settings.xml, rels, `[Content_Types].xml`, …) ride the
+  rebuild script verbatim through the `// @op` escape, stored on
+  `WordDocument.carriedParts`, and emitted byte-exact by
+  `writeAuthoringPackage` (raw takes priority over synthesized parts) — the
+  byte-equal floor of the dual-track contract. Operation taxonomy 32 → 33 cases.
+- **RawPartChannel** (`Transcode/RawPartChannel.swift`): `readAllParts`
+  (container-normalized package reader — Stage C zip layout is out of contract),
+  `carriedPartOps` (reverse: package → carryPart ops), and `partLevelCoverage`.
+
+### Notes
+- Additive, no breaking change; existing JSONL sidecars decode unchanged.
+- `carryPart` carries XML text parts only; binary media (images/fonts) stay
+  outside the raw channel pending a base64 channel, and the coverage metric
+  reflects that gap honestly.
+
+## [1.0.3] - 2026-07-06
+
+7.x release-verify panel, third fix batch.
+
+### Fixed
+- **ElementID cross-space collision guard** (7.2 panel P1): `w:id`/`r:id`
+  values are independently numbered per OOXML feature (bookmarks, footnote
+  references, revisions, …) yet derive identical ElementID raw strings. The
+  reducer's node lookup now collects matches for collision-prone ID forms and
+  refuses loudly (elementNotFound) on ambiguity instead of silently mutating
+  the first match. `w14:paraId`/`lib:` UUID forms keep the fast path.
+
+### Added
+- End-to-end pin for the mixed-generation mutation scenario (7.6 panel P0):
+  op-based `apply` followed by a legacy typed edit on the same part — the
+  legacy edit survives the save (fixed by v1.0.2's `markTypedDirty`; this
+  release adds the missing end-to-end regression test).
+
+## [1.0.2] - 2026-07-06
+
+7.x release-verify panel, second fix batch (sync/write fidelity).
+
+### Fixed
+- **[P0] Word-import paraId fidelity**: Word-added paragraphs keep their real
+  `w14:paraId` end-to-end (import payload + reducer stamp) — a flush no
+  longer erases Word's identity from disk.
+- **[P1] Stale-shadow guard**: all typed-mutation call sites route through
+  `markTypedDirty`, which clears tree freshness — a reducer-era tree can no
+  longer silently overwrite (or wholesale drop) a later direct typed change
+  at write time. This supersedes the v1.0.0 migration note's risk
+  description: mixing op-based and legacy edits on one part is now safe.
+- **[P1] Generic-part flush**: op-refreshed parts with no typed-writer branch
+  (customXml/theme/webSettings/…) now reach the package.
+- **[P1] Import snapshot persistence**: `importFromDisk` persists a fresh
+  snapshot — reopening before `flush()` no longer replays the same Word diff.
+- **[P1] `WordDSLSwift.save` backup capture**: a pre-existing target that is
+  unreadable at backup time aborts the save before any write (previously
+  rollback could delete the user's file).
+- **[P2]** `DocxChangeDetector.poll` baseline ordering; `setText` keeps
+  bookmark/commentRange/proofErr siblings; `saveWithSidecars` gains
+  backup/rollback across its three writes. **[P3]** `setRuns` validates its
+  target is a `<w:p>`.
+
+## [1.0.1] - 2026-07-06
+
+7.x release-verify panel, first fix batch (tree parser robustness).
+
+### Fixed
+- Recursion depth guard (limit 1024) — hostile nesting now throws catchable
+  `nestingTooDeep` instead of an uncatchable stack-overflow SIGSEGV.
+- UTF-8 BOM before the XML prolog is skipped (BOM-emitting tools' parts
+  parsed as total failures before).
+- Literal `\n`/`\r`/`\t` in attribute values re-escape as character
+  references — conformant readers no longer normalize them to spaces on the
+  dirty re-serialize path.
+- Test-suite privacy: personal-path fixture reference replaced with an
+  env-gated skip.
+
+
+## [1.0.0] - 2026-07-06
+
+`word-aligned-state-sync` Phase 5 — the migration that began at v0.30.0
+completes: **one IO path, tree-based.**
+
+### The v0.30 → v1.0 arc
+
+| Release | What landed |
+|---------|-------------|
+| v0.30.0 | `XmlNode` lossless tree foundation (byte-faithful parse/serialize) |
+| v0.31.x | Typed views become tree-backed (opt-in `wireTreeBackedViews`, `ElementID`) |
+| v0.32.0 | Event-sourced operation log + JSONL/snapshot sidecars (opt-in) |
+| v0.33.x | `SyncOrchestrator` bidirectional Word/Swift alignment + OOXML-mirror op taxonomy (#128) |
+| v0.34.x | `.mdocx` script transcoder + WordDSLSwift result-builder runtime |
+| **v1.0.0** | Tree becomes the only IO path; `rawChildren` bridge removed |
+
+### Changed — BREAKING
+
+- **Reads are tree projections.** Every XML part's typed parse now consumes
+  `XmlTreeWriter.serialize(tree)` instead of raw disk bytes. The tree is the
+  single path that reads XML from disk; `typed = f(tree)` holds structurally.
+- **Writes are tree emissions.** Every part that reaches the package comes
+  out of `XmlTreeWriter.serialize`: reducer-refreshed parts (`treeFreshParts`)
+  serialize the live tree directly; parts emitted by typed writers are
+  materialized back through the tree (`finalizePartFromTree`) before packaging.
+- **`RunProperties.rawChildren` removed.** Unknown `<w:rPr>` children
+  (w14:* effects, vendor extensions) are preserved by the tree path, not a
+  string-XML escape hatch on the typed model.
+
+### Migration note — direct typed mutation is deprecated
+
+Mutating the typed model directly (`document.body.children = [...]`,
+`replaceText`, `acceptRevision`, …) still works, **but its fidelity contract
+changed**: a directly-mutated dirty part re-emits through the typed writer,
+and unknown `<w:rPr>` content the typed model cannot represent no longer
+survives that path (the rawChildren bridge that used to patch this is gone).
+**Full-fidelity editing goes through the operation log** — `apply(operations:)`,
+the typed setters, `WordEdit`, or the WordDSLSwift authoring surface — where
+the reducer mutates the tree itself and nothing is lost. The direct-mutation
+API surface migrates to op-based implementations incrementally; each migrated
+API regains the full-fidelity guarantee automatically.
+
+- Routing fix surfaced by the migration: `appendParagraph(in: nil)` on a
+  multi-part document routes directly to `word/document.xml`.
+- Downgrade guidance: see `docs/downgrade-matrix-word-aligned-state-sync.md`.
+- Benchmarks (memory/perf risk bars): `docs/benchmarks-word-aligned-state-sync.md`.
+
+Verified: ooxml-swift 1171 tests; che-word-mcp 297 tests against this head;
+macdoc CLI full suite; live Microsoft Word round-trip (gated).
+
+
+## [0.31.4] - 2026-05-07
+
+### Added — OperationReducer (Phase 2b — tasks 3.9-3.14)
+
+Phase 2b of `word-aligned-state-sync`: pure-replay reducer that consumes the
+v0.31.3 OpLog data structures and materializes `XmlTree` state by replaying
+log entries in source-array order. Spectra change `operation-reducer-impl`.
+Ships as v0.31.4 (additive minor patch); v0.32.0 GA tag waits for Phase 2c
+(`operation-log-setter-wiring-impl`) which wires typed-view setters to emit
+ops + adds sidecar persistence.
+
+**Zero public-API risk** — every new type lives in `Sources/OOXMLSwift/OpLog/`;
+the only modifications to existing v0.30.0 files are `internal`-visibility
+additions (`XmlNode.deepClone()` / `XmlTree.deepCopy()`).
+
+#### What landed
+
+- `OperationReducer` enum-namespace (`OpLog/OperationReducer.swift`) — five
+  `public static func` entry points:
+  - `materialize(log:base:) throws -> XmlTree` — pure function; replays every
+    `log.entries` on a deep-clone of `base`. Caller's tree is never mutated.
+  - `state(log:base:at:) throws -> XmlTree` — time-travel snapshot via the new
+    `ReplayPoint` enum (`.latest` / `.index(Int)` / `.timestamp(Date)`).
+  - `undo(_:log:base:) throws -> XmlTree` — replays the log with the targeted
+    op replaced by its inverse (Phase 2b inverse coverage: `setText` and
+    `setParagraphStyle` only; other ops throw `.cannotUndo`).
+  - `redo(_:log:base:) throws -> XmlTree` — replays the log, skipping the
+    `.undo` entry that references the target opID.
+  - `blame(elementID:log:) -> LogEntry?` — backwards walk; returns the most
+    recent entry whose op references the given ElementID.
+- `ReplayPoint` enum — `Equatable, Sendable` time-travel point. Cases:
+  `.latest` (replay all), `.index(Int)` (replay first N), `.timestamp(Date)`
+  (replay every entry with `timestamp <= cutoff`, in source-array order).
+  `.index(0)` returns base unchanged; `.index(log.entries.count)` is
+  equivalent to `.latest`; out-of-range index throws `.malformedOp`.
+- `ReducerError` typed error enum — four cases:
+  `.elementNotFound(opID:elementID:)`, `.malformedOp(opID:reason:)`,
+  `.cannotRedo(targetOpID:)`, `.cannotUndo(targetOpID:)`. The reducer never
+  swallows errors — every failure surfaces to the caller.
+- `OperationReducerCache` actor (`OpLog/OperationReducerCache.swift`) —
+  `public actor` exposing `materialize(log:base:) async throws -> XmlTree`.
+  Stores the last `(logLength, materializedTree)` pair keyed by
+  `ObjectIdentifier(base.root)`. On hit (`cached.logLength <= log.entries.count`),
+  replays only the tail (`log.entries[cached.logLength..<log.entries.count]`)
+  on a deep-clone of the cached tree. Implicit invalidation only — no public
+  `invalidate()` API. Process-local; disk-backed sidecar caching is a
+  Phase 2c concern.
+
+#### Changed — internal additions to v0.30.0 types
+
+- `XmlNode.deepClone() -> XmlNode` (internal extension in `Tree/XmlNode.swift`)
+  — recursive clone; copies attributes, libraryUUID, namespaceURI; sets
+  `sourceRange = nil` and `isDirty = true` on every cloned node (synthesized
+  nodes are dirty by definition per the v0.30.0 contract).
+- `XmlTree.deepCopy() -> XmlTree` (internal method on `Tree/XmlTree.swift`)
+  — pairs the deep-cloned root with the same `sourceBytes` (Data is value-
+  typed; safe to share).
+
+Both methods are `internal`-visibility additions; the public v0.30.0 API
+surface is unchanged.
+
+#### Apply scope (Phase 2b — narrow on purpose)
+
+The reducer's `apply` dispatch implements only `setText`, `setParagraphStyle`,
+`batchBegin/End` (no-op markers), `undo` (interpreted), and `unknown` (opaque
+no-op). Other op kinds throw `ReducerError.malformedOp` with reason
+`"Phase 2c implements this op"`. Phase 2c (`operation-log-setter-wiring-impl`)
+implements the remaining ops when its own typed-view setter wiring exercises
+them.
+
+#### Tests
+
+- New `Tests/OOXMLSwiftTests/OperationReducerTests.swift` — 13 XCTestCase
+  methods pinning the spec scenarios:
+  `testMaterialize_pureFunction`, `testMaterialize_doesNotMutateBase`,
+  `testMaterialize_appliesSetText`, `testState_indexZeroReturnsBaseUnchanged`,
+  `testState_indexEqualToCountIsLatest`, `testState_timestampFilters`,
+  `testState_outOfRangeIndexThrows`, `testUndo_setTextReverts`,
+  `testUndo_unsupportedOpThrows`, `testRedo_restoresOriginalOpEffect`,
+  `testBlame_returnsMostRecentTouchingOp`, `testCache_tailReplayOnHit`,
+  `testReducerError_elementNotFoundOnMissingTarget`. All GREEN from first
+  build.
+- Full ooxml-swift suite: 979 tests / 1 skipped (`.note` baseline) /
+  0 failures (v0.31.3 baseline was 966 → +13 new tests, no regressions).
+
+#### Out of scope (deferred)
+
+- Typed-view setter wiring (Paragraph/Run/Table setters emit ops automatically)
+  — Phase 2c, change `operation-log-setter-wiring-impl`.
+- Sidecar `<docx>.snapshot.json` persistence — Phase 2c.
+- Phase 2b apply scope expansion to insert/remove ops, table cell ops, run
+  format, bookmarks, comments — Phase 2c.
+- v0.32.0 GA tag — waits until `operation-log-setter-wiring-impl` archives.
+
+## [0.31.3] - 2026-05-07
+
+### Added — OpLog scaffold (Phase 2a — tasks 3.1-3.8)
+
+Phase 2a of `word-aligned-state-sync`: data structures for the operation log
+that Phase 2b (reducer) and Phase 2c (typed-view setter wiring + sidecar
+persistence) build on. Spectra change `operation-log-scaffold-impl`. Ships
+as v0.31.3 (additive minor patch); v0.32.0 GA tag waits for the full Phase 2
+bundle (2a + 2b + 2c) to land.
+
+**Zero behavioral risk on existing surface** — every type added lives in a
+NEW module directory (`Sources/OOXMLSwift/OpLog/`) mirroring the existing
+`Tree/` layout. No existing source file is modified.
+
+#### What landed
+
+- `Operation` enum (`OpLog/Operation.swift`) — 21 cases covering the full
+  Phase 2 mutation surface: 16 element-level (insertParagraphAfter/Before,
+  removeParagraph, setText, setParagraphStyle, insertTable, removeTable,
+  setCellText, insertRun, setRunFormat, insertBookmark, insertComment, undo,
+  redo, batchBegin, batchEnd) + 4 tree-node-level fallback (insertNode,
+  removeNode, updateAttribute, moveNode) + 1 forward-compat fallback
+  (`unknown(opType:payload:)` preserves any unrecognized op_type byte-equal
+  through encode → decode → encode cycles).
+- Payload value types (`ParagraphPayload`, `TablePayload`, `RunPayload`,
+  `RunFormatPayload`) — minimal field sets needed by the typed-setter ops.
+  Future formatting fields are additive (decode-tolerance handles missing
+  fields).
+- `JSONValue` indirect enum — Equatable + Sendable + Codable representation
+  of arbitrary JSON, used as the `unknown` op's payload type. Preserves
+  forward-compat without resorting to `[String: Any]`.
+- `ElementID` value type (`OpLog/ElementID.swift`) — byte-aligned with
+  `XmlNode.stableID` format. Three initializers: `init?(node:)` walks the
+  priority chain (`w14:paraId` → `w:bookmarkId` → `w:id` → `r:id` →
+  `w14:textId` → `libraryUUID` → nil), `init(libraryUUID:)`, and
+  `init(rawString:)` for JSONL decoding.
+- `OperationLog` value type (`OpLog/OperationLog.swift`) — append-only via
+  `private(set) entries`, with `append(_:source:opID:at:)` and
+  `batch(_:label:_:)` mutating methods. The batch helper sandwiches body
+  appends in `batchBegin(label:)` / `batchEnd` markers; rollback is NOT a
+  data-structure concern (Phase 2b reducer territory).
+- `LogEntry` and `OpSource` (in `OperationLog.swift`) — per-entry metadata
+  carrying `opID: UUID` (v4), `source` (`.swift` / `.word`), and
+  `timestamp: Date`.
+- JSONL serialization (`OpLog/OperationLog+JSONL.swift`) —
+  `OperationLog.encodeJSONL() -> Data` / `decodeJSONL(_:) throws ->
+  OperationLog`. One JSON object per line, separated by Unix LF, with four
+  required discriminator fields (`op_id`, `ts`, `source`, `op_type`) in
+  fixed order, op-specific fields next in declaration order, and
+  unknown-op payload keys merged sorted lexicographically. Custom Codable
+  for `Operation` and `LogEntry` co-located here (auto-synth doesn't apply
+  to enums with associated-value cases).
+- `OperationLogJSONLError.malformedLine(lineIndex:)` — typed error thrown
+  when a line lacks any of the four required discriminator fields.
+
+#### Tests
+
+- `OperationLogTests` — 9 tests covering Operation case construction +
+  pattern match, ElementID derivation (paraId / libraryUUID / nil),
+  OperationLog append + batch, JSONL round-trip on known ops, JSONL
+  forward-compat on unknown op_type, and bonus malformed-line throws.
+- ooxml-swift suite: **966 tests pass** / 1 skipped (pre-existing `.note`
+  skip) / 0 failures (v0.31.2 baseline 957 + 9 new = 966).
+- Downstream regression gate: che-word-mcp **297 tests pass** / 9 skipped /
+  0 failures against v0.31.3 (zero risk; new module, no existing code
+  modified).
+
+#### Out of scope (deferred follow-up Spectra changes)
+
+- OperationReducer / replay / time-travel / undo-redo logic
+  (`word-aligned-state-sync` tasks 3.9-3.14) — follow-up
+  `operation-reducer-impl`.
+- Typed-view setter wiring to op log (task 3.15) — follow-up
+  `operation-log-setter-wiring-impl`.
+- Sidecar file management (`<docx>.oplog.jsonl` + `<docx>.snapshot.json`,
+  task 3.16) — same follow-up.
+- v0.32.0 GA tag (task 3.17) — waits for the Phase 2 bundle (2a + 2b + 2c)
+  to ship together.
+
+## [0.31.2] - 2026-05-07
+
+### Added — Reader xmlTrees + opt-in tree-backed wiring (Phase 1 task 2.6)
+
+`DocxReader` now builds the lossless `XmlTree` for every primary OOXML part it
+loads, alongside the existing typed model. New opt-in mode wires body-level
+`Paragraph` and `Table` typed values to their corresponding `<w:p>` / `<w:tbl>`
+xmlNode so Phase 2's op log can address Reader-produced documents by
+`ElementID`. Spectra change `reader-tree-loading-impl`. Implements
+`word-aligned-state-sync` Phase 1 task 2.6.
+
+#### What landed
+
+- `WordDocument.xmlTrees: [String: XmlTree]` — public read-only stored property
+  keyed by OOXML part path. Internally settable so `DocxReader` populates it.
+- `WordDocument.partTree(at: String) -> XmlTree?` — convenience accessor.
+- `DocxReader.read(from: URL, wireTreeBackedViews: Bool = false)` — new
+  defaulted parameter. The existing `DocxReader.read(from: url)` call form
+  compiles unchanged.
+- xmlTrees population covers: `word/document.xml`, `word/styles.xml`,
+  `word/numbering.xml`, `word/settings.xml` (newly loaded — Reader did not
+  consume this part before this release), `word/comments.xml`,
+  `word/footnotes.xml`, `word/endnotes.xml`, every `word/header*.xml`, every
+  `word/footer*.xml`. Relationship parts (`*.rels`, `[Content_Types].xml`)
+  are intentionally out of scope.
+- When `wireTreeBackedViews: true`, after the typed model is constructed,
+  Reader walks the `<w:body>` direct children of the loaded document tree
+  and position-matches against `body.children`. Each body-level Paragraph and
+  Table gets `xmlNode` set to its source-position-matched element. Nested
+  structure (cells, runs) auto-propagates via the v0.31.1 mode-aware computed
+  accessors at access time — no additional Reader-side wiring needed.
+
+#### Default behavior preserved
+
+`DocxReader.read(from: url)` (no `wireTreeBackedViews:` argument) keeps every
+Reader-produced typed value detached, byte-equivalent to v0.31.1. che-word-mcp
+call sites (which do not pass the new parameter) hit this default-mode path,
+so the 297-test regression gate continues to validate that `xmlTrees`
+population does not leak into observable behavior.
+
+#### Updated `WordDocument.Equatable` doc comment
+
+The existing manual `WordDocument` `==` already used inclusion-list semantics
+(implicitly excluding `preservedArchive` and `modifiedParts`). The doc comment
+is updated to call out that `xmlTrees` is also intentionally excluded.
+
+#### Tests
+
+- `ReaderTreeLoadingTests` — 7 tests pinning xmlTrees population, partTree
+  accessor behavior, WordDocument equality ignoring xmlTrees, default-mode
+  detached-typed-view preservation, and opt-in wireTreeBackedViews behavior
+  for body Paragraphs and body Tables.
+- Total ooxml-swift: **957 tests pass**, 1 skipped (pre-existing `.note`
+  fixture skip), 0 failures (v0.31.1 baseline 950 + 7 new = 957).
+- Downstream regression gate: che-word-mcp **297 tests pass** / 9 skipped /
+  0 failures against v0.31.2.
+
+#### Out of scope (deferred follow-up changes)
+
+- Wiring nested typed views in Reader — propagates from body-level wiring via
+  v0.31.1 mode-aware computed accessors (no Reader-side code needed).
+- Wiring header / footer / footnote / endnote / comment typed values to
+  their xmlNodes — separate follow-up `header-footer-tree-wiring-impl`.
+- `customXml/*.xml` parts in `xmlTrees` — separate follow-up if needed.
+- Replacing legacy `XMLDocument` parser path with tree-walking — Phase 5 of
+  `word-aligned-state-sync` (target ooxml-swift v1.0.0).
+- Op-log routing on Reader-produced typed views — Phase 2 of
+  `word-aligned-state-sync` (target ooxml-swift v0.32.0).
+- Per-parser unknown-child preservation (`word-aligned-state-sync` task 2.7)
+  and revision tree round-trip (tasks 2.8-2.10) — separate follow-ups
+  `reader-unknown-child-coverage-impl` and `reader-revision-tree-impl`.
+
+## [0.31.1] - 2026-05-07
+
+### Added — Phase 1 sibling typed views become tree projections
+
+Continues the tree-backed view refactor started in v0.31.0 (Spectra change
+`paragraph-tree-projection-impl`). Applies the same pattern to the remaining
+typed views in scope for `word-aligned-state-sync` Phase 1 tasks 2.2 + 2.3 +
+2.4 (Spectra change `sibling-types-tree-projection-impl`). Public API surface
+preserved as a strict superset — no rename, no signature change, no removal.
+
+#### What landed
+
+- `Run(xmlNode: XmlNode)` constructor + `run.id: String?` computed property +
+  mode-aware `text` getter (concatenates `<w:t>` direct children) and setter
+  (Phase 1 stub: replaces the `<w:t>` children with one new `<w:t>X</w:t>`,
+  preserving `<w:rPr>` / `<w:tab>` / `<w:br>` / `<w:drawing>` siblings; calls
+  `markDirty()`). `properties` is mode-aware computed (tree-backed returns
+  `RunProperties()` Phase 1 stub; `<w:rPr>` parsing arrives in Phase 2).
+- `Table(xmlNode:)`, `TableRow(xmlNode:)`, `TableCell(xmlNode:)` constructors
+  on all three structs in `Table.swift`. `id: String?` computed on each.
+  Tree-backed accessors: `Table.rows` walks `<w:tr>` children, `TableRow.cells`
+  walks `<w:tc>` children, `TableCell.paragraphs` walks `<w:p>` children
+  returning the v0.31.0 tree-backed `Paragraph(xmlNode:)`,
+  `TableCell.nestedTables` walks `<w:tbl>` children. Setters are Phase 1
+  ghost-writes to legacy buffers (Phase 2 op log will route them properly).
+- `SectionProperties(xmlNode:)` constructor + `id: String?` computed property.
+  **Phase 1 stub**: tree-backed mode is identity-only — the 12+ structured
+  fields (`pageSize`, `pageMargins`, `orientation`, `columns`, `docGrid`,
+  `headerReferences`, `footerReferences`, `lineNumbers`, `verticalAlignment`,
+  `pageNumberFormat`, `pageNumberStartValue`, `titlePageDistinct`,
+  `sectionBreakType`) remain as legacy stored properties. Reads return the
+  `SectionProperties()` defaults. Full tree-walking parsers for these fields
+  arrive in the follow-up change `section-properties-tree-walking-impl`.
+
+#### Changed — identity-based `Equatable` for all five sibling types
+
+Auto-synthesized `Equatable` replaced with mode-aware implementations matching
+the pattern in `Paragraph` (v0.31.0):
+
+- Both tree-backed → identity equality on the wrapped `xmlNode` (`===`)
+- Both detached → content equality across all legacy stored fields
+- Mixed (one tree-backed, one detached) → always `false`
+
+#### Tests
+
+- `RunTreeProjectionTests` — 8 tests pinning Run constructor, id derivation,
+  text concatenation, setter sibling-preservation + dirty flag, identity
+  equality, legacy detached compatibility.
+- `TableTreeProjectionTests` — 9 tests pinning all three Table constructors,
+  id derivation, tree-walking rows/cells/paragraphs, identity equality.
+- `SectionPropertiesTreeProjectionTests` — 5 tests pinning constructor, id
+  fallback, identity equality, **Phase 1 stub default-field behavior**,
+  legacy detached compatibility.
+- Total ooxml-swift: **950 tests pass**, 1 skipped (pre-existing `.note`
+  fixture skip), 0 failures (v0.31.0 baseline 928 + 22 new = 950).
+- Downstream regression gate: che-word-mcp **297 tests pass** / 9 skipped /
+  0 failures against v0.31.1.
+
+#### Out of scope (deferred follow-up changes)
+
+- `Settings` refactor (`word-aligned-state-sync` Phase 1 task 2.5) — no
+  `Settings` struct exists in the codebase; settings handling lives inside
+  `Document.swift`. Follow-up change `settings-extraction-impl` extracts the
+  struct first; then `settings-tree-projection-impl` applies the pattern.
+- Full SectionProperties tree-walking parsers (12+ structured fields) —
+  follow-up change `section-properties-tree-walking-impl`.
+- `DocxReader` rewiring to produce tree-backed values — task 2.6 of
+  `word-aligned-state-sync`, separate change.
+- Op-log routing on setters — Phase 2 of `word-aligned-state-sync`, target
+  ooxml-swift v0.32.0.
+
+## [0.31.0] - 2026-05-07
+
+### Added — Phase 1 (partial) of word-aligned-state-sync: tree-backed `Paragraph` view
+
+Tree-backed `Paragraph` view over the lossless `XmlNode` DOM landed in v0.30.0
+(Spectra change `paragraph-tree-projection-impl`, which is the production-code
+half of `word-aligned-state-sync` Phase 1 task 2.1). Public Paragraph API is
+preserved as a strict superset — no rename, no signature change, no removal.
+
+#### What landed
+
+- `Paragraph(xmlNode: XmlNode)` — new constructor. Wraps an existing `<w:p>`
+  xmlNode so getters walk the tree and setters mutate it directly. Co-exists
+  with the legacy `Paragraph(runs:, properties:)` constructor that produces
+  detached paragraphs (Reader still produces detached paragraphs in this
+  release; tree-backed paragraphs are opt-in for downstream library code).
+- `paragraph.id: String?` — new computed property. Returns `xmlNode.stableID`
+  (e.g. `"w14:paraId=0ABC1234"`) when the wrapped node has any OOXML stable
+  ID; falls back to `"lib:<UUID>"` when only `libraryUUID` is set; returns
+  `nil` for detached paragraphs.
+- `paragraph.text` — new computed property with mode-aware getter and setter.
+  Tree-backed getter concatenates `<w:t>` content from `<w:r>` children at
+  every access (no caching). Tree-backed setter (Phase 1 stub) replaces the
+  wrapped xmlNode's children with one new `<w:r><w:t>X</w:t></w:r>` element
+  and calls `markDirty()`. Detached mode replaces `_legacyRuns` with a
+  single `Run(text: …)`.
+- `paragraph.runs` — converted from stored to mode-aware computed. Tree-backed
+  getter returns one `Run` per `<w:r>` child; detached getter returns the
+  legacy stored buffer. Setter writes to the legacy buffer in both modes
+  (tree-backed setter is a "ghost write" until Phase 2's op-log routing).
+
+#### Changed — identity-based `Equatable` for tree-backed paragraphs
+
+Auto-synthesized `Equatable` replaced with a mode-aware implementation:
+- Both tree-backed → identity equality on the wrapped `xmlNode` reference (`===`).
+- Both detached → content equality across all legacy stored fields (preserves
+  pre-v0.31 auto-synthesized behavior che-word-mcp's 297 tests depend on).
+- Mixed (one tree-backed, one detached) → always `false`.
+
+#### Tests
+
+- `ParagraphTreeProjectionTests` — 9 tests exercising the new API surface
+  (constructor, id derivation, libraryUUID fallback, tree-walking getters,
+  tree-mutating setter, dirty-flag flip, identity equality). Originally landed
+  as a `#if false`-gated RED scaffold in commit `c97de51` (2026-05-06); this
+  release lifts the gate and the tests pass GREEN against the new
+  implementation.
+- Total ooxml-swift: **928 tests pass**, 1 skipped (pre-existing `.note`
+  fixture skip), 0 failures.
+- Downstream regression gate: che-word-mcp **297 tests pass**, 9 skipped, 0
+  failures — public Paragraph API surface is preserved byte-equivalent.
+
+#### Out of scope (deferred to sibling Phase 1 tasks)
+
+- `Run`, `Table`, `TableRow`, `TableCell`, `SectionProperties`, `Settings`
+  remain stored-property structs; `word-aligned-state-sync` Phase 1 tasks
+  2.2-2.5 refactor those siblings using the same pattern this change
+  establishes.
+- Reader continues to produce detached paragraphs. Tree-backed paragraphs
+  arrive when the Reader is rewired in a later Phase 1 task.
+- Phase 2 of `word-aligned-state-sync` (target ooxml-swift v0.32.0) replaces
+  the Phase 1 stub setter with op-log routing that preserves run formatting
+  via `setText` operations. Phase 1 explicitly accepts the destructive
+  behavior (formatting on existing runs is lost).
+
+## [0.30.0] - 2026-05-05
+
+### Added — Phase 0 of word-aligned-state-sync (`Tree/` module, internal-only)
+
+Lossless `XmlNode` DOM and round-trip IO for the upcoming event-sourced architecture (Spectra change `word-aligned-state-sync`). All additions live under a new `Sources/OOXMLSwift/Tree/` module; existing typed model (`DocxReader` / `DocxWriter` / `Paragraph` / `Run` / `Table` / `SectionProperties`) is unchanged. v0.30.0 is **purely additive** — no consumer-visible behavior change versus v0.27.0.
+
+#### Why version jump v0.27 → v0.30
+
+Phase 0 of `word-aligned-state-sync` bumps to v0.30.x to leave room for v0.28 / v0.29 patches on the typed-model line if needed during the migration. v0.30+ marks the start of the tree-backed era (typed model still works the same; Tree/ is opt-in for downstream library code only). v1.0 will land when Phases 1–9 complete and the typed model becomes a thin projection over the tree.
+
+#### What landed
+
+- `XmlNode` — generic class representing every well-formed OOXML element / text / comment / processing-instruction node. Preserves namespace prefix decisions, ordered attributes, ordered children (mixed content included), and original byte ranges.
+- `XmlAttribute` — value type carrying `(prefix, localName, value)` plus `isRsidNoise` / `isNamespaceDeclaration` predicates used by the fingerprint path.
+- `XmlTree` — root container holding the parsed root node plus the source bytes (so the writer can copy clean sub-trees verbatim).
+- `XmlTreeReader.parse(_ data: Data) -> XmlTree` — pure-Swift incremental parser. No `libxml2`, no `Foundation.XMLDocument`. Records `sourceRange` per node.
+- `XmlTreeWriter.serialize(_ tree: XmlTree) -> Data` — emits clean nodes from `sourceBytes[sourceRange]` verbatim; dirty nodes re-serialize from typed fields.
+- `XmlNode.normalizedFingerprint() -> String` — SHA-256 hex of a comparison-stable canonical form. Drops rsid attributes (`w:rsidR/RPr/P/RDefault/Sect/Tr`) and namespace declarations; sorts attributes; uses `(namespaceURI, localName)` for element identity so prefix variants on the same NS URI fingerprint equal. Children stay in source order (OOXML order is semantic).
+- `XmlNode.stableID` — derives a stable identity from `w14:paraId` / `w:bookmarkId` / `w:id` / `r:id` / `w14:textId`.
+
+#### Tests
+
+- `TreeRoundTripGoldenTests` — 12 cases exercising self-closing forms, mixed content, entity encoding, CJK, rsids list, comments / PIs, mutation invalidates source range, stable-ID derivation.
+- `TreeRoundTripCorpusTests` — 4 byte-equal round-trip cases on the **golden corpus** (`multi-section-document`, `vml-rich`, `cjk-settings`, `comment-anchored`) generated by `CorpusFixtureBuilder`.
+- `XmlNodeFingerprintTests` — 8 cases proving rsid-only differences fingerprint equal, prefix-variant equality, attribute-order tolerance, content / paraId / child-order differences fingerprint unequal, preserved whitespace stays semantic.
+- Total: **882 tests pass**, 1 skipped (existing skip predates this change), 0 failures.
+
+#### Why this matters
+
+Sets up Phase 1 (typed views become tree projections) without disturbing v0.27.x consumers. Once Phase 1 lands the `Paragraph` / `Run` / `Table` / `SectionProperties` types become read-views over the shared tree and op-emitters on mutation; no MCP API change. See `docs/swift-as-document-source.md` and `openspec/changes/word-aligned-state-sync/` (in `PsychQuant/macdoc`) for the full migration plan and the `.mdocx` DSL design that arrives in Phase 7.
+
+## [0.27.0] - 2026-05-05
+
+### Fixed — `replaceText` no longer drops Runs carrying only `rawElements` ([#217](https://github.com/PsychQuant/ooxml-swift/issues/217), [<private-repo>#20](<private-repo>))
+
+`TextReplacementEngine.applyOneReplacement`'s multi-run path removed every "text run" strictly between the start and end run of a match. The `isTextRun` predicate (`rawXML == nil && drawing == nil`) returned `true` for an empty-text Run shaped like `<w:r><w:rPr>…</w:rPr><w:commentReference w:id="N"/></w:r>` because such a Run carries the `commentReference` element through `rawElements`, not `rawXML`.
+
+Effect on the document docx: replacing "適應性" → "配適度" caused the `<w:r><w:commentReference w:id="23"/></w:r>` Run that sat between "適應性" and "，本研究…" to be silently deleted, breaking the comment-marker triplet (`commentRangeStart` + `commentRangeEnd` present, `commentReference` missing). Word's strict OOXML validator rejected the resulting docx with "the file is corrupt and cannot be opened."
+
+#### Fix
+
+`applyOneReplacement` now treats a Run as deletable only when `isTextRun(r) == true` AND `r.rawElements` is nil-or-empty. Runs carrying any `rawElements` payload (`commentReference`, `bookmarkStart`/`End`, `smartTag` legacy carrier, vendor extensions captured under `rawElements`, …) survive the multi-run remove pass.
+
+`isTextRun` and `flattenRuns` are unchanged — searchability of Runs that carry both text AND `rawElements` (rare in practice) is preserved.
+
+#### Backward compatibility
+
+- ✅ Public API unchanged
+- ✅ Single-run replacements unaffected
+- ✅ Existing 879 tests unchanged behaviour
+
+#### Tests added
+
+- `TextReplacementEngineTests.testReplaceMultiRunPreservesCommentReferenceRun` — RED test that reproduces the issue (multi-run match with `<w:commentReference>` Run in the gap → asserts Run survives and `rawElements` payload intact).
+- `TextReplacementEngineTests.testReplaceSingleRunWithAdjacentRawElementsRunIntact` — guard test ensuring single-run path doesn't regress in the future.
+
+## [0.26.0] - 2026-05-04
+
+### Fixed — `rawChildren` placement extends rPr canonical order to vendor + late-typed elements ([#213 follow-up](https://github.com/PsychQuant/ooxml-swift/issues/213))
+
+v0.25.0 fixed `RunProperties.toXML()` typed-emit ordering, but `rawChildren` (parser-captured XML for elements not yet typed-extracted: `bCs`, `webHidden`, `iCs`, `vanish`, `dstrike`, `caps`, `smallCaps`, plus vendor extensions like `w14:ligatures`) were still appended unconditionally at the tail of `<w:rPr>`. On the document docx (<private-repo>#20) this left **417 residual violations** — `bCs` (canonical pos 4) and `webHidden` (pos 18) emitted after `sz`/`color`/`lang`, still potentially within Word's tolerance but unnecessarily fragile.
+
+#### Fix
+
+Generalised the v0.25.0 reorder via a positional emit pipeline:
+
+1. Static `canonicalRPrPosition` table maps every CT_RPr child localName (39 named children + `rPrChange`) to its ECMA-376 §17.3.2.28 schema position.
+2. Each typed emit (rStyle, rFonts, b, i, color, sz, lang, …) now calls `add(pos:xml:)` with its canonical position rather than relying on insertion order.
+3. Each `rawChildren` element is looked up by `localName` in the canonical table; known elements slot at their schema position (e.g. `bCs` → 4, `webHidden` → 18); unknown vendor extensions go to a tail position **before** any `rPrChange` (which always lands at the absolute end per CT_RPr).
+4. Stable sort by canonical position; same-position ties preserve API call order.
+
+#### Side fix — `CharacterSpacing` decomposition
+
+`CharacterSpacing` previously emitted as a monolithic block (`<w:spacing/>` + `<w:position/>` + `<w:kern/>`) that internally used spacing→position→kern order. That sub-sequence violated CT_RPr's spacing(20) → kern(22) → position(23) order. v0.26.0 inline-decomposes the struct in `RunProperties.toXML()` so each sub-element lands at its canonical slot. `CharacterSpacing.toXML()` itself remains for other call sites (TOC fields etc.) but `RunProperties` no longer routes through it.
+
+#### Backward compatibility
+
+- ✅ `RunProperties` struct fields unchanged
+- ✅ `RawElement` API unchanged (still `name` + `xml`)
+- ✅ `CharacterSpacing.toXML()` unchanged (still callable for other sites)
+- ✅ Public API source-compatible
+- ✅ OOXML rendering is order-independent — visual output unchanged
+
+#### Tests added
+
+- `RunTests.testRunPropertiesBCsRawChildEmittedBeforeI`
+- `RunTests.testRunPropertiesWebHiddenRawChildEmittedBeforeColor`
+- `RunTests.testRunPropertiesUnknownVendorExtensionEmittedAtTail`
+- `RunTests.testRunPropertiesMultipleRawChildrenAllSlotted` (mixed bag — bCs / iCs / webHidden / w14:ligatures all interleaved)
+- `RunTests.testRunPropertiesRPrChangeStaysAtTail`
+
+Full suite: **879 tests, 0 failures, 1 established skip** — no regression versus v0.25.0's 874.
+
+## [0.25.0] - 2026-05-04
+
+### Fixed — `<w:rPr>` child element order violates ECMA-376 CT_RPr ([#213](https://github.com/PsychQuant/ooxml-swift/issues/213))
+
+`RunProperties.toXML()` previously emitted children in struct declaration order, which placed `w:rFonts` (canonical position 2) AFTER `w:b/i/u/strike/sz/szCs` (positions 3, 5, 27, 9, 24, 25), and similarly inverted `w:noProof` (15) / `w:kern` (22) / `w:vertAlign` (32) / `w:lang` (36) relative to neighboring siblings. macOS Word's strict OOXML validator rejected docx files when the violation rate climbed above ~10%.
+
+#### Impact
+
+Discovered downstream during document rescue (`<private-repo>#20`): v0.22+ rescue outputs hit a 65% violation rate (4341 of 6675 `<w:rPr>` blocks out of order) and were completely refused by macOS Word — "Word 嘗試開啟此檔案時發生錯誤" dialog with no recovery path. The 4/27 rescue (using v0.21.x) had only 2% violations and Word accepted it with a recovery prompt; v0.22+ pushed past the threshold.
+
+#### Fix
+
+Reordered the `parts.append(...)` calls in `RunProperties.toXML()` to emit children in ECMA-376 §17.3.2.28 canonical sequence. `RunProperties` struct fields and public API are unchanged — Equatable, init signatures, and field declaration order all preserved. Only the internal emit order changed.
+
+Canonical sequence emitted (subset present in this struct):
+
+```
+1.  rStyle      19. color           27. u
+2.  rFonts      20-23. character    28. effect (TextEffect)
+3.  b               Spacing block   32. vertAlign
+5.  i               (spacing/kern/  36. lang
+9.  strike          position)       last. rawChildren
+15. noProof     22. kern (typed)
+                24/25. sz/szCs
+                26. highlight
+```
+
+`rawChildren` (vendor extensions, `<w:rPrChange>`) continue to append last.
+
+#### Tests added
+
+- `RunTests.testRunPropertiesEmitsChildrenInCanonicalOrder` — constructs a RunProperties with 13 fields spanning the canonical sequence, regex-extracts emitted child element names, asserts each adjacent pair is in canonical order
+- `RunTests.testRunPropertiesRStyleFirstAndLangLastAmongTyped` — guards rStyle-first / lang-after-typed invariants
+- `RunTests.testRunPropertiesRFontsBeforeSizeAndBold` — guards the specific regression shape (`rFonts` after `b`/`sz`) that broke 4341/6675 document rPr blocks
+
+Full suite: 874 tests, 0 failures, 1 established skip — no regression.
+
+## [0.24.0] - 2026-05-04
+
+### Added — Cross-document OMath splice ([#211](https://github.com/PsychQuant/ooxml-swift/issues/211))
+
+New public API on `WordDocument` for verbatim copy of `<m:oMath>` XML blocks between paragraphs across two `WordDocument` instances. Unblocks document-rescue use cases (<private-repo>#15 / #17) where 522 inline OMath blocks were lost during prior image-insertion pipelines and need to be restored from a clean baseline document into a working document.
+
+#### API surface
+
+```swift
+public enum OMathSplicePosition {
+    case atStart
+    case atEnd
+    case afterText(_ anchor: String, instance: Int = 1, options: AnchorLookupOptions = AnchorLookupOptions())
+    case beforeText(_ anchor: String, instance: Int = 1, options: AnchorLookupOptions = AnchorLookupOptions())
+}
+
+public enum OMathSpliceRpRMode {
+    case full        // verbatim copy from source Run rPr (default)
+    case omathOnly   // whitelist: rFonts/sz/lang/bold/italic only
+    case discard     // empty rPr
+}
+
+public enum OMathSpliceNamespacePolicy {
+    case strict      // throw on any prefix or URI mismatch
+    case lenient     // accept prefix mismatch (default); throw only on URI mismatch
+}
+
+extension WordDocument {
+    @discardableResult
+    public mutating func spliceOMath(
+        from sourceParagraph: Paragraph,
+        toBodyParagraphIndex: Int,
+        position: OMathSplicePosition,
+        omathIndex: Int = 0,
+        rPrMode: OMathSpliceRpRMode = .full,
+        namespacePolicy: OMathSpliceNamespacePolicy = .lenient
+    ) throws -> Int
+
+    @discardableResult
+    public mutating func spliceParagraphOMath(
+        from sourceParagraph: Paragraph,
+        toBodyParagraphIndex: Int,
+        rPrMode: OMathSpliceRpRMode = .full,
+        namespacePolicy: OMathSpliceNamespacePolicy = .lenient
+    ) throws -> Int
+}
+```
+
+#### Design highlights (per Spectra change `cross-document-omath-splice`)
+
+- **Carrier preservation on extraction**: source's `Run.rawXML` OMath stays in `Run.rawXML` semantics; source's direct-child `unrecognizedChildren` OMath stays in direct-child semantics on target. Round-trip through `DocxWriter.write` + `DocxReader.read` may transition inline-Run OMath into `unrecognizedChildren` (existing `Run.toXML()` emits `rawXML` verbatim without `<w:r>` wrapper) — content is preserved regardless of carrier.
+- **Joint document-order index for `omathIndex`**: when source paragraph contains OMath in both carriers, `omathIndex` references "Nth OMath in source-document order" via `position` joint sort.
+- **Mid-paragraph splice via anchor-Run split**: `.afterText` / `.beforeText` resolving inside or across runs splits the relevant run at the anchor boundary; OMath Run is inserted between segments. All segments share the original run's `position` value — relies on `Paragraph.toXML`'s stable sort to retain insertion order. Does not touch the other 12 position-indexed paragraph carriers (isolated blast radius vs. position-renumber alternative).
+- **Namespace lenient default**: `.lenient` accepts prefix mismatch (e.g., source `mml:` + target `m:` both pointing to the standard OMML URI) by splicing the source XML verbatim; ECMA-376 allows mixed prefixes within one document. URI mismatch (rare; vendor-extension namespaces) always throws regardless of policy.
+- **`xmlns` injection on extraction**: extracted OMath rawXML is augmented with `xmlns:<prefix>="..."` if the source XML didn't carry the declaration locally (Foundation's `XMLElement.xmlString` may not propagate inherited declarations from parent `<w:p>` / `<w:document>`).
+
+#### Tests
+
+`Tests/OOXMLSwiftTests/OMathSpliceTests.swift` — 14 test cases covering all 8 spec requirements:
+
+- single-OMath splice via `Run.rawXML` carrier
+- direct-child OMath splice preserving `unrecognizedChildren` carrier
+- error taxonomy (sourceHasNoOMath / omathIndexOutOfRange / targetParagraphOutOfRange / anchorNotFound)
+- mid-paragraph anchor split (single-run + cross-run anchors)
+- rPr propagation modes (`.full` / `.discard`)
+- namespace policy (`.lenient` accepts prefix mismatch; `.strict` rejects)
+- paragraph-level batch splice (3 OMath splice in source order via auto-derived context anchors)
+- round-trip OMath content preservation across `DocxWriter.write` + `DocxReader.read`
+- no regression on pre-existing OMath in target paragraph
+
+Full suite: 871 tests, 0 failures, 1 pre-existing skip.
+
+#### Spec artifacts
+
+- `openspec/changes/cross-document-omath-splice/proposal.md`
+- `openspec/changes/cross-document-omath-splice/design.md` (6 design decisions with Pros/Cons trade-off tables)
+- `openspec/changes/cross-document-omath-splice/specs/omath-splice/spec.md` (8 requirements / 17 scenarios)
+- `openspec/changes/cross-document-omath-splice/tasks.md` (44 tasks / 9 stages)
+
+#### Out of scope (deferred)
+
+- LaTeX-to-structured-OMML conversion (existing `MathComponent` AST handles the API-built path)
+- Document-level batch (`spliceAllOMath` across entire WordDocument) — paragraph matching kept in caller layer
+- Splice into headers / footers / footnotes / endnotes (body paragraphs only in v0.1)
+- Auto-rewrite of namespace prefix for `.lenient` mode (verbatim copy preserves source XML)
+
+## [0.22.1] - 2026-05-03
+
+### Fixed — `Paragraph.getText()` divergence from `flattenedDisplayText()` ([che-word-mcp#272](https://github.com/PsychQuant/che-word-mcp/issues/272) / [#210](https://github.com/PsychQuant/ooxml-swift/issues/210))
+
+`Paragraph.getText()` was a legacy 2024-era implementation that only joined `runs.map { $0.text }` + `hyperlink.text`, missing every walker enhancement that landed in `flattenedDisplayText()` over the #85 / #92 / #99 / #100 / #101 / #102 / #103 cluster. `che-word-mcp Server.swift:10310` calls `getText()` for `search_text` results, so callers couldn't grep for inline math symbols (α / β / γ / θ / λ / t) — silent zero gaps in match positions.
+
+#### Fix
+
+Collapsed `getText()` body to `return flattenedDisplayText()`. Two paths now identical. All callers (current and future) of either method see consistent text including:
+
+- Direct-child OMML in `unrecognizedChildren` (Pandoc display math)
+- Per-run OMath `visibleText` embedded in `Run.rawXML`
+- Field codes (`<w:fldSimple>`) and alternate-content fallback runs
+- Content controls (`<w:sdt>`)
+
+Callers who specifically want runs-only text (no OMath, no hyperlinks) should call `runs.map { $0.text }.joined()` directly rather than the legacy pre-#43 behavior.
+
+#### Tests
+
+- `Issue43GetTextDelegatesToFlattenedDisplayTextTests` — 4 tests using real Word OOXML fixture (`DocxReader.parseParagraph` round-trip with empty `<w:r><w:t></w:t></w:r>` wrappers around `<m:oMath>` direct child, NOT synthetic `Paragraph(text:)` per #93 release-note lesson)
+- Full suite: 852 tests, 0 failures, 1 pre-existing skip — no regressions
+
+#### Library design lesson
+
+The cluster fixes (#85 / #92 / #99-#103) all landed in `flattenedDisplayText()`, leaving `getText()` as a silent legacy alias. Two-path divergence with subtly different OMath semantics is the foot-gun. This release collapses the divergence at the source so `flattenedDisplayText()` becomes the canonical contract; future similar issues should also delegate to the same path.
+
+#### Downstream impact (transitive)
+
+- `che-word-mcp__search_text` auto-benefits via Package.resolved bump (no MCP source changes)
+- `<private-repo>#6` (document 30 inline math symbols) unblocked from automation
+
+#### Release verification
+
+PR [#44](https://github.com/PsychQuant/ooxml-swift/pull/44) merged 2026-05-03T04:58:08Z (commit `f472563`). Full IDD pipeline ran via `/idd-all #210 --cwd` (cross-repo orchestration from a document-editing session in 0821 <name>).
+
+## [0.22.0] - 2026-05-02
+
+Math-script-insensitive anchor lookup. See [GitHub release notes](https://github.com/PsychQuant/ooxml-swift/releases/tag/v0.22.0). (CHANGELOG entry omitted at release time; this stub maintains version-row continuity.)
+
 ## [0.21.11] - 2026-05-01
 
 ### Added — Bilateral mirror coverage for direct-child OMML across 4 wrapper positions ([cluster fix che-word-mcp #99 / #100 / #101 / #102 / #103](https://github.com/PsychQuant/che-word-mcp/issues/99))
