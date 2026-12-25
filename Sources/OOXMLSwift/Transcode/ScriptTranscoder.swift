@@ -317,7 +317,9 @@ public enum ScriptExporter {
     /// which it does only for a swift-sourced entry with a lossless DSL
     /// spelling, and the block's text to be what the paragraph ends up with: a
     /// later `setRuns` replaces it, so the slot has to go there instead
-    /// (#95). Everything else uses a `// @slot` directive.
+    /// (#95). The DSL itself writes that pair for text that needs
+    /// `xml:space="preserve"` (#259). Everything else uses a `// @slot`
+    /// directive.
     private static func isScriptTextSlot(_ entry: LogEntry, paraId: String,
                                          overwrites: SlotTextOverwrites) -> Bool {
         guard entry.source == .swift, !paraId.isEmpty,
