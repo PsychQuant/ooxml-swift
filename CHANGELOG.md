@@ -16,6 +16,7 @@ All notable changes to ooxml-swift will be documented in this file.
   - `semantic`：呼叫端標在 run 上的 `Run.semantic`（例如行內程式碼），只放在文字片段。
   - `RevisionView`：`.accepted`（全部接受）、`.original`（全部拒絕）、`.all`。追蹤的格式變更不套用。
   - `Paragraph.markRevisions` 與 `isMarkVisible(in:)`：段落標記本身的修訂。段落標記被刪除時，內容接到下一段。
+  - `[BodyChild].blocks(showing:)`：依指定的修訂檢視列出段落與表格，標記不在該檢視裡的段落接到下一段（`BodyBlock`）。表格列的插入與刪除不套用。
   - raw XML 裡只有空白的 `w:t`，讀取介面會還原；寫出的 raw XML 不變，仍是 #249。行內 `w:sdt` 之後的空白仍受 #249 的形態 2a 影響。
   - 讀檔時多記下 run、`w:fldSimple`、巢狀內容控制項的子元素順序。這些紀錄不參與 `==`，也不寫出；對應的內容被改過之後就不再使用。寫檔與接受／拒絕修訂的行為不變。
 
