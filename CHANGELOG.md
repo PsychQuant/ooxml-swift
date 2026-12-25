@@ -10,6 +10,12 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
+- **XML 空白的判定改成逐 Unicode scalar，不再漏掉 CRLF**（#256、#257）。Swift 把 CR LF 當成一個 `Character`，它不等於 `" "`、`"\t"`、`"\n"`、`"\r"` 中的任何一個，逐 `Character` 比對這四個會漏掉它（與 #163 同一個成因）。新增內部的 `Character.isXMLWhitespace`（U+0020、U+0009、U+000A、U+000D，逐 scalar），下列三處改用它：
+  - `OperationReducer.setFragmentText`：`setRunFormatInRange` 拆開 run 之後，頭或尾是 CRLF 的片段現在也帶 `xml:space="preserve"`（#256）。頭尾改看第一個與最後一個 scalar，所以「空格加組合符號」開頭的片段也算。
+  - `WhitespaceOverlay`：`<w:t`、`<w:delText` 後面直接接 CRLF 時現在被認成標籤名稱的邊界。以前這個元素不被計數，同一個 part 裡它之後的保留空白序號都錯位一格（#257）。
+  - `BodySurgery.repairNamespaces`：開始標籤名稱後面是 CRLF 時，`xmlns:*` 宣告現在插在名稱後面。以前會越過 CRLF，插到後面第一個空格、`/` 或 `>` 的位置，那個位置可能在屬性值裡（#257）。
+  - #257 列的其餘各項都在 `RawChannelSlotSurgery.swift`，以 #163 的改動為前提，這一版沒有處理。
+
 - **`XmlTreeReader` 接受 XML 1.0 允許的非 ASCII 名稱字元**（#126）：元素名稱、屬性名稱、命名空間前綴與 PI target 以前只認 ASCII，遇到合法的 Unicode 名稱（例如 `<é.math:oMath xmlns:é.math="…">`）就在第一個 UTF-8 位元組丟出 `unexpectedCharacter`。`document.xml` 內文含這種名稱的檔案，`DocxReader.read` 讀不進來，存檔時 writer 重新剖析序列化結果也會失敗。
   - reader 現在在名稱裡逐一解碼 UTF-8 scalar，依 XML 1.0 第五版的 `NameStartChar`、`NameChar` 範圍判斷。ASCII 名稱走原本的路徑，行為不變。位移與 `sourceRange` 仍以位元組計；名稱存成解碼後的字串，重新輸出時與來源位元組相同。
   - 仍然會被拒絕的：不在上述範圍內的字元（例如 `×`、全形空白）；只能出現在非首位的字元放在名稱開頭（例如組合符號 U+0301、`·`）；名稱裡不合法的 UTF-8（沒有前導位元組的 continuation byte、截斷、overlong、surrogate、超過 U+10FFFF）。
