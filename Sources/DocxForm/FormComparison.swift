@@ -122,8 +122,8 @@ public enum FormComparison {
     private static let maxTablePairs = 1_000_000
 
     /// Compares two lists of sibling tables. Order alone would shift every
-    /// table after an extra one, so tables with equal cells pair first, then
-    /// tables with the same layout, always keeping both orders. What is left
+    /// table after an extra one, so tables that share cell texts pair first,
+    /// always keeping both orders (see `counterparts`). What is left
     /// between two pairs is paired in order when both sides have equally many,
     /// and is otherwise reported as having no counterpart.
     private static func compareTables(_ tablesA: [Int], in a: FormCopy, _ tablesB: [Int], in b: FormCopy) -> [FormDifference] {
@@ -147,24 +147,36 @@ public enum FormComparison {
         return out
     }
 
+    /// Pairs as many tables that share a cell text as possible, then those
+    /// that share the most, then empty tables with the same layout. With equal
+    /// counts, order stands unless it leaves more tables without anything in
+    /// common: repeated blocks may hold the same values in another order.
     private static func counterparts(_ tablesA: [Int], in a: FormCopy, _ tablesB: [Int], in b: FormCopy) -> [(Int, Int)] {
         guard !tablesA.isEmpty, !tablesB.isEmpty, tablesA.count + tablesB.count > 2 else { return [] }
         guard tablesA.count <= maxTablePairs / tablesB.count else {
             return (0..<min(tablesA.count, tablesB.count)).map { ($0, $0) }
         }
         let outlinesA = tablesA.map { Outline($0, in: a) }, outlinesB = tablesB.map { Outline($0, in: b) }
-        // One equal cell outweighs any number of tables that only look alike.
+        // One equal cell outweighs any number of tables that only look alike,
+        // and one more pair with an equal cell any number of equal cells.
         let equalCell = min(tablesA.count, tablesB.count) + 1
+        let sharingPair = equalCell * (outlinesA.reduce(1) { $0 + $1.cellCount })
+        func scored(_ x: Outline, _ y: Outline) -> Int {
+            let equal = x.equalCells(y)
+            return equal > 0 ? sharingPair + equal * equalCell : (x.looksLike(y) ? 1 : 0)
+        }
         // best[i][j]: the highest score when pairing tables i... with j... in order.
         var best = [[Int]](repeating: [Int](repeating: 0, count: tablesB.count + 1), count: tablesA.count + 1)
         var score = best
         for i in tablesA.indices.reversed() {
-            for j in tablesB.indices.reversed() where outlinesA[i].layout == outlinesB[j].layout {
-                score[i][j] = outlinesA[i].equalCells(outlinesB[j]) * equalCell + 1
-            }
             for j in tablesB.indices.reversed() {
+                score[i][j] = scored(outlinesA[i], outlinesB[j])
                 best[i][j] = max(best[i + 1][j], best[i][j + 1], score[i][j] + best[i + 1][j + 1])
             }
+        }
+        if tablesA.count == tablesB.count {
+            let sharingInOrder = tablesA.indices.filter { score[$0][$0] >= sharingPair }.count
+            if best[0][0] / sharingPair <= sharingInOrder { return tablesA.indices.map { ($0, $0) } }
         }
         var pairs: [(Int, Int)] = []
         var i = 0, j = 0
@@ -184,7 +196,7 @@ public enum FormComparison {
     /// A table's layout and cell texts, for finding its counterpart.
     private struct Outline {
         /// The cells' grid positions, or why the grid cannot be read.
-        let layout: [String]
+        private let layout: [String]
         private let texts: [String]
         /// Texts of the cells of nested tables: a layout table has no others.
         private let nested: [String: Int]
@@ -209,10 +221,30 @@ public enum FormComparison {
             }
         }
 
-        /// Only meaningful between tables with the same layout.
+        var cellCount: Int { texts.count + nested.values.reduce(0, +) }
+
+        /// Cells with the same text: at the same place when the layouts
+        /// agree, anywhere when they do not (a row may have been added).
         func equalCells(_ other: Outline) -> Int {
-            zip(texts, other.texts).filter { $0 == $1 && !Self.isBlank($0) }.count
-                + nested.reduce(0) { $0 + min($1.value, other.nested[$1.key] ?? 0) }
+            let own = layout == other.layout
+                ? zip(texts, other.texts).filter { $0 == $1 && !Self.isBlank($0) }.count
+                : Self.common(Self.counted(texts), Self.counted(other.texts))
+            return own + Self.common(nested, other.nested)
+        }
+
+        /// The same layout, with nothing written in at least one of the two.
+        func looksLike(_ other: Outline) -> Bool {
+            layout == other.layout && (isEmpty || other.isEmpty)
+        }
+
+        private var isEmpty: Bool { nested.isEmpty && texts.allSatisfy(Self.isBlank) }
+
+        private static func counted(_ texts: [String]) -> [String: Int] {
+            Dictionary(texts.filter { !isBlank($0) }.map { ($0, 1) }, uniquingKeysWith: +)
+        }
+
+        private static func common(_ a: [String: Int], _ b: [String: Int]) -> Int {
+            a.reduce(0) { $0 + min($1.value, b[$1.key] ?? 0) }
         }
 
         private static func isBlank(_ text: String) -> Bool { text.allSatisfy(\.isWhitespace) }
@@ -349,12 +381,14 @@ private struct CellContent {
         let paragraphs = FormOperations.flattenBlocks(index.children(of: tc), in: index)
             .filter { index.tags[$0].name == "w:p" }
         var separator = ""
+        // A paragraph whose mark is deleted or moved away joins the next one.
+        var isJoined = false
         for p in paragraphs {
             let paragraphStart = units.count
             append(separator)
             let mark = index.child(of: p, named: "w:pPr").flatMap { index.child(of: $0, named: "w:rPr") }
             // A box is often the list bullet; a `%1` level is a generated number.
-            if let reference = FormLocator.ownNumbering(of: p, in: index),
+            if !isJoined, let reference = FormLocator.ownNumbering(of: p, in: index),
                let bullet = copy.numbering?.levelText(numId: reference.numId, ilvl: reference.ilvl),
                !bullet.contains("%") {
                 let start = units.count
@@ -369,13 +403,13 @@ private struct CellContent {
                 appendText(of: run, in: index)
                 if let rPr = index.child(of: run, named: "w:rPr") { format(from: start, as: rPr, in: index) }
             }
-            // A paragraph whose mark is deleted or moved away joins the next
-            // one, and is gone altogether when nothing of it is left.
+            // Without its mark and its text, nothing of the paragraph is left.
             let isMarkGone = mark.map { index.child(of: $0, named: "w:del") ?? index.child(of: $0, named: "w:moveFrom") } ?? nil != nil
             if isMarkGone, units.count == runStart {
                 units.removeSubrange(paragraphStart...)
             } else {
                 separator = isMarkGone ? "" : "\n"
+                isJoined = isMarkGone
             }
         }
     }

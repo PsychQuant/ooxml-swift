@@ -180,6 +180,11 @@ final class MacdocIssue333FormComparisonTests: XCTestCase {
         }
         XCTAssertEqual(try FormComparison.compare(copy("□"), copy("■")), [.text(r1c1, first: "□A", second: "■A")])
         XCTAssertEqual(try FormComparison.compare(copy("%1."), copy("%1)")), [])
+        let gone = TestXML.numbered.replacingOccurrences(of: "</w:pPr>", with: "<w:rPr><w:del w:id=\"3\"/></w:rPr></w:pPr>")
+        func items(_ content: String) -> FormComparisonInput { form(tbl([tc(content)]), numbering: TestXML.numbering()) }
+        XCTAssertEqual(try FormComparison.compare(
+            items(TestXML.paragraph(nil, pPr: gone, text("a")) + TestXML.paragraph(nil, pPr: TestXML.numbered, text("b"))),
+            items(TestXML.paragraph(nil, pPr: TestXML.numbered, text("ab")))), [])
         let body = tbl([tc(TestXML.paragraph(nil, pPr: TestXML.numbered, text("A")))])
         XCTAssertEqual(try FormComparison.compare(copy("□"), form(body)), [])
         let marked = TestXML.numbered.replacingOccurrences(of: "</w:pPr>", with: "<w:rPr>\(black)</w:rPr></w:pPr>")
@@ -230,6 +235,27 @@ final class MacdocIssue333FormComparisonTests: XCTestCase {
         func field(_ label: String) -> String { tbl([tc(p(text(label))), tc(p())]) + p() }
         XCTAssertEqual(try compare(field("Note") + field("Name") + field("Unit"), field("Name") + field("Unit") + field("Remark")),
                        [.table(1, .onlyInFirst), .table(3, .onlyInSecond)])
+    }
+
+    func testRepeatedBlocksKeepTheirOrder() throws {
+        func member(_ a: String, _ b: String) -> String { tbl([tc(p(text("Name"))), tc(p(text(a))), tc(p(text(b)))]) + p() }
+        func cell(_ table: Int, _ column: Int) -> CellPosition { .cell(table: table, rows: 1...1, columns: column...column) }
+        XCTAssertEqual(try compare(member("W", "1") + member("L", "2"), member("L", "2") + member("C", "3")),
+                       [.text(cell(1, 2), first: "W", second: "L"), .text(cell(1, 3), first: "1", second: "2"),
+                        .text(cell(2, 2), first: "L", second: "C"), .text(cell(2, 3), first: "2", second: "3")])
+    }
+
+    func testAddedRowsDoNotPairUnrelatedTables() throws {
+        func table(_ label: String, rows: Int) -> String {
+            "<w:tbl><w:tblPr/><w:tblGrid/>" + (1...rows).map { "<w:tr>\(tc(p(text("\(label)\($0)"))))</w:tr>" }.joined() + "</w:tbl>" + p()
+        }
+        let sizes: [FormDifference] = [
+            .table(1, .size(firstRows: 2, firstColumns: 1, secondRows: 3, secondColumns: 1)),
+            .table(2, .size(firstRows: 3, firstColumns: 1, secondRows: 4, secondColumns: 1)),
+        ]
+        let first = table("P", rows: 2) + table("Q", rows: 3), second = table("P", rows: 3) + table("Q", rows: 4)
+        XCTAssertEqual(try compare(first, second), sizes)
+        XCTAssertEqual(try compare(first, second + table("N", rows: 1)), sizes + [.table(3, .onlyInSecond)])
     }
 
     func testLayoutAndUnreadableTablesFindTheirCounterpart() throws {
