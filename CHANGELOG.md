@@ -23,6 +23,17 @@ All notable changes to ooxml-swift will be documented in this file.
 
 - **DocxForm：`rewriteDocument` 可指定讀取上限與暫存目錄前綴**（#240 的其中兩項）— `DocxPackage.rewriteDocument` 新增三個有預設值的參數：`limit` 與 `maxEntries` 原樣傳給 `read`（與 `read`／`readParts` 相同，預設仍是 512 MB 與 10,000 個 entry），路徑由模型提供的呼叫端可以收更低的上限；`stagingPrefix` 決定輸出檔旁那個私有暫存目錄的名稱前綴。預設前綴由 `.macdoc-form-` 改為 `.docx-form-`（`DocxPackage.defaultStagingPrefix`），不再帶單一呼叫端的名字。前綴為空、超過 64 個位元組、或含 `/`、`\`、控制字元（U+0000 到 U+001F、U+007F 到 U+009F，含 NUL）時，在讀寫任何東西之前就以 `writeFailed` 拒絕；其他檔案系統不接受的前綴（例如 APFS 不收未指派的字碼）要到建立暫存目錄時才會失敗，不留下任何輸出，訊息會指出是哪個前綴。`DocxPackageError.tooLarge` 的訊息改為寫出實際套用的上限：不是整數 MB 時改用 KB 或位元組（以前 2999 個位元組的上限會寫成 0 MB，1.5 MB 會寫成 1 MB），整數 MB 的訊息不變；`read` 與 `readParts` 的訊息相同。既有呼叫不需要改。訊息裡的 CLI 旗標名稱（#240 第一項）這次沒有動，要與 macdoc 的 CLI 測試一起調整。
 
+### Fixed
+
+- **`WordDSLSwift` 寫出的文字，頭尾有空白時 `<w:t>` 帶 `xml:space="preserve"`**（#259）。以前 DSL 建的 run 都不帶這個屬性，Word 會把 `<w:t>` 頭尾的空白去掉，所以段落裡格式不同的文字相鄰時（一般字接斜體、斜體接超連結）交界處的空格不見，字黏在一起。
+  - DSL 建 run 的每一處（一般段落、Tab／換行／書籤所在的段落、超連結、表格儲存格）現在依 typed serializer 的同一條規則（頭或尾是空白，或有連續兩個空白）設定 `RunPayload.preserveSpace`。
+  - **行為改變**：只有純文字、而文字符合上面那條規則的 DSL 段落（例如 `Paragraph { "  indented" }`、`Paragraph { "a  b" }`），op log 從一個 `appendParagraph(text:)` 變成 `appendParagraph(text: "")` 加一個只有一個 run 的 `setRuns`。這與 `ReverseExtractor` 對同一種 run 的寫法相同；`appendParagraph` 的 `text` 寫出的 `<w:t>` 沒有辦法帶屬性。不符合規則的段落（頭尾沒有空白，中間也沒有連續兩個空白）不變。空白的判定是 Swift 的 `Character.isWhitespace`。`setRuns` 以段落的 id 找段落，所以 id 是空字串、或與前面的段落重複時，仍用 `appendParagraph(text:)`：文字留在原來的段落，但沒有 `xml:space="preserve"`，頭尾的空白在 Word 裡一樣會被去掉。
+  - 匯出 script 時，slot 指定的段落如果內容由後面的 `setRuns` 寫入，改以 `// @slot` 綁定那個 `setRuns`，預設值是原本的文字。以前這種段落只要能寫成 DSL，slot 就綁在空的 `appendParagraph` 文字上，呼叫端給的值會被 `setRuns` 蓋掉而沒有錯誤；格式混排的段落原本就有這個問題。內容由 `setParagraphContent` 寫入的段落（有 Tab、換行、超連結、書籤）沒有單一的文字可以替換，現在指定 slot 會擲出 `slotDesignationFailure`，以前是默默忽略給的值。
+  - `mdocx` fixture 的 4 個對照檔（`02b-explicit-run-multi-format`、`04-mirrored-element-set`、`08-explicit-id-everywhere`、`12-hyperlink-url-anchor-mailto` 的 `.normalized.docx`）跟著更新；新舊之間只差 `word/document.xml` 裡多出來的 `xml:space="preserve"`。
+  - 還沒有涵蓋的：`ScriptImporter.parse`（`.mdocx` 原始碼不經編譯、直接解析成 op log 的路徑）對純文字段落仍然輸出 `appendParagraph(text:)`，頭尾的空白一樣會被 Word 去掉。改它會讓 `ScriptExporter` 匯出、再解析回來的 log 與原本不同，這次沒有動。
+  - 沒有改 `OperationReducer`：它也用在從既有檔案重建的路徑，在那裡自行推斷會讓重建結果與來源不再 byte-equal。
+  - `Run.needsXMLSpacePreserve` 的存取層級從 internal 改成 `package`，讓 `WordDSLSwift` 可以用同一條規則；沒有增加公開 API。
+
 ## [3.22.0] - 2026-11-10
 
 ### Fixed
