@@ -54,8 +54,8 @@ final class DocxFormPublicAPITests: XCTestCase {
     func testComparisonReportsWhatOneCopyHas() throws {
         let other = String(decoding: form, as: UTF8.self).replacingOccurrences(of: "Applicant", with: "Someone")
         let differences = try FormComparison.compare(
-            FormComparisonInput(documentXML: form, corePropertiesXML: nil),
-            FormComparisonInput(documentXML: Array(other.utf8), corePropertiesXML: nil))
+            FormComparisonInput(documentXML: form, corePropertiesXML: nil, numberingXML: nil),
+            FormComparisonInput(documentXML: Array(other.utf8), corePropertiesXML: nil, numberingXML: nil))
         XCTAssertEqual(differences, [.text(.cell(table: 1, rows: 1...1, columns: 2...2),
                                            first: "Applicant", second: "Someone")])
         XCTAssertEqual(FormComparison.corePropertiesPart, "docProps/core.xml")

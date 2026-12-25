@@ -23,9 +23,9 @@ final class MacdocIssue333FormComparisonTests: XCTestCase {
         "<w:tbl><w:tblPr/><w:tblGrid/>\(rows.map { "<w:tr>\($0.joined())</w:tr>" }.joined())</w:tbl>"
     }
 
-    private func form(_ body: String, core: String? = nil) -> FormComparisonInput {
+    private func form(_ body: String, core: String? = nil, numbering: [UInt8]? = nil) -> FormComparisonInput {
         FormComparisonInput(documentXML: TestXML.document(body + TestXML.bodySection),
-                            corePropertiesXML: core.map { Array($0.utf8) })
+                            corePropertiesXML: core.map { Array($0.utf8) }, numberingXML: numbering)
     }
 
     private func compare(_ a: String, _ b: String) throws -> [FormDifference] {
@@ -96,6 +96,89 @@ final class MacdocIssue333FormComparisonTests: XCTestCase {
                        [.text(r1c1, first: "long□", second: "x□")])
     }
 
+    func testMarksOnDifferentBoxesAreReportedWhenTheTextDiffersToo() throws {
+        let mark = [FormattedText(value: "black", text: "□")]
+        XCTAssertEqual(
+            try compareCells(p(text("□", black), text("A □B Name: Wang")),
+                             p(text("□A "), text("□", black), text("B Name: Li"))),
+            [.text(r1c1, first: "□A □B Name: Wang", second: "□A □B Name: Li"),
+             .highlight(r1c1, first: mark, second: mark)])
+        // Text changed on both sides of an unchanged marked box.
+        XCTAssertEqual(try compareCells(p(text("1 yes"), text("□", black), text(" x 2")),
+                                        p(text("3 yes"), text("□", black), text(" x 4"))),
+                       [.text(r1c1, first: "1 yes□ x 2", second: "3 yes□ x 4")])
+    }
+
+    func testOnlyThePartWithoutCounterpartIsListed() throws {
+        XCTAssertEqual(try compareCells(p(text("AB", black)), p(text("A", black), text("B"))),
+                       [.highlight(r1c1, first: [FormattedText(value: "black", text: "B")], second: [])])
+    }
+
+    func testMarksInVeryLongDifferentTextsAreReportedNotDropped() throws {
+        let long = String(repeating: "甲", count: 1500), other = String(repeating: "乙", count: 1500)
+        let found = try compareCells(p(text(long + "□", black), text("1")), p(text(other + "□", black), text("2")))
+        XCTAssertEqual(found.last, .highlight(r1c1, first: [FormattedText(value: "black", text: long + "□")],
+                                              second: [FormattedText(value: "black", text: other + "□")]))
+    }
+
+    func testShadingThatDrawsWithThePatternColour() throws {
+        func solid(_ color: String) -> String { p(text("x", "<w:shd w:val=\"solid\" \(color) w:fill=\"auto\"/>")) }
+        XCTAssertEqual(try compareCells(solid("w:color=\"000000\""), solid("w:color=\"ffff00\"")),
+                       [.shading(r1c1, first: [FormattedText(value: "solid/auto/000000", text: "x")],
+                                 second: [FormattedText(value: "solid/auto/FFFF00", text: "x")])])
+        func theme(_ extra: String) -> String {
+            p(text("x", "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"DDDDDD\" w:themeFill=\"accent1\" \(extra)/>"))
+        }
+        XCTAssertEqual(try compareCells(theme(""), theme("w:themeFillTint=\"33\"")),
+                       [.shading(r1c1, first: [FormattedText(value: "clear/accent1", text: "x")],
+                                 second: [FormattedText(value: "clear/accent1+tint33", text: "x")])])
+    }
+
+    func testSameCodeInAnotherSymbolFont() throws {
+        func symbol(_ font: String) -> String { p("<w:r><w:sym w:font=\"\(font)\" w:char=\"F052\"/></w:r>") }
+        XCTAssertEqual(try compareCells(symbol("Wingdings"), symbol("Wingdings 2")),
+                       [.symbolFont(r1c1, first: [FormattedText(value: "Wingdings", text: "\u{F052}")],
+                                    second: [FormattedText(value: "Wingdings 2", text: "\u{F052}")])])
+    }
+
+    func testLegacyFormFields() throws {
+        func field(_ data: String) -> String {
+            p("<w:r><w:fldChar w:fldCharType=\"begin\"><w:ffData>\(data)</w:ffData></w:fldChar></w:r>"
+                + "<w:r><w:instrText> FORM </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r>")
+        }
+        func box(_ state: String) -> String { field("<w:checkBox><w:default w:val=\"0\"/>\(state)</w:checkBox>") }
+        XCTAssertEqual(try compareCells(box("<w:checked/>"), box("")), [.text(r1c1, first: "☒", second: "☐")])
+        XCTAssertEqual(try compareCells(box("<w:checked w:val=\"0\"/>"), box("")), [])
+        func list(_ choice: String) -> String {
+            field("<w:ddList>\(choice)<w:listEntry w:val=\"A\"/><w:listEntry w:val=\"B\"/></w:ddList>")
+        }
+        XCTAssertEqual(try compareCells(list("<w:result w:val=\"1\"/>"), list("")), [.text(r1c1, first: "B", second: "A")])
+    }
+
+    func testTextInAFallbackCountsOnce() throws {
+        let choice = "<mc:Choice Requires=\"w16se\"><w16se:symEx w16se:char=\"2611\"/></mc:Choice>"
+        XCTAssertEqual(
+            try compareCells(p("<w:r><mc:AlternateContent>\(choice)<mc:Fallback><w:t>☑</w:t></mc:Fallback></mc:AlternateContent></w:r>"), p()),
+            [.text(r1c1, first: "☑", second: "")])
+        let twice = "<mc:AlternateContent><mc:Choice Requires=\"x\">\(text("a"))</mc:Choice><mc:Fallback>\(text("a"))</mc:Fallback></mc:AlternateContent>"
+        XCTAssertEqual(try compareCells(p(twice), p(text("a"))), [])
+    }
+
+    func testDeletedAndMovedAwayTextDoesNotCount() throws {
+        let deleted = "<w:del w:id=\"1\"><w:r><w:sym w:font=\"Wingdings\" w:char=\"F0FE\"/><w:delText>x</w:delText></w:r></w:del>"
+        XCTAssertEqual(try compareCells(p(deleted, text("a")), p(text("a"))), [])
+        XCTAssertEqual(try compareCells(p("<w:moveFrom w:id=\"1\">\(text("a"))</w:moveFrom>", "<w:moveTo w:id=\"2\">\(text("a"))</w:moveTo>"),
+                                        p(text("a"))), [])
+    }
+
+    func testListBullets() throws {
+        func copy(_ glyph: String) -> FormComparisonInput {
+            form(tbl([tc(TestXML.paragraph(nil, pPr: TestXML.numbered, text("A")))]), numbering: TestXML.numbering(boxLevelText: glyph))
+        }
+        XCTAssertEqual(try FormComparison.compare(copy("□"), copy("■")), [.text(r1c1, first: "□A", second: "■A")])
+        XCTAssertEqual(try FormComparison.compare(copy("%1."), copy("%1)")), [])
+    }
+
     func testShading() throws {
         let yellow = "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"ffff00\"/>"
         XCTAssertEqual(try compareCells(p(text("x")), p(text("x", yellow))),
@@ -122,6 +205,34 @@ final class MacdocIssue333FormComparisonTests: XCTestCase {
                        [.table(1, .mergedCells(first: ["r1c1", "r1c2-3"], second: ["r1c1-2", "r1c3"]))])
         XCTAssertEqual(try compare(tbl(row(1, "a")), tbl(row(1, "a")) + p() + tbl(row(1, "b"))),
                        [.table(2, .onlyInSecond)])
+    }
+
+    func testAnExtraTableDoesNotShiftTheOthers() throws {
+        func field(_ label: String, _ value: String) -> String { tbl([tc(p(text(label))), tc(p(text(value)))]) }
+        let shared = field("Name", "") + p() + field("Unit", "")
+        XCTAssertEqual(try compare(shared, field("Note", "x") + p() + shared), [.table(1, .onlyInSecond)])
+        XCTAssertEqual(try compare(field("Note", "x") + p() + field("Name", "a") + p() + field("Unit", ""), shared),
+                       [.table(1, .onlyInFirst), .text(.cell(table: 2, rows: 1...1, columns: 2...2), first: "a", second: "")])
+        // A table added inside a cell stays inside that cell.
+        func outer(_ inner: String) -> String { tbl([tc(p(text("Outer")) + inner + p())]) + p() + shared }
+        XCTAssertEqual(try compare(outer(field("Note", "x")), outer("")), [.table(2, .onlyInFirst)])
+    }
+
+    func testTablesNestedInTablesThatDoNotLineUpAreStillCompared() throws {
+        func nested(_ value: String, extra: Int) -> String {
+            tbl([tc(tbl([tc(p(text(value)))]) + p())] + (0..<extra).map { _ in tc(p()) })
+        }
+        XCTAssertEqual(try compare(nested("x", extra: 0), nested("y", extra: 1)),
+                       [.table(1, .size(firstRows: 1, firstColumns: 1, secondRows: 1, secondColumns: 2)),
+                        .text(.cell(table: 2, rows: 1...1, columns: 1...1), first: "x", second: "y")])
+    }
+
+    func testAnotherRootIsAnErrorNotAnEmptyResult() throws {
+        let other = FormComparisonInput(documentXML: Array("<ns0:document><ns0:body/></ns0:document>".utf8),
+                                        corePropertiesXML: nil, numberingXML: nil)
+        XCTAssertThrowsError(try FormComparison.compare(other, form(""))) {
+            XCTAssertEqual($0 as? FormComparisonError, .notAWordDocument(root: "ns0:document"))
+        }
     }
 
     func testUnreadableGridIsReportedEvenWhenBothSidesHaveIt() throws {
