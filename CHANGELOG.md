@@ -10,6 +10,12 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
+- **XML 空白的判定改成逐 Unicode scalar，不再漏掉 CRLF**（#256、#257）。Swift 把 CR LF 當成一個 `Character`，它不等於 `" "`、`"\t"`、`"\n"`、`"\r"` 中的任何一個，逐 `Character` 比對這四個會漏掉它（與 #163 同一個成因）。新增內部的 `Character.isXMLWhitespace`（U+0020、U+0009、U+000A、U+000D，逐 scalar），下列三處改用它：
+  - `OperationReducer.setFragmentText`：`setRunFormatInRange` 拆開 run 之後，頭或尾是 CRLF 的片段現在也帶 `xml:space="preserve"`（#256）。頭尾改看第一個與最後一個 scalar，所以「空格加組合符號」開頭的片段也算。
+  - `WhitespaceOverlay`：`<w:t`、`<w:delText` 後面直接接 CRLF 時現在被認成標籤名稱的邊界。以前這個元素不被計數，同一個 part 裡它之後的保留空白序號都錯位一格（#257）。
+  - `BodySurgery.repairNamespaces`：開始標籤名稱後面是 CRLF 時，`xmlns:*` 宣告現在插在名稱後面。以前會越過 CRLF，插到後面第一個空格、`/` 或 `>` 的位置，那個位置可能在屬性值裡（#257）。
+  - #257 列的其餘各項都在 `RawChannelSlotSurgery.swift`，以 #163 的改動為前提，這一版沒有處理。
+
 - **讀進來的原樣 XML（OMath 等）重新輸出時，空元素不再被展開成長形式**（#220）：reader 用 `XMLElement.xmlString` 擷取原樣保留的子樹，Foundation 會把 `<w:rFonts …/>`、`<w:i/>` 這類空元素寫成 `<w:rFonts …></w:rFonts>`。含 OMath 的段落只要被重新序列化，數學式裡的每個空元素都變成長形式，檔案變大，也和 Word 的輸出不一致。現在所有原樣擷取（OMath、smartTag、customXml、內容控制項內容、未辨識的子元素等）都以 `.nodeCompactEmptyElement` 輸出，空元素維持自閉合。有內容的元素不受影響。反過來，來源裡寫成 `<a></a>` 的空元素，在段落被重新序列化時會變成 `<a/>`（以前是 `<a/>` 變成 `<a></a>`）；沒有被改動的段落走位元組保留的路徑，不受影響。
   - 讀公式文字的 `OMMLParser` 一併調整，`<m:sub/>` 與 `<m:sub></m:sub>` 都讀成空欄位。它以前只認得長形式，遇到自閉合的空欄位會拿到內層公式的同名欄位：隱藏上下限的 `∑xᵢ` 會讀成 `∑ixi`，全文擷取、文字定位與取代都受影響。現在每個欄位只取自己的直接子元素，根號也只看自己的 `m:radPr` 有沒有標 `m:degHide`。
   - 順帶的行為改變：巢狀下標 `(xᵢ)ⱼ` 的文字從 `xii` 變成 `xij`；檔案裡標了 `<m:degHide m:val="1"/>` 但仍留著內容的根次，不再出現在公式文字裡。
