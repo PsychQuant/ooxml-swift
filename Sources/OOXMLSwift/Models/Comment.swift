@@ -106,8 +106,8 @@ public struct CommentsCollection: Equatable {
 
     /// 取得下一個可用的註解 ID
     public mutating func nextCommentId() -> Int {
-        let maxId = comments.map { $0.id }.max() ?? 0
-        return maxId + 1
+        // #232: ids come from the file; one at Int.max made `+ 1` trap.
+        IdAllocation.nextId(after: comments.map { $0.id }, whenEmpty: 1, floor: 1)
     }
 
     /// 新增註解
