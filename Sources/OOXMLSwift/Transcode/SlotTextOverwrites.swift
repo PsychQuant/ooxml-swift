@@ -6,48 +6,65 @@
 
 import Foundation
 
-/// The operations of a log that replace a paragraph's whole content or remove
-/// the paragraph, addressed by `w14:paraId`.
+/// The operations of a log that put text into a paragraph, replace its whole
+/// content or remove it, addressed by `w14:paraId`. An undone operation is not
+/// replayed, so it is left out: a slot must never be bound to one.
 ///
-/// Closed list: `setRuns`, `setText`, `setParagraphContent`,
-/// `removeParagraph` and `removeNode`. An operation that addresses a run
-/// inside the paragraph, or an ancestor of it, is not recognised.
+/// Closed list of overwriting operations: `setRuns`, `setText`,
+/// `setParagraphContent`, `removeParagraph` and `removeNode`. An operation
+/// that addresses a run inside the paragraph, or an ancestor of it, is not
+/// recognised.
 struct SlotTextOverwrites {
 
     private struct Overwrite {
         var index: Int
-        var paraId: String
-        var opType: String
+        var op: Operation
     }
 
-    private let overwrites: [Overwrite]
+    /// Both by paraId, in log order.
+    private var overwrites: [String: [Overwrite]] = [:]
+    private var appends: [String: [Int]] = [:]
 
     init(log: OperationLog) {
-        // An undone operation is not replayed and overwrites nothing. A log
-        // whose undo/redo entries do not resolve fails at replay; until then
-        // every entry counts.
+        // A log whose undo/redo entries do not resolve fails at replay; until
+        // then every entry counts.
         let active = (try? OperationReducer.activeEntryIndices(in: log))
             ?? Set(log.entries.indices)
         let prefix = "w14:paraId="
-        overwrites = log.entries.enumerated().compactMap { index, entry in
-            let target: ElementID
+        for (index, entry) in log.entries.enumerated() where active.contains(index) {
             switch entry.op {
             case .setRuns(let id, _), .setText(let id, _), .setParagraphContent(let id, _),
                  .removeParagraph(let id), .removeNode(let id):
-                target = id
+                guard id.raw.hasPrefix(prefix) else { continue }
+                overwrites[String(id.raw.dropFirst(prefix.count)), default: []]
+                    .append(Overwrite(index: index, op: entry.op))
+            case .appendParagraph(in: nil, let payload):
+                if let paraId = payload.paraId { appends[paraId, default: []].append(index) }
             default:
-                return nil
+                continue
             }
-            guard active.contains(index), target.raw.hasPrefix(prefix) else { return nil }
-            return Overwrite(index: index,
-                             paraId: String(target.raw.dropFirst(prefix.count)),
-                             opType: JSONLLineCoder.encodeOp(entry.op).0)
         }
     }
 
-    /// The first such operation on `paraId` after the entry at `index`.
+    /// The first operation after the entry at `index` that replaces the
+    /// content of `paraId` or removes it.
     func first(after index: Int, paraId: String) -> (index: Int, opType: String)? {
-        overwrites.first { $0.index > index && $0.paraId == paraId }
-            .map { ($0.index, $0.opType) }
+        overwrites[paraId]?.first { $0.index > index }
+            .map { ($0.index, JSONLLineCoder.encodeOp($0.op).0) }
+    }
+
+    /// Index of the last `setRuns` on `paraId`: the one whose runs a slot
+    /// fills when there is any.
+    func lastSetRuns(paraId: String) -> Int? {
+        overwrites[paraId]?.last {
+            if case .setRuns = $0.op { return true }
+            return false
+        }?.index
+    }
+
+    /// Indices of the top-level `appendParagraph` entries that carry `paraId`.
+    /// More than one means the id does not say which paragraph is meant.
+    func appendIndices(paraId: String) -> [Int] {
+        appends[paraId] ?? []
     }
 }

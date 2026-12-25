@@ -565,6 +565,61 @@ final class Issue95ScriptSlotDirectivesFailLoudlyTests: XCTestCase {
         }
     }
 
+    // MARK: - One paraId on several paragraphs
+
+    /// The slot used to put the first paragraph's text into the second, even
+    /// with the call site left alone.
+    func testExporterRefusesASlotOnAParaIdTwoParagraphsCarry() throws {
+        for indent in [nil, 100] as [Int?] {   // DSL spelling, `// @op` spelling
+            var log = OperationLog()
+            for text in ["first", "second"] {
+                log.append(.appendParagraph(in: nil, paragraph: ParagraphPayload(
+                    text: text, paraId: "P1", indentFirstLineChars: indent)), source: .swift)
+            }
+            assertExportRefused(log, paraId: "P1", mentions: "2 paragraphs")
+            // Another paragraph's slot is not affected.
+            log.append(.appendParagraph(in: nil, paragraph: ParagraphPayload(
+                text: "x", paraId: "P2")), source: .swift)
+            XCTAssertNoThrow(try ScriptExporter.exportSwift(
+                log: log, slots: [SlotDesignation(name: "s", paraId: "P2")]))
+        }
+    }
+
+    func testDirectiveForAParaIdTwoParagraphsCarryThrows() {
+        for value in ["first", "new"] {
+            let script = slottedScript(
+                directives: ["// @slot a P1"], parameters: [("a", value)],
+                body: ["Paragraph(id: \"P1\") {", "\"first\"", "}",
+                       "Paragraph(id: \"P1\") {", "\"second\"", "}"])
+            assertRejected(script, line: 2, mentions: ["`a`", "P1", "2 paragraphs"])
+        }
+    }
+
+    // MARK: - Undone operations
+
+    /// A slot must not be bound to a `setRuns` that an undo takes out of the
+    /// replay: the value would never reach the document.
+    func testSlotIsNotBoundToAnUndoneSetRuns() throws {
+        for indent in [nil, 100] as [Int?] {
+            let batch = UUID()
+            var log = OperationLog()
+            log.append(.appendParagraph(in: nil, paragraph: ParagraphPayload(
+                text: "orig", paraId: "P1", indentFirstLineChars: indent)), source: .swift)
+            log.append(.batchBegin(label: nil), source: .swift, opID: batch, at: Date())
+            log.append(.setRuns(target: ElementID(rawString: "w14:paraId=P1"),
+                                runs: [RunPayload(text: "undone")]), source: .swift)
+            log.append(.batchEnd, source: .swift)
+            log.append(.undo(targetOpID: batch), source: .swift)
+
+            let script = try ScriptExporter.exportSwift(
+                log: log, slots: [SlotDesignation(name: "s", paraId: "P1")])
+            let filled = try ScriptImporter.parse(source: edit(script, "    s: \"orig\"", "    s: \"NEW\""))
+            var document = WordDocument.emptyAuthoringDocument()
+            try document.apply(log: filled)
+            XCTAssertEqual(document.getParagraphs().map { $0.runs.map(\.text).joined() }, ["NEW"])
+        }
+    }
+
     // MARK: - Mistyped directive prefix
 
     func testDirectiveWithoutTheExactPrefixThrows() throws {

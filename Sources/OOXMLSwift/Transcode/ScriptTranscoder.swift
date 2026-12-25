@@ -159,12 +159,15 @@ public enum ScriptExporter {
                     name: slot.name, reason: "paragraph \(slot.paraId) designated twice")
             }
             // The designated paragraph must exist.
-            let target = log.entries.first { entry in
-                if case .appendParagraph(let c, let payload) = entry.op, c == nil,
-                   payload.paraId == slot.paraId { return true }
-                return false
+            let appendIndices = overwrites.appendIndices(paraId: slot.paraId)
+            // A paraId on several paragraphs names none of them: the slot
+            // would put one paragraph's text into all of them (#95).
+            guard appendIndices.count <= 1 else {
+                throw TranscodeError.slotDesignationFailure(
+                    name: slot.name,
+                    reason: "paragraph id \(slot.paraId) is carried by \(appendIndices.count) paragraphs — refusing to guess")
             }
-            guard let targetEntry = target else {
+            guard let targetEntry = appendIndices.first.map({ log.entries[$0] }) else {
                 // Raw-channel fallback (raw-channel-slot-support, #171): a
                 // document whose word/document.xml failed the DSL upgrade has
                 // no paragraph-level ops — the paragraph may still live inside
@@ -203,10 +206,11 @@ public enum ScriptExporter {
             // uses a deterministic carrier run when a new binding is supplied;
             // the default binding keeps the original run partition unchanged.
             try requireNotOverwritten(
-                slot, after: slotTextIndex(log: log, paraId: slot.paraId),
+                slot, after: overwrites.lastSetRuns(paraId: slot.paraId) ?? appendIndices.first,
                 overwrites: overwrites)
-            if !isScriptTextSlot(targetEntry, log: log, paraId: slot.paraId) {
-                guard opLevelSlotDefault(log: log, paraId: slot.paraId) != nil else {
+            if !isScriptTextSlot(targetEntry, paraId: slot.paraId, overwrites: overwrites) {
+                guard opLevelSlotDefault(log: log, paraId: slot.paraId,
+                                         overwrites: overwrites) != nil else {
                     throw TranscodeError.slotDesignationFailure(
                         name: slot.name,
                         reason: "paragraph \(slot.paraId) has no substitutable text (needs non-empty setRuns or appendParagraph text)")
@@ -222,8 +226,8 @@ public enum ScriptExporter {
         let rawSlots = slotByParaId.filter { rawChannelParaIds.contains($0.key) }
         let dslSlots = slotByParaId.filter {
             guard rawChannelParaIds.contains($0.key) == false else { return false }
-            guard let entry = firstAppendParagraph(log: log, paraId: $0.key) else { return false }
-            return isScriptTextSlot(entry, log: log, paraId: $0.key)
+            guard let index = overwrites.appendIndices(paraId: $0.key).first else { return false }
+            return isScriptTextSlot(log.entries[index], paraId: $0.key, overwrites: overwrites)
         }
         let opLevelSlots = slotByParaId.filter {
             dslSlots[$0.key] == nil && rawChannelParaIds.contains($0.key) == false
@@ -235,12 +239,14 @@ public enum ScriptExporter {
         // rebuild; callers substitute new values for new content).
         var defaults: [String: String] = [:]
         for (paraId, slot) in dslSlots {
-            if case .appendParagraph(_, let payload)? = firstAppendParagraph(log: log, paraId: paraId)?.op {
+            if let index = overwrites.appendIndices(paraId: paraId).first,
+               case .appendParagraph(_, let payload) = log.entries[index].op {
                 defaults[slot.name] = payload.text
             }
         }
         for (paraId, slot) in opLevelSlots {
-            defaults[slot.name] = opLevelSlotDefault(log: log, paraId: paraId) ?? ""
+            defaults[slot.name] = opLevelSlotDefault(
+                log: log, paraId: paraId, overwrites: overwrites) ?? ""
         }
         for (paraId, slot) in rawSlots {
             // Raw-channel default: the designated paragraph's concatenated
@@ -308,31 +314,13 @@ public enum ScriptExporter {
     /// spelling, and the block's text to be what the paragraph ends up with: a
     /// later `setRuns` replaces it, so the slot has to go there instead
     /// (#95). Everything else uses a `// @slot` directive.
-    private static func isScriptTextSlot(_ entry: LogEntry, log: OperationLog,
-                                         paraId: String) -> Bool {
+    private static func isScriptTextSlot(_ entry: LogEntry, paraId: String,
+                                         overwrites: SlotTextOverwrites) -> Bool {
         guard entry.source == .swift, !paraId.isEmpty,
               case .appendParagraph(_, let payload) = entry.op,
               paragraphBlock(payload: payload, paraId: paraId, indent: 8) != nil
         else { return false }
-        return lastSetRunsIndex(log: log, paraId: paraId) == nil
-    }
-
-    /// Index of the entry an op-level or script-text slot writes to: the last
-    /// `setRuns` on the paragraph, otherwise its `appendParagraph`.
-    private static func slotTextIndex(log: OperationLog, paraId: String) -> Int? {
-        lastSetRunsIndex(log: log, paraId: paraId) ?? log.entries.firstIndex {
-            if case .appendParagraph(nil, let payload) = $0.op { return payload.paraId == paraId }
-            return false
-        }
-    }
-
-    private static func lastSetRunsIndex(log: OperationLog, paraId: String) -> Int? {
-        log.entries.lastIndex {
-            if case .setRuns(let target, _) = $0.op {
-                return target.raw == "w14:paraId=\(paraId)"
-            }
-            return false
-        }
+        return overwrites.lastSetRuns(paraId: paraId) == nil
     }
 
     /// Refuses a slot whose text a later operation replaces or removes (#95):
@@ -501,27 +489,28 @@ public enum ScriptExporter {
         }
     }
 
-    /// The substitutable text of a raw-form paragraph for an op-level slot, or
-    /// nil when the paragraph has no text target. `setRuns` is preferred and
-    /// its default is the visible text joined in run order; otherwise a
-    /// non-empty `appendParagraph` text is used. Import preserves the exact run
-    /// partition for this default and uses a deterministic carrier only when a
-    /// caller supplies different text.
+    /// The substitutable text for an op-level slot, or nil when the paragraph
+    /// has no text target, or a later operation replaces that text. The last
+    /// `setRuns` is preferred and its default is the visible text joined in
+    /// run order; otherwise a non-empty `appendParagraph` text is used. Import
+    /// preserves the exact run partition for this default and uses a
+    /// deterministic carrier only when a caller supplies different text.
     static func opLevelSlotDefault(log: OperationLog, paraId: String) -> String? {
-        // setRuns is a sequential overwrite operation, so only the final
-        // occurrence represents the paragraph's visible state.
-        for entry in log.entries.reversed() {
-            if case .setRuns(let target, let runs) = entry.op,
-               target.raw == "w14:paraId=\(paraId)" {
-                let text = runs.map(\.text).joined()
-                return text.isEmpty ? nil : text
-            }
+        opLevelSlotDefault(log: log, paraId: paraId, overwrites: SlotTextOverwrites(log: log))
+    }
+
+    private static func opLevelSlotDefault(log: OperationLog, paraId: String,
+                                           overwrites: SlotTextOverwrites) -> String? {
+        guard let index = overwrites.lastSetRuns(paraId: paraId)
+                ?? overwrites.appendIndices(paraId: paraId).first,
+              overwrites.first(after: index, paraId: paraId) == nil else { return nil }
+        let text: String
+        switch log.entries[index].op {
+        case .setRuns(_, let runs): text = runs.map(\.text).joined()
+        case .appendParagraph(_, let payload): text = payload.text
+        default: return nil
         }
-        if case .appendParagraph(_, let payload)? = firstAppendParagraph(log: log, paraId: paraId)?.op,
-           !payload.text.isEmpty {
-            return payload.text
-        }
-        return nil
+        return text.isEmpty ? nil : text
     }
 
     /// `// @op {"op_id":...,"ts":...,"op_type":...,"source":...,<op fields>}` — canonical raw
@@ -1219,17 +1208,23 @@ public enum ScriptImporter {
                 line: directive.line, column: 1,
                 reason: "the value of slot `\(directive.name)` would be lost: a later `\(later.opType)` operation replaces the content of paragraph \(paraId)")
         }
+        // A paraId on several paragraphs would take the value in all of them.
+        for directive in directives {
+            let count = overwrites.appendIndices(paraId: directive.paraId).count
+            guard count <= 1 else {
+                throw TranscodeError.unsupportedSyntax(
+                    line: directive.line, column: 1,
+                    reason: "// @slot directive binds slot `\(directive.name)` to paragraph id \(directive.paraId), which \(count) paragraphs carry — refusing to guess")
+            }
+        }
         // paraIds whose text-bearing op took its binding.
         var applied: Set<String> = []
-        // setRuns is a sequential overwrite operation. Remember only the
-        // final occurrence for each designated paragraph; earlier history is
-        // replayed verbatim and must never be rewritten by a slot binding.
-        var finalSetRunsIndex: [String: Int] = [:]
-        for (index, entry) in log.entries.enumerated() {
-            if case .setRuns(let target, _) = entry.op,
-               let pid = paraId(fromTarget: target), opSlots[pid] != nil {
-                finalSetRunsIndex[pid] = index
-            }
+        // The one entry that takes each designated paragraph's value: setRuns
+        // is a sequential overwrite operation, so its last occurrence, else
+        // the appendParagraph. Earlier and undone history is replayed verbatim
+        // and must never be rewritten by a slot binding.
+        let targetIndex = opSlots.keys.reduce(into: [String: Int]()) {
+            $0[$1] = overwrites.lastSetRuns(paraId: $1) ?? overwrites.appendIndices(paraId: $1).first
         }
         var rebuilt = OperationLog()
         for (index, entry) in log.entries.enumerated() {
@@ -1237,7 +1232,7 @@ public enum ScriptImporter {
             switch op {
             case .setRuns(let target, let runs):
                 if let pid = paraId(fromTarget: target), let name = opSlots[pid],
-                   finalSetRunsIndex[pid] == index, !runs.isEmpty,
+                   targetIndex[pid] == index, !runs.isEmpty,
                    let value = bindings[name] {
                     applied.insert(pid)
                     let original = runs.map(\.text).joined()
@@ -1265,7 +1260,7 @@ public enum ScriptImporter {
                 }
             case .appendParagraph(let container, let payload):
                 if container == nil, let pid = payload.paraId, let name = opSlots[pid],
-                   finalSetRunsIndex[pid] == nil, let value = bindings[name] {
+                   targetIndex[pid] == index, let value = bindings[name] {
                     applied.insert(pid)
                     if value != payload.text {
                         try requireNotOverwritten(pid, after: index)
