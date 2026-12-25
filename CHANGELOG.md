@@ -58,6 +58,11 @@ All notable changes to ooxml-swift will be documented in this file.
   - `BodySurgery.repairNamespaces`：開始標籤名稱後面是 CRLF 時，`xmlns:*` 宣告現在插在名稱後面。以前會越過 CRLF，插到後面第一個空格、`/` 或 `>` 的位置，那個位置可能在屬性值裡（#257）。
   - #257 列的其餘各項都在 `RawChannelSlotSurgery.swift`，以 #163 的改動為前提，這一版沒有處理。
 
+- **byte-mismatch 的診斷字串不再帶文件內容**（#94）。`ReverseExtractor.byteMismatchLocator` 原本把來源與重建結果在第一個差異點前後各 24 bytes 原樣放進 `FormGap.xmlPath`，測試失敗訊息也會印出來，私有文件的文字可能因此進到 log。現在只回報結構：`byte@<offset> src-len=<n> out-len=<m> src=<元素路徑> (<位置種類>) out=<元素路徑> (<位置種類>)`。
+  - 元素路徑由元素名稱與同名兄弟的序號組成（例如 `/w:document[1]/w:body[1]/w:p[3]/w:r[2]/w:t[1]`），差異落在屬性裡時加上屬性名稱（`/@w:val`）。位置種類是 `text`、`start-tag`、`attribute-value`、`end-tag`、`comment`、`cdata`、`processing-instruction`、`declaration`、`markup-boundary`、`end-of-data` 之一。
+  - 文字、屬性值、註解、CDATA、處理指令的內容都不會出現。名稱只要含 `A-Z a-z 0-9 _ . : -` 以外的字元，或長度超過 64 bytes，就寫成 `?`。
+  - **行為改變**：`xmlPath` 仍以 `byte@<offset>` 開頭，但後面不再有 `src=…` `out=…` 的原文片段；解析這個字串的呼叫端需要調整。
+
 ## [3.22.0] - 2026-11-10
 
 ### Fixed
