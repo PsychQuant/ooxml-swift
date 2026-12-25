@@ -1136,9 +1136,13 @@ public struct DocxWriter {
             // Overlay mode: merge typed rels into original to preserve unknown
             // types (theme / webSettings / people / customXml / etc.).
             let overlay = RelationshipsOverlay(originalRelsXML: originalRelsXML)
+            // #246: a hyperlink relationship read from the source is listed
+            // by the typed model as an id and a URL only; while that URL is
+            // unchanged the source row itself is kept.
             xml = overlay.merge(
                 typedRels: typedRels,
-                typedManagedTypes: Self.typedManagedRelationshipTypes
+                typedManagedTypes: Self.typedManagedRelationshipTypes,
+                targetOnlyTypes: [Hyperlink.relationshipType]
             )
         } else {
             // Scratch mode (no source archive): emit fresh rels from typed model only.

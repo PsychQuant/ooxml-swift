@@ -330,6 +330,19 @@ public struct DocxReader {
         document.images = imageExtraction.images
         document.imageTargetContainmentFailures = imageExtraction.containmentFailures
 
+        // PsychQuant/ooxml-swift#246: the writer owns every relationship of
+        // the hyperlink type (`DocxWriter.typedManagedRelationshipTypes`) and
+        // drops a source row of an owned type the typed model does not list.
+        // This list used to stay empty for a document read from disk, so the
+        // first rewrite of `word/_rels/document.xml.rels` removed every
+        // hyperlink relationship of the source while `word/document.xml` kept
+        // pointing at them. `hyperlinkRelationships` matches the exact type
+        // string the writer owns: a strict-namespace hyperlink row is not
+        // owned by the writer and is preserved by the merge as it always was.
+        document.hyperlinkReferences = relationships.hyperlinkRelationships.map {
+            HyperlinkReference(relationshipId: $0.id, url: $0.target)
+        }
+
         // v0.19.4+ (#56 R3-NEW-5): nextBookmarkId calibration moved AFTER
         // all parts (body + headers + footers + footnotes + endnotes) load.
         // Pre-v0.19.4 (R2 P1-1) calibration scanned only body.children's
