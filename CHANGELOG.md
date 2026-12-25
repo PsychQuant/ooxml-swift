@@ -13,9 +13,10 @@ All notable changes to ooxml-swift will be documented in this file.
 - **讀進來的文件重寫 `word/_rels/document.xml.rels` 時，保留來源的超連結關係**（#246）：以前只要這個 rels part 被重寫（刪圖、插圖、加頁首頁尾、把它標成 dirty，或用 `DocxWriter.writeData` 輸出），來源的超連結關係會全部消失，`document.xml` 裡的 `<w:hyperlink r:id="…">` 卻還指著它們，變成懸空參照。原因是 writer 把超連結型別當成自己管理的型別，typed model 沒列出的列一律丟掉，而 reader 從來不填 `WordDocument.hyperlinkReferences`。
   - reader 現在把來源的超連結關係填進 `hyperlinkReferences`。目標沒有改變的來源列照原樣輸出，屬性順序、跳脫寫法、有沒有 `TargetMode` 都不變；用 `updateHyperlink` 改過網址的列才依 typed model 重寫。
   - 用 `deleteHyperlink` 刪掉來源的超連結時，對應的關係列跟著移除；同一個關係還有其他正文超連結在用時則保留。
-  - 新增超連結的關係 id 改由頁首、頁尾、圖片共用的配號器產生，不會撞到來源已經用掉的 id。從零建立的文件不受影響：第一個超連結仍是 `rId4`（有編號定義時是 `rId5`）。
+  - 新增超連結的關係 id 改由頁首、頁尾、圖片共用的配號器產生，不會撞到來源已經用掉的 id。從零建立、沒有頁首頁尾與圖片的文件，第一個超連結仍是 `rId4`（有編號定義時是 `rId5`）；刪過超連結之後再新增，或中途才加入編號定義時，拿到的 id 可能和以前不同。
+  - `addHeaderOfType` 與 `cloneHeaderForSection` 也改用同一個配號器。以前固定給 `rId(1000 + 頁首序號)`、不檢查是否已被使用；超連結改用配號器之後，在兩次加頁首之間插入的超連結會拿到下一個頁首要用的 id，存檔時因 id 重複而失敗。**行為改變**：這兩個方法給的頁首 id 不再從 `rId1001` 起跳；從零建立的文件，`addHeaderOfType` 加的第一個頁首是 `rId4`（有編號定義時是 `rId5`）。
   - **行為改變**：讀檔後 `hyperlinkReferences` 不再是空陣列，`WordDocument` 的 `==` 也會比到它。對讀進來的文件刪除頁首、頁尾、註腳、尾註裡的超連結時，不再順帶清掉 `hyperlinkReferences` 裡同 id 的項目；那個項目是正文自己的關係，各 part 的 id 互不相干。
-  - 已知限制：strict 命名空間的超連結關係不列入 `hyperlinkReferences`，照舊原樣保留，`updateHyperlink` 改不到它的網址。多個超連結共用同一個關係時，對其中一個改網址，其他的會一起改。
+  - 已知限制：strict 命名空間的超連結關係不列入 `hyperlinkReferences`，照舊原樣保留，`updateHyperlink` 改不到它的網址。多個超連結共用同一個關係時，對其中一個改網址，其他的會一起改。刪除超連結時只看其他正文超連結有沒有在用同一個關係；如果還有原樣保留的 raw 元素（例如包在 `w:ins` 裡的超連結）在用，關係列仍會被移除。
 
 ## [3.22.0] - 2026-11-10
 

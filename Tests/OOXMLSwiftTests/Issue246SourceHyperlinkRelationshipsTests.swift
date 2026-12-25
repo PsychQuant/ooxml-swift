@@ -629,6 +629,53 @@ final class Issue246SourceHyperlinkRelationshipsTests: XCTestCase {
         XCTAssertEqual(document.hyperlinkReferences.map(\.relationshipId), ["rId4", "rId5"])
     }
 
+    /// Headers and hyperlinks of a document built in memory are declared by
+    /// one rels part: no id may be handed out twice, and the save (which
+    /// refuses a duplicate) must go through. The written rels are read with
+    /// the merge's text scan, so this runs where `requireRelationshipStack()`
+    /// skips.
+    private func assertHeadersAndHyperlinksSaveWithDistinctIds(
+        _ document: WordDocument, file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        let modelIds = document.headers.map(\.id) + document.hyperlinkReferences.map(\.relationshipId)
+        XCTAssertEqual(Set(modelIds).count, modelIds.count, "an id was handed out twice: \(modelIds)", file: file, line: line)
+
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("i246-scratch-\(UUID().uuidString).docx")
+        defer { try? FileManager.default.removeItem(at: dest) }
+        try DocxWriter.write(document, to: dest)
+        let dir = try ZipHelper.unzip(dest)
+        defer { ZipHelper.cleanup(dir) }
+        let relsXML = try String(contentsOf: dir.appendingPathComponent(relsPath), encoding: .utf8)
+        let written = ids(inRelsXML: relsXML)
+        XCTAssertEqual(Set(written).count, written.count, "an id is declared twice:\n\(relsXML)", file: file, line: line)
+        XCTAssertTrue(Set(modelIds).isSubset(of: written), "\(modelIds) are not all declared:\n\(relsXML)", file: file, line: line)
+    }
+
+    /// `addHeaderOfType` used to assign `rId(1000 + header index)` without
+    /// checking it, and a new hyperlink takes the highest used id plus one:
+    /// the hyperlink landed on the id the next header was about to take.
+    func testHyperlinkBetweenTwoAddedHeadersDoesNotShareAnId() throws {
+        var document = WordDocument()
+        _ = try document.addHeaderOfType(text: "default", type: .default)
+        _ = document.insertHyperlink(url: "https://example.com/between", text: "between")
+        _ = try document.addHeaderOfType(text: "first", type: .first)
+
+        XCTAssertEqual(document.headers.count, 2)
+        try assertHeadersAndHyperlinksSaveWithDistinctIds(document)
+    }
+
+    /// Same, for `cloneHeaderForSection`.
+    func testHyperlinkBetweenTwoClonedHeadersDoesNotShareAnId() throws {
+        var document = WordDocument()
+        let source = try document.addHeaderOfType(text: "default", type: .default)
+        _ = try document.cloneHeaderForSection(sourceFileName: source, targetSectionIndex: 0, type: .default)
+        _ = document.insertHyperlink(url: "https://example.com/between", text: "between")
+        _ = try document.cloneHeaderForSection(sourceFileName: source, targetSectionIndex: 0, type: .default)
+
+        XCTAssertEqual(document.headers.count, 3)
+        try assertHeadersAndHyperlinksSaveWithDistinctIds(document)
+    }
+
     /// Deleting one of two body hyperlinks that share a relationship keeps
     /// the relationship listed; deleting the last one removes it.
     func testDeleteHyperlinkKeepsAReferenceAnotherBodyHyperlinkStillUses() throws {

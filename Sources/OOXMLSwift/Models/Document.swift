@@ -2123,8 +2123,9 @@ public struct WordDocument: Equatable {
     /// source ids are not the dense run the count assumes. It now goes
     /// through the same allocator as headers, footers and images, which
     /// reserves every id of the source rels and of the typed model. For a
-    /// document built from scratch the first hyperlink is still `rId4`
-    /// (`rId5` when numbering exists) and later ones follow on.
+    /// document built from scratch without headers, footers or images the
+    /// first hyperlink is still `rId4` (`rId5` when numbering exists) and
+    /// later ones follow on.
     private var nextHyperlinkRelationshipId: String {
         return nextRelationshipId
     }
@@ -5673,7 +5674,12 @@ extension WordDocument {
             return Int(stripped)
         }
         let nextIdx = (usedIndices.max() ?? 0) + 1
-        let rId = "rId\(1000 + nextIdx)"  // simple synthetic rId; conflict-checked elsewhere
+        // PsychQuant/ooxml-swift#246: this used to be `rId(1000 + nextIdx)`,
+        // assigned without checking that the id is free. A new hyperlink
+        // takes the highest used id plus one, so a hyperlink added between
+        // two headers got the id the second header was then given, and the
+        // save refused the duplicate. Same allocator as `addHeader` now.
+        let rId = nextRelationshipId
         let header = Header(
             id: rId,
             paragraphs: [Paragraph(text: text)],
@@ -5714,7 +5720,7 @@ extension WordDocument {
             return Int(stripped)
         }
         let nextIdx = (usedIndices.max() ?? 0) + 1
-        let rId = "rId\(1000 + nextIdx)"
+        let rId = nextRelationshipId  // #246: see `addHeaderOfType`
         let cloned = Header(
             id: rId,
             paragraphs: source.paragraphs,  // deep copy via value semantics
