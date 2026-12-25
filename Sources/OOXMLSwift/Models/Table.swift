@@ -1346,8 +1346,9 @@ extension TableProperties {
         let declarations = carrierNamespaceDeclarations(namespaceBindings)
         let wrapped = "<__tblPrCarrier \(declarations)>"
             + xml + "</__tblPrCarrier>"
-        guard let document = try? XMLDocument(
-            data: Data(wrapped.utf8), options: [.nodePreserveAll]),
+        guard XMLDocument.reads(wrapped),
+              let document = try? XMLDocument(
+                data: Data(wrapped.utf8), options: [.nodePreserveAll]),
               let root = document.rootElement() else { return nil }
 
         let mcNamespace =

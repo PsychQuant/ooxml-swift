@@ -160,6 +160,9 @@ public enum TextReplacementEngine {
         // Wrap the fragment so XMLDocument has a single root + namespace decl.
         let wrapped = "<__sdtcontent xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">"
             + contentXML + "</__sdtcontent>"
+        guard XMLDocument.reads(wrapped) else {
+            return ContentXMLReplaceResult(xml: contentXML, replacements: 0)
+        }
         let xmlDoc: XMLDocument
         do {
             xmlDoc = try XMLDocument(xmlString: wrapped, options: [.nodePreserveAll])
@@ -256,7 +259,8 @@ public enum TextReplacementEngine {
         guard !contentXML.isEmpty, contentXML.contains("<w:t") else { return "" }
         let wrapped = "<__sdtcontent xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">"
             + contentXML + "</__sdtcontent>"
-        guard let xmlDoc = try? XMLDocument(xmlString: wrapped, options: [.nodePreserveAll]),
+        guard XMLDocument.reads(wrapped),
+              let xmlDoc = try? XMLDocument(xmlString: wrapped, options: [.nodePreserveAll]),
               let root = xmlDoc.rootElement() else { return "" }
         var elements: [XMLElement] = []
         collectFlattenableTextElements(in: root, into: &elements)

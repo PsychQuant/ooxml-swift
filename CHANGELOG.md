@@ -105,6 +105,7 @@ All notable changes to ooxml-swift will be documented in this file.
     - 用 3.22.0 或更早版本，從 `source: .word` 的 log（例如 `apply(operations:source: .word)` 或同等的 sidecar）對單純段落指定 slot 匯出的腳本。
     - 用 3.22.0 或更早版本，從後面還有 op 蓋掉同一段落的 log 匯出、而且內文引用的預設值不是空字串的腳本。
     - `// @slot` 指到的 paraId 有兩個以上段落的腳本。內文引用同一個 slot 的兩個段落（`Paragraph(…) { slot }` 寫兩次）仍然可以匯入，兩段都套用同一個值。
+- **`insertNode` 與 `insertSiblingAfter` 插入的 XML 寫出時可能變成別的內容**（#288）— 節點記著它在暫存字串裡的位置，寫檔時卻拿去讀文件的位元組。這類操作是整批的最後一個時才會發生：丟出 `sourceRangeOutOfBounds`，或寫入錯誤的文字而不報錯。
 
 ## [3.22.0] - 2026-11-10
 
