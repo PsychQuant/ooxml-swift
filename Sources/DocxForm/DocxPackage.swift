@@ -26,13 +26,23 @@ public enum DocxPackageError: Error, Equatable, CustomStringConvertible {
         switch self {
         case .unreadable(let detail): return "無法讀取 .docx 封裝：\(detail)"
         case .missingPart(let path): return "封裝裡沒有 \(path)"
-        case .tooLarge(let limit): return "封裝解壓後超過 \(limit / 1_048_576) MB，拒絕處理"
+        case .tooLarge(let limit): return "封裝解壓後超過 \(Self.sizeText(limit))，拒絕處理"
         case .tooManyEntries(let limit): return "封裝有超過 \(limit) 個 entry，拒絕處理"
         case .suspiciousEntryName(let path):
             return "封裝裡的 entry 名稱 \(path) 是絕對路徑或含 ..，拒絕處理（輸出會原樣保留這個名稱，交給下一個解壓它的程式）"
         case .outputExists(let path): return "輸出檔案已存在: \(path)（使用 --force 覆寫）"
         case .writeFailed(let detail): return "寫出失敗（未留下任何輸出）：\(detail)"
         }
+    }
+
+    /// The limit in the largest unit that states it exactly: a caller may
+    /// choose one that is no whole number of megabytes (#240). A negative
+    /// limit admits what 0 admits, so it reads as 0.
+    private static func sizeText(_ limit: Int64) -> String {
+        let bytes = max(0, limit)
+        if bytes > 0, bytes % 1_048_576 == 0 { return "\(bytes / 1_048_576) MB" }
+        if bytes > 0, bytes % 1024 == 0 { return "\(bytes / 1024) KB" }
+        return "\(bytes) 個位元組"
     }
 }
 
@@ -229,7 +239,8 @@ public enum DocxPackage {
     /// fresh UUID. The prefix becomes part of one path component, so it is
     /// refused when it is empty, longer than `maxStagingPrefixBytes`, or holds
     /// a `/` or a NUL (either would move or cut the path), a `\` (a separator
-    /// to other systems, see `isSuspicious`) or another control character; a
+    /// to other systems, see `isSuspicious`) or another control character
+    /// (Unicode category Cc: U+0000 to U+001F and U+007F to U+009F); a
     /// caller's prefix can therefore never place the directory anywhere but
     /// next to the output.
     static func stagingDirectoryName(prefix: String) throws -> String {
@@ -239,10 +250,22 @@ public enum DocxPackage {
         guard prefix.utf8.count <= maxStagingPrefixBytes else {
             throw DocxPackageError.writeFailed("暫存目錄前綴超過 \(maxStagingPrefixBytes) 個位元組")
         }
-        guard !prefix.unicodeScalars.contains(where: { $0 == "/" || $0 == "\\" || $0.value < 0x20 || $0.value == 0x7F }) else {
+        guard !prefix.unicodeScalars.contains(where: { $0 == "/" || $0 == "\\" || $0.properties.generalCategory == .control }) else {
             throw DocxPackageError.writeFailed("暫存目錄前綴不可包含 /、\\ 或控制字元")
         }
         return prefix + UUID().uuidString
+    }
+
+    /// `text` with the scalars that show nothing on screen (unassigned,
+    /// private use, format) written as `\u{…}`.
+    private static func visible(_ text: String) -> String {
+        text.unicodeScalars.map { scalar in
+            switch scalar.properties.generalCategory {
+            case .unassigned, .privateUse, .format, .control, .lineSeparator, .paragraphSeparator:
+                return "\\u{" + String(format: "%04X", scalar.value) + "}"
+            default: return String(scalar)
+            }
+        }.joined()
     }
 
     /// Reads `input`, replaces `word/document.xml` with `transform`'s result,
@@ -255,8 +278,11 @@ public enum DocxPackage {
     /// defaults (#240). `stagingPrefix` names the private directory created
     /// next to the output while the package is written; it is removed before
     /// this function returns, and only an interrupted process leaves it
-    /// behind. An unusable prefix is refused before anything is read or
-    /// written.
+    /// behind. A prefix that is empty, longer than 64 UTF-8 bytes, or holds a
+    /// `/`, a `\` or a control character is refused before anything is read
+    /// or written. Any other prefix the filesystem does not accept (APFS
+    /// refuses unassigned code points, for one) fails when the directory is
+    /// created, after `transform` ran, with an error that names the prefix.
     public static func rewriteDocument(input: URL, output: URL, force: Bool,
                                        limit: Int64 = maxTotalBytes, maxEntries: Int = maxEntries,
                                        stagingPrefix: String = defaultStagingPrefix,
@@ -285,7 +311,14 @@ public enum DocxPackage {
         // sits on the output's filesystem, so the final rename stays atomic.
         let staging = output.deletingLastPathComponent().appendingPathComponent(stagingName)
         guard mkdir(staging.path, 0o700) == 0 else {
-            throw DocxPackageError.writeFailed(String(cString: strerror(errno)))
+            let code = errno
+            let reason = String(cString: strerror(code))
+            // EILSEQ is about a name. The output's folder exists, so it is
+            // about the one name added here; the UUID in it is plain ASCII.
+            if code == EILSEQ, pathExists(staging.deletingLastPathComponent().path) {
+                throw DocxPackageError.writeFailed("檔案系統不接受暫存目錄前綴 \(visible(stagingPrefix))：\(reason)")
+            }
+            throw DocxPackageError.writeFailed(reason)
         }
         defer { try? fm.removeItem(at: staging) }
         let temp = staging.appendingPathComponent("out.docx")

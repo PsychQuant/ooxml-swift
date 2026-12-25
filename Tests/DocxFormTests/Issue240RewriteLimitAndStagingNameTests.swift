@@ -97,14 +97,106 @@ final class Issue240RewriteLimitAndStagingNameTests: XCTestCase {
         XCTAssertEqual(try DocxPackage.read(from: output).count, 5)
     }
 
-    /// Callers that name no limit get what they got before.
-    func testDefaultsAreTheReadDefaults() throws {
+    /// Callers that name no limit get what they got before: an ordinary
+    /// package is rewritten whole.
+    func testAnOrdinaryPackageIsRewrittenUnderTheDefaults() throws {
         let dir = try tempDir()
         let input = dir.appendingPathComponent("in.docx")
         let output = dir.appendingPathComponent("out.docx")
         try samplePackage(at: input)
         try DocxPackage.rewriteDocument(input: input, output: output, force: false) { d, _ in d }
         XCTAssertEqual(try DocxPackage.read(from: output).map(\.path), try DocxPackage.read(from: input).map(\.path))
+    }
+
+    /// A stored (uncompressed) zip built byte by byte: `DocxPackage.write` is
+    /// slow at ten thousand entries and cannot declare a size that is not
+    /// there. `declaredSize` replaces the uncompressed size in both headers.
+    private func rawZip(_ files: [(name: String, data: Data, declaredSize: UInt32?)]) -> Data {
+        func le16(_ v: Int) -> [UInt8] { [UInt8(v & 0xFF), UInt8(v >> 8 & 0xFF)] }
+        func le32(_ v: UInt32) -> [UInt8] { (0..<4).map { UInt8(truncatingIfNeeded: v >> (8 * UInt32($0))) } }
+        var out = Data()
+        var central = Data()
+        for file in files {
+            let offset = UInt32(out.count)
+            let name = Array(file.name.utf8)
+            // Flags, method (stored), time, date (1980-01-01), then CRC and sizes.
+            let common = le16(0) + le16(0) + le16(0) + le16(0x21) + le32(file.data.crc32(checksum: 0))
+                + le32(UInt32(file.data.count)) + le32(file.declaredSize ?? UInt32(file.data.count))
+                + le16(name.count) + le16(0)
+            out.append(contentsOf: le32(0x0403_4B50) + le16(20) + common + name)
+            out.append(file.data)
+            central.append(contentsOf: le32(0x0201_4B50) + le16(20) + le16(20) + common)
+            central.append(contentsOf: le16(0) + le16(0) + le16(0) + le32(0) + le32(offset) + name)
+        }
+        let centralOffset = UInt32(out.count)
+        out.append(central)
+        out.append(contentsOf: le32(0x0605_4B50) + le16(0) + le16(0) + le16(files.count) + le16(files.count))
+        out.append(contentsOf: le32(UInt32(central.count)) + le32(centralOffset) + le16(0))
+        return out
+    }
+
+    private struct ReachedTransform: Error {}
+
+    /// With no argument the entry cap is `DocxPackage.maxEntries`: that many
+    /// entries reach the transform, one more is refused.
+    func testDefaultEntryCapIsTheReadDefault() throws {
+        let dir = try tempDir()
+        let input = dir.appendingPathComponent("in.docx")
+        let output = dir.appendingPathComponent("out.docx")
+        let document = (name: DocxPackage.documentPart, data: Data("<a/>".utf8), declaredSize: UInt32?.none)
+        func fill(_ count: Int) -> [(name: String, data: Data, declaredSize: UInt32?)] {
+            [document] + (1..<count).map { ("e\($0).xml", Data(), nil) }
+        }
+        try rawZip(fill(10_000)).write(to: input)
+        XCTAssertThrowsError(try DocxPackage.rewriteDocument(input: input, output: output, force: false) { _, entries in
+            XCTAssertEqual(entries.count, 10_000)
+            throw ReachedTransform()
+        }) { XCTAssertTrue($0 is ReachedTransform, "\($0)") }
+        try rawZip(fill(10_001)).write(to: input)
+        XCTAssertThrowsError(try DocxPackage.rewriteDocument(input: input, output: output, force: false) { d, _ in d }) {
+            XCTAssertEqual($0 as? DocxPackageError, .tooManyEntries(limit: 10_000))
+        }
+        XCTAssertEqual(DocxPackage.maxEntries, 10_000)
+    }
+
+    /// With no argument the size limit is `DocxPackage.maxTotalBytes`: a
+    /// package declaring one byte more is refused, and the error carries the
+    /// limit that was applied.
+    func testDefaultSizeLimitIsTheReadDefault() throws {
+        let dir = try tempDir()
+        let input = dir.appendingPathComponent("in.docx")
+        let output = dir.appendingPathComponent("out.docx")
+        let document = Data("<a/>".utf8)
+        let rest = UInt32(DocxPackage.maxTotalBytes) - UInt32(document.count) + 1
+        try rawZip([(DocxPackage.documentPart, document, nil), ("word/media/big.bin", Data("x".utf8), rest)])
+            .write(to: input)
+        XCTAssertThrowsError(try DocxPackage.rewriteDocument(input: input, output: output, force: false) { d, _ in d }) {
+            XCTAssertEqual($0 as? DocxPackageError, .tooLarge(limit: 512 * 1_048_576))
+        }
+        XCTAssertEqual(DocxPackage.maxTotalBytes, 512 * 1_048_576)
+    }
+
+    /// The message names the limit that was applied, in the largest unit that
+    /// states it exactly. Whole megabytes read as they always did.
+    func testTooLargeMessageNamesTheAppliedLimitExactly() {
+        for (limit, shown) in [(DocxPackage.maxTotalBytes, "512 MB"), (1_048_576, "1 MB"),
+                               (1_572_864, "1536 KB"), (1024, "1 KB"),
+                               (2999, "2999 個位元組"), (1_048_577, "1048577 個位元組"),
+                               // Nothing fits under a negative limit, as under 0.
+                               (0, "0 個位元組"), (-1, "0 個位元組"), (Int64.min, "0 個位元組")] as [(Int64, String)] {
+            XCTAssertEqual(DocxPackageError.tooLarge(limit: limit).description,
+                           "封裝解壓後超過 \(shown)，拒絕處理", "\(limit)")
+        }
+    }
+
+    func testARefusedRewriteReportsTheCallersLimit() throws {
+        let dir = try tempDir()
+        let input = dir.appendingPathComponent("in.docx")
+        try samplePackage(at: input)
+        XCTAssertThrowsError(try DocxPackage.rewriteDocument(input: input, output: dir.appendingPathComponent("o.docx"),
+                                                             force: false, limit: 2999) { d, _ in d }) {
+            XCTAssertEqual("\($0)", "封裝解壓後超過 2999 個位元組，拒絕處理")
+        }
     }
 
     // MARK: - Staging directory name
@@ -209,6 +301,45 @@ final class Issue240RewriteLimitAndStagingNameTests: XCTestCase {
         try assertPrefixRefused(".a\nb-")
         try assertPrefixRefused(".a\tb-")
         try assertPrefixRefused(".a\u{7F}b-")
+        // C1 controls (U+0080 to U+009F) are control characters too.
+        for value in UInt32(0x80)...0x9F {
+            try assertPrefixRefused(".a\(Character(Unicode.Scalar(value)!))b-")
+        }
+    }
+
+    /// Which characters a name may hold beyond the checked ones is the
+    /// filesystem's decision, met when the directory is created. The error
+    /// then names the prefix, and nothing is left behind.
+    func testPrefixTheFilesystemRefusesIsNamedInTheError() throws {
+        for (prefix, shown) in [(".a\u{FFFF}", ".a\\u{FFFF}"), (".表\u{0378}", ".表\\u{0378}")] {
+            let dir = try tempDir()
+            // Some filesystems accept any bytes; there is nothing to refuse there.
+            let probe = dir.appendingPathComponent("probe" + prefix)
+            if mkdir(probe.path, 0o700) == 0 { throw XCTSkip("this filesystem accepts the name") }
+            let input = dir.appendingPathComponent("in.docx")
+            try samplePackage(at: input)
+            XCTAssertThrowsError(try DocxPackage.rewriteDocument(input: input, output: dir.appendingPathComponent("o.docx"),
+                                                                 force: false, stagingPrefix: prefix) { d, _ in d }) {
+                guard case .writeFailed(let detail)? = $0 as? DocxPackageError else { return XCTFail("\($0)") }
+                XCTAssertTrue(detail.contains("暫存目錄前綴") && detail.contains(shown), detail)
+            }
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), ["in.docx"])
+        }
+    }
+
+    /// A failure that is not about the name does not blame the prefix.
+    func testMissingOutputFolderDoesNotBlameThePrefix() throws {
+        let dir = try tempDir()
+        let input = dir.appendingPathComponent("in.docx")
+        try samplePackage(at: input)
+        for folder in ["missing", "missing\u{FFFF}"] {
+            let output = dir.appendingPathComponent(folder).appendingPathComponent("o.docx")
+            XCTAssertThrowsError(try DocxPackage.rewriteDocument(input: input, output: output, force: false,
+                                                                 stagingPrefix: ".p-") { d, _ in d }) {
+                guard case .writeFailed(let detail)? = $0 as? DocxPackageError else { return XCTFail("\($0)") }
+                XCTAssertFalse(detail.contains("前綴"), detail)
+            }
+        }
     }
 
     /// Characters that only look like a separator stay inside one name.
