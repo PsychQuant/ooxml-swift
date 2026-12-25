@@ -10,6 +10,12 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
+- **XML 空白的判定改成逐 Unicode scalar，不再漏掉 CRLF**（#256、#257）。Swift 把 CR LF 當成一個 `Character`，它不等於 `" "`、`"\t"`、`"\n"`、`"\r"` 中的任何一個，逐 `Character` 比對這四個會漏掉它（與 #163 同一個成因）。新增內部的 `Character.isXMLWhitespace`（U+0020、U+0009、U+000A、U+000D，逐 scalar），下列三處改用它：
+  - `OperationReducer.setFragmentText`：`setRunFormatInRange` 拆開 run 之後，頭或尾是 CRLF 的片段現在也帶 `xml:space="preserve"`（#256）。頭尾改看第一個與最後一個 scalar，所以「空格加組合符號」開頭的片段也算。
+  - `WhitespaceOverlay`：`<w:t`、`<w:delText` 後面直接接 CRLF 時現在被認成標籤名稱的邊界。以前這個元素不被計數，同一個 part 裡它之後的保留空白序號都錯位一格（#257）。
+  - `BodySurgery.repairNamespaces`：開始標籤名稱後面是 CRLF 時，`xmlns:*` 宣告現在插在名稱後面。以前會越過 CRLF，插到後面第一個空格、`/` 或 `>` 的位置，那個位置可能在屬性值裡（#257）。
+  - #257 列的其餘各項都在 `RawChannelSlotSurgery.swift`，以 #163 的改動為前提，這一版沒有處理。
+
 - **`replaceContentControlContent` 依 namespace 判斷結構元素，並拒絕解析不了的片段**（#254）：寫入前的檢查原本是對內容原文找 `<w:sdt`、`<w:body`、`<w:sectPr` 三個子字串，看的是 prefix 的文字。以 `<w:` 開頭的內容會被 writer 原樣寫進 `<w:sdtContent>`；這種片段只要在後面改用另一個綁到 WordprocessingML namespace 的 prefix（例如 `<w:p/><x:sdt xmlns:x="…/wordprocessingml/2006/main">`），或用預設 namespace，結構元素就能寫進去；標籤不平衡的片段（例如 `<w:p/></w:p><w:p>`）也照樣寫入，`document.xml` 因此不是 well-formed。
   - 檢查跟著 writer 的分法走，兩邊共用同一個判斷（`ContentControl.isMarkupContent`）：以 `<w:` 開頭的內容是 XML 片段，會原樣寫入；其餘是純文字，由 writer 跳脫後包成 `<w:p><w:r><w:t>`。
   - 片段放進一個合成的外層元素再做 namespace-aware 解析。外層的 namespace 宣告取自 writer 替這份文件寫出的 `<w:document>` open tag：`documentRootAttributes` 裡所有的 `xmlns` 與 `xmlns:*`，加上 root 沒有宣告時 writer 一定會補的 `w`（transitional 的 WordprocessingML namespace）與 `r`。
