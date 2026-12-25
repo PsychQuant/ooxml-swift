@@ -150,7 +150,14 @@ final class MacdocIssue333FormComparisonTests: XCTestCase {
         let long = String(repeating: "甲", count: 1500), other = String(repeating: "乙", count: 1500)
         XCTAssertEqual(try compareCells(p(text(long), text("□", black), text("1")), p(text(other + "□2"))).last,
                        .highlight(r1c1, first: [FormattedText(value: "black", text: "□")], second: []))
-        XCTAssertEqual(try compareCells(p(text(long, black), text("1")), p(text(other, black), text("2"))).count, 1)
+        XCTAssertEqual(try compareCells(p(text(long, black), text("1")), p(text(other, black), text("2"))).last,
+                       .highlight(r1c1, first: [FormattedText(value: "black", text: long)],
+                                  second: [FormattedText(value: "black", text: other)]))
+        // The same marks in the same order, on different boxes.
+        let half = String(long.prefix(505)), box = [FormattedText(value: "black", text: "□")]
+        XCTAssertEqual(try compareCells(p(text("1" + half), text("□", black), text("是□否" + half + "2")),
+                                        p(text("3" + half + "□是"), text("□", black), text("否" + half + "4"))).last,
+                       .highlight(r1c1, first: box, second: box))
     }
 
     func testShadingThatDrawsWithThePatternColour() throws {

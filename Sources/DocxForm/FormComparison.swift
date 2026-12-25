@@ -532,8 +532,8 @@ private struct CellContent {
     // MARK: Comparing marks
 
     /// Most character pairs the middle of two different texts is aligned over.
-    /// Beyond it the whole middle is one stretch of differing text, whose marks
-    /// are reported unless both sides show the same ones.
+    /// Beyond it the middle counts as having no counterpart, so its marks are
+    /// reported rather than dropped.
     private static let maxAlignedPairs = 1_000_000
 
     /// For each character, its counterpart in the other cell: the same
@@ -578,7 +578,9 @@ private struct CellContent {
     /// The stretches carrying a mark that the other cell does not have there.
     /// Between two aligned characters the texts differ, but a field shaded in
     /// both copies is part of the form whatever was written in it: when both
-    /// sides show the same marks in the same order, nothing is reported.
+    /// sides show the same marks in the same order, nothing is reported. That
+    /// says nothing about a stretch too long to align, which may hold equal
+    /// characters marked in different places, so its marks are reported.
     func spans(of mark: KeyPath<Unit, String?>, notIn other: CellContent, alignment: [Int?]) -> [FormattedText] {
         var isOnlyHere = [Bool](repeating: false, count: units.count)
         var u = 0
@@ -599,7 +601,8 @@ private struct CellContent {
             let lower = isAlike(start - 1) ? 1 : 0, upper = isAlike(u) ? 1 : 0
             let otherStart = start > 0 ? alignment[start - 1]! + 1 : 0
             let otherEnd = u < units.count ? alignment[u]! : other.units.count
-            let isSame = sequence(of: mark, in: (start - lower)..<(u + upper))
+            let isAligned = otherStart == otherEnd || u - start <= Self.maxAlignedPairs / (otherEnd - otherStart)
+            let isSame = isAligned && sequence(of: mark, in: (start - lower)..<(u + upper))
                 == other.sequence(of: mark, in: (otherStart - lower)..<(otherEnd + upper))
             for i in start..<u { isOnlyHere[i] = !isSame }
         }
