@@ -86,7 +86,8 @@ public enum WordStyleMap {
     }()
 
     private static let identifierPattern = try! NSRegularExpression(
-        pattern: "^[A-Za-z_][A-Za-z0-9_]*$")
+        // `\z`, not `$`: `$` also matches before a final line break.
+        pattern: #"^[A-Za-z_][A-Za-z0-9_]*\z"#)
 
     public static func isIdentifier(_ s: String) -> Bool {
         identifierPattern.firstMatch(
@@ -345,15 +346,17 @@ public enum ScriptExporter {
             reason: "paragraph \(slot.paraId) gets its final content from a later `\(later.opType)` operation, which a slot cannot fill")
     }
 
-    /// Refuses a paraId the directive line cannot carry (surrounding spaces, a
-    /// line break): the importer would read another id back (#95).
+    /// Refuses a name or paraId the directive line cannot carry: with
+    /// surrounding spaces the importer would read another id back, and a line
+    /// break or control character could end the comment and leave the rest as
+    /// code in the script (#95).
     private static func requireReadableDirective(_ slot: SlotDesignation,
                                                  isRawChannel: Bool) throws {
         guard ScriptImporter.slotDirectiveReadsBack(
             name: slot.name, paraId: slot.paraId, isRawChannel: isRawChannel) else {
             throw TranscodeError.slotDesignationFailure(
                 name: slot.name,
-                reason: "paragraph id \(quote(slot.paraId)) cannot be written on a slot directive line")
+                reason: "slot name \(quote(slot.name)) and paragraph id \(quote(slot.paraId)) cannot be written on a slot directive line")
         }
     }
 
@@ -1075,10 +1078,15 @@ public enum ScriptImporter {
     }
 
     /// Whether the importer reads `slotDirectiveLine` back as the same name
-    /// and paraId.
+    /// and paraId, and the line stays one comment line. Swift ends a `//`
+    /// comment at a carriage return as well as at a line feed, so what
+    /// follows either would be code when the script is compiled. Every line
+    /// break (U+2028 and U+2029 too) and control character is refused.
     static func slotDirectiveReadsBack(name: String, paraId: String, isRawChannel: Bool) -> Bool {
         let written = slotDirectiveLine(name: name, paraId: paraId, isRawChannel: isRawChannel)
-        guard written.components(separatedBy: "\n").count == 1,
+        guard !written.unicodeScalars.contains(where: {
+                  CharacterSet.newlines.contains($0) || $0.properties.generalCategory == .control
+              }),
               let (_, rest) = directive(in: written.trimmingCharacters(in: .whitespaces)),
               let read = slotNameAndParaId(in: rest, isRawChannel: isRawChannel)
         else { return false }

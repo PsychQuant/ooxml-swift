@@ -510,6 +510,61 @@ final class Issue95ScriptSlotDirectivesFailLoudlyTests: XCTestCase {
                        inner.entries.map(\.op))
     }
 
+    /// Line breaks and control characters that must not reach a directive
+    /// line. After a lone carriage return the rest would be code.
+    private let breaks = ["\r", "\n", "\r\n", "\u{0B}", "\u{0C}", "\u{85}", "\u{2028}", "\u{2029}",
+                          "\u{0}", "\u{1B}", "\u{7F}", "\t"]
+
+    func testExporterRefusesABreakInTheParaIdOfASlotDirective() throws {
+        for mark in breaks {
+            let paraId = "P1\(mark)print(1)"
+            var log = OperationLog()
+            log.append(.appendParagraph(in: nil, paragraph: ParagraphPayload(
+                text: "x", paraId: paraId)), source: .word)
+            assertExportRefused(log, paraId: paraId, mentions: "directive line")
+        }
+    }
+
+    /// The same for `// @slot-raw`, whose paraId comes from the carried XML.
+    func testExporterRefusesABreakInTheParaIdOfASlotRawDirective() throws {
+        for mark in breaks where mark != "\u{0}" {
+            let paraId = "P1\(mark)print(1)"
+            var log = OperationLog()
+            log.append(.carryPart(partPath: "word/document.xml", xml: """
+                <w:document xmlns:w="w" xmlns:w14="w14"><w:body><w:p w14:paraId="\(paraId)"><w:r><w:t>x</w:t></w:r></w:p></w:body></w:document>
+                """), source: .swift)
+            assertExportRefused(log, paraId: paraId, mentions: "directive line")
+        }
+    }
+
+    func testSlotDirectiveWithABreakInTheNameOrParaIdDoesNotReadBack() {
+        for isRaw in [false, true] {
+            XCTAssertTrue(ScriptImporter.slotDirectiveReadsBack(name: "a", paraId: "P1", isRawChannel: isRaw))
+            for mark in breaks {
+                for (name, paraId) in [("a\(mark)b", "P1"), ("a\(mark)", "P1"),
+                                       ("a", "P\(mark)1"), ("a", "P1\(mark)")] {
+                    XCTAssertFalse(ScriptImporter.slotDirectiveReadsBack(
+                        name: name, paraId: paraId, isRawChannel: isRaw),
+                        "\(name.debugDescription) \(paraId.debugDescription)")
+                }
+            }
+        }
+    }
+
+    /// A slot name with a final line break is no identifier, in either form
+    /// of slot.
+    func testExporterRefusesASlotNameEndingInALineBreak() throws {
+        for source in [OpSource.swift, .word] {
+            var log = OperationLog()
+            log.append(.appendParagraph(in: nil, paragraph: ParagraphPayload(
+                text: "x", paraId: "P1")), source: source)
+            for name in ["a\n", "a\r", "a\r\n", "a\u{2028}"] {
+                XCTAssertThrowsError(try ScriptExporter.exportSwift(
+                    log: log, slots: [SlotDesignation(name: name, paraId: "P1")]), name.debugDescription)
+            }
+        }
+    }
+
     // MARK: - Mistyped directive prefix
 
     func testDirectiveWithoutTheExactPrefixThrows() throws {

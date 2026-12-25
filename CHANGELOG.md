@@ -19,7 +19,7 @@ All notable changes to ooxml-swift will be documented in this file.
   - 匯出端同步修正，讓匯出的腳本符合上述規則，填入的值也確實進到文件：
     - 段落的文字在後面的 `setRuns` 裡（例如只有部分文字加粗、沒有其他段落屬性的段落）時，以前輸出成內文引用、預設值是空字串，填了值也會被 `setRuns` 蓋掉；現在改用 `// @slot` 指示行，預設值是看得到的文字。
     - `source: .word` 的單純段落以前會輸出一個沒有任何東西使用的參數，現在改用 `// @slot` 指示行。
-    - 無法填入的 slot 改丟 `slotDesignationFailure`：段落沒有可替換的文字、最後的內容來自後面的 `setText`／`setParagraphContent`（例如帶書籤的段落）或段落後來被刪除、paraId 是空字串、paraId 有指示行寫不進去的空白或換行。
+    - 無法填入的 slot 改丟 `slotDesignationFailure`：段落沒有可替換的文字、最後的內容來自後面的 `setText`／`setParagraphContent`（例如帶書籤的段落）或段落後來被刪除、paraId 是空字串、slot 名稱或 paraId 有指示行寫不進去的內容（頭尾空白、任何換行或控制字元；單獨的 `\r` 也會結束 `//` 註解，後面的字會變成腳本裡的程式碼）。
     - 沒有指定 slot 時，匯出結果不變。
   - **以前匯出的腳本**：沒有 slot 的，以及 `ReverseExtractor` 產生的 log（`macdoc word reverse`、`export_script` 的預設路徑）匯出的帶 slot 腳本，照常可以匯入。下列兩種帶 slot 的腳本現在會被拒絕，要重新匯出；它們的 slot 本來就沒有作用，填什麼都不會進到文件：
     - 用 3.22.0 或更早版本，從 `source: .word` 的 log（例如 `apply(operations:source: .word)` 或同等的 sidecar）對單純段落指定 slot 匯出的腳本。
