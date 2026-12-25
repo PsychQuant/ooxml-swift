@@ -314,9 +314,9 @@ extension ScriptTranscodeTests {
         """))
     }
 
-    /// Text and then atoms: the paragraph is the target, and the reducer
-    /// synthesizes the wrapping `<w:r>`.
-    func testAtomsAfterAllTheTextTargetTheParagraph() throws {
+    /// Text and then atoms: the same form, so that the runs of the exported
+    /// paragraph come back as they were.
+    func testAtomsAfterAllTheTextStayInTheLastRun() throws {
         let src = """
         let document = WordDocument {
             Section(id: "main") {
@@ -329,10 +329,12 @@ extension ScriptTranscodeTests {
         }
         """
         let ops = try ScriptImporter.parse(source: src).entries.map(\.op)
-        let target = ElementID(rawString: "w14:paraId=p1")
+        guard ops.count == 4, case .setParagraphContent(let target, let items) = ops[1] else { return XCTFail("\(ops)") }
+        let run = ElementID(libraryUUID: try XCTUnwrap(items.first?.runID))
         XCTAssertEqual(ops, [
-            .appendParagraph(in: nil, paragraph: ParagraphPayload(text: "Header", paraId: "p1")),
-            .insertTab(in: target), .insertBreak(in: target),
+            .appendParagraph(in: nil, paragraph: ParagraphPayload(text: "", paraId: "p1")),
+            .setParagraphContent(target: target, items: [.run(RunPayload(text: "Header"), id: items[0].runID!)]),
+            .insertTab(in: run), .insertBreak(in: run),
         ])
     }
 }

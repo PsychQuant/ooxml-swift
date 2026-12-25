@@ -263,6 +263,35 @@ final class Issue286To288Tests: XCTestCase {
         }
     }
 
+    /// Runs are found by the ids the operations gave them.
+    func testLaterOperationsSeeTheRunsOfTheBatch() throws {
+        let source = #"<w:p w14:paraId="0000000A"/><w:p w14:paraId="0000000B"/>"#
+        let run = UUID(), other = UUID()
+        func content(_ target: String, _ runs: [UUID]) -> OOXMLSwift.Operation {
+            .setParagraphContent(target: id(target), items: runs.map { .run(RunPayload(text: "r"), id: $0) })
+        }
+        let atom = OOXMLSwift.Operation.insertTab(in: ElementID(libraryUUID: run))
+        // Also the same id in two paragraphs, where the first counts, and then in one again.
+        try assertSameAsOneByOne(source, [
+            content("0000000A", [other]), content("0000000B", [run]), atom,
+            content("0000000A", [run, other]), atom, .insertBreak(in: ElementID(libraryUUID: other)),
+            content("0000000A", [other]), atom, .insertNoBreakHyphen(in: id("0000000A")),
+        ])
+        var doc = try document(source)
+        XCTAssertThrowsError(try doc.apply(operations: [
+            content("0000000A", [run]), atom, content("0000000A", [other]), atom,
+        ])) { error in
+            XCTAssertTrue(error.localizedDescription.contains(run.uuidString), error.localizedDescription)
+        }
+    }
+
+    func testABlockAfterASectionMarkerGoesInFrontOfIt() throws {
+        let end = OOXMLSwift.Operation.appendParagraph(in: nil, paragraph: ParagraphPayload(text: "end"))
+        try assertSameAsOneByOne("<w:p/>", [
+            end, .appendBlockMarker(marker: InlineMarker(localName: "sectPr", attributes: [])), end, end,
+        ])
+    }
+
     // MARK: - #288, cost
 
     private func scriptLikeOperations(_ count: Int) -> [OOXMLSwift.Operation] {
@@ -276,6 +305,25 @@ final class Issue286To288Tests: XCTestCase {
     func testApplyingABatchScalesWithTheNumberOfParagraphs() throws {
         let empty = try document("")
         try XCTAssertScalesLinearly("apply", baseSize: 500, repeats: 3, prepare: scriptLikeOperations) {
+            var doc = empty
+            try doc.apply(operations: $0)
+        }
+    }
+
+    func testApplyingTabsScalesWithTheNumberOfParagraphs() throws {
+        let empty = try document("")
+        try XCTAssertScalesLinearly("tabs", baseSize: 500, repeats: 3, prepare: { count in
+            (0..<count).flatMap { number -> [OOXMLSwift.Operation] in
+                let run = UUID()
+                return [
+                    .appendParagraph(in: nil, paragraph: ParagraphPayload(text: "", paraId: paraId(number))),
+                    .setParagraphContent(target: id(paraId(number)), items: [
+                        .run(RunPayload(text: "a"), id: run), .run(RunPayload(text: "b"), id: UUID()),
+                    ]),
+                    .insertTab(in: ElementID(libraryUUID: run)),
+                ]
+            }
+        }) {
             var doc = empty
             try doc.apply(operations: $0)
         }

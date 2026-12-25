@@ -391,10 +391,10 @@ public enum OperationReducer {
     /// operations are interpreted or routed by the surrounding pipeline.
     ///
     /// A caller that applies many operations can say what it already knows
-    /// (`ReplayIndex`): `paragraph` is the node a `setRuns` or
-    /// `setParagraphContent` targets, `bodyEnd` is `blockEnd` of the body.
+    /// (`ReplayIndex`): `target` is the node that `ReplayIndex.contentTarget`
+    /// of the operation names, `bodyEnd` is `blockEnd` of the body.
     internal static func apply(entry: LogEntry, to tree: inout XmlTree,
-                               paragraph: XmlNode? = nil, bodyEnd: Int? = nil) throws {
+                               target known: XmlNode? = nil, bodyEnd: Int? = nil) throws {
         switch entry.op {
         case .setText(let target, let text):
             guard let node = findNode(elementID: target, in: tree) else {
@@ -519,7 +519,7 @@ public enum OperationReducer {
 
         case .setRuns(let target, let runs):
             // §4b (#128): replace inline content, keep <w:pPr>.
-            guard let node = paragraph ?? findNode(elementID: target, in: tree) else {
+            guard let node = known ?? findNode(elementID: target, in: tree) else {
                 throw ReducerError.elementNotFound(opID: entry.opID, elementID: target)
             }
             // 7.4 verify P3: setRuns is paragraph-scoped — applying it to a
@@ -538,7 +538,7 @@ public enum OperationReducer {
             // word-canonical-forms task 2.4: ordered run|marker inline
             // content, keeping <w:pPr>. Markers are self-contained leaf
             // elements stamped verbatim in position.
-            guard let node = paragraph ?? findNode(elementID: target, in: tree) else {
+            guard let node = known ?? findNode(elementID: target, in: tree) else {
                 throw ReducerError.elementNotFound(opID: entry.opID, elementID: target)
             }
             guard node.localName == "p" else {
@@ -727,7 +727,7 @@ public enum OperationReducer {
              .insertNoBreakHyphen(let containerID):
             // §4b (#128): run-scoped inline atoms. A paragraph target gets a
             // synthesized wrapping <w:r> (atoms are schema-invalid outside runs).
-            guard let node = findNode(elementID: containerID, in: tree) else {
+            guard let node = known ?? findNode(elementID: containerID, in: tree) else {
                 throw ReducerError.elementNotFound(opID: entry.opID, elementID: containerID)
             }
             let atomName: String

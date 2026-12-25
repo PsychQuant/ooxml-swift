@@ -139,6 +139,59 @@ final class Issue284Tests: XCTestCase {
         XCTAssertEqual(bodies(result.script), [["\"a\""], ["\"b\""], ["\"\""], ["\"c\"", "Break()", "\"d\""]])
     }
 
+    /// Ruby text has no place in the script, nor has the box of a form field.
+    func testRubyAnnotationAndFormCheckBoxAreReported() throws {
+        let result = try paragraphsOnly("""
+            <w:p><w:r><w:ruby><w:rt>\(run("han"))</w:rt><w:rubyBase>\(run("B"))</w:rubyBase></w:ruby></w:r></w:p>\
+            <w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> FORMCHECKBOX </w:instrText></w:r>\
+            <w:r><w:fldChar w:fldCharType="end"/></w:r>\(run(" yes"))</w:p>
+            """)
+        XCTAssertEqual(bodies(result.script), [["\"B\""], ["\" yes\""]])
+        XCTAssertEqual(result.omittedBlocks, [
+            .init(index: 0, reason: .inlineContent(name: "ruby")),
+            .init(index: 1, reason: .inlineContent(name: "checkBox")),
+        ])
+    }
+
+    /// Content in the instruction of a field is not shown, whatever it is.
+    func testFieldInTheCodeOfAFieldIsLeftOut() throws {
+        func char(_ type: String) -> String { "<w:r><w:fldChar w:fldCharType=\"\(type)\"/></w:r>" }
+        let nested = char("begin") + "<w:r><w:instrText>IF </w:instrText></w:r>"
+            + char("begin") + "<w:r><w:instrText>X</w:instrText></w:r>" + char("separate") + run("hidden") + "<w:r><w:tab/><w:sym w:font=\"A\" w:char=\"F0FE\"/></w:r>" + char("end")
+            + char("separate") + run("shown") + char("end")
+        let result = try paragraphsOnly("<w:p>\(nested)</w:p>")
+        XCTAssertEqual(bodies(result.script), [["\"shown\""]])
+        XCTAssertEqual(result.omittedBlocks, [])
+    }
+
+    /// Operations find a paragraph by its id: with two of them the text of the
+    /// second went to the first.
+    func testParagraphsWithTheSameIDKeepTheirText() throws {
+        func paragraph(_ id: String?, _ a: String, _ b: String) -> String {
+            "<w:p\(id.map { " w14:paraId=\"\($0)\"" } ?? "")><w:r><w:t>\(a)</w:t><w:tab/><w:t>\(b)</w:t></w:r></w:p>"
+        }
+        let result = try paragraphsOnly(paragraph("0000000A", "A1", "A2") + paragraph("0000000A", "B1", "B2")
+            + paragraph("p4", "C1", "C2") + paragraph(nil, "D1", "D2") + paragraph("p2", "E1", "E2"))
+        XCTAssertEqual(try rebuilt(result.script), ["A1\tA2", "B1\tB2", "C1\tC2", "D1\tD2", "E1\tE2"])
+        let ids = try ScriptImporter.parse(source: result.script).entries.compactMap { entry -> String? in
+            guard case .appendParagraph(_, let payload) = entry.op else { return nil }
+            return payload.paraId
+        }
+        XCTAssertEqual(ids, ["0000000A", "p2-2", "p4", "p4-2", "p2"])
+    }
+
+    /// A style without a DSL name makes the paragraph raw operations.
+    func testTheSameFileGivesTheSameScript() throws {
+        let body = """
+            <w:p><w:pPr><w:pStyle w:val="1"/></w:pPr><w:r><w:t>a</w:t><w:tab/><w:t>b</w:t></w:r></w:p>\
+            <w:p><w:pPr><w:pStyle w:val="1"/></w:pPr><w:r><w:t>a</w:t><w:tab/><w:t>b</w:t></w:r></w:p>
+            """
+        let script = try paragraphsOnly(body).script
+        XCTAssertTrue(script.contains("runID"), script)
+        XCTAssertEqual(try paragraphsOnly(body).script, script)
+        XCTAssertEqual(try rebuilt(script), ["a\tb", "a\tb"])
+    }
+
     /// A slot holds the whole text of a paragraph, which would drop the tab.
     func testSlotOnParagraphWithATabIsRefused() throws {
         let body = "<w:p><w:r><w:t>a</w:t><w:tab/><w:t>b</w:t></w:r></w:p><w:p>\(run("c"))</w:p>"
@@ -208,5 +261,29 @@ final class Issue284Tests: XCTestCase {
             XCTAssertTrue(script.contains("setParagraphContent"), script)
             XCTAssertEqual(try ScriptImporter.parse(source: script).entries.map(\.op), kept.entries.map(\.op))
         }
+    }
+
+    /// The runs of the block are the ones of the operations, also when every
+    /// atom is at the end: what comes later in the log goes by their number.
+    func testRunsStayApartWhenAllAtomsAreAtTheEnd() throws {
+        let target = ElementID(rawString: "w14:paraId=p1")
+        let last = UUID()
+        var log = OperationLog()
+        for operation: OOXMLSwift.Operation in [
+            .appendParagraph(in: nil, paragraph: ParagraphPayload(text: "", paraId: "p1")),
+            .setParagraphContent(target: target, items: [
+                .run(RunPayload(text: "a"), id: UUID()), .run(RunPayload(text: "b ", preserveSpace: true), id: last),
+            ]),
+            .insertTab(in: ElementID(libraryUUID: last)),
+            .insertRun(in: target, position: 1, run: RunPayload(text: "X")),
+        ] { log.append(operation, source: .swift) }
+        let script = ScriptExporter.exportSwift(log: log)
+        XCTAssertEqual(bodies(script), [["\"a\"", "\"b \"", "Tab()"]])
+        func body(_ log: OperationLog) throws -> String {
+            var document = WordDocument.emptyAuthoringDocument()
+            try document.apply(operations: log.entries.map(\.op))
+            return String(decoding: try XmlTreeWriter.serialize(XCTUnwrap(document.xmlTrees["word/document.xml"])), as: UTF8.self)
+        }
+        XCTAssertEqual(try body(ScriptImporter.parse(source: script)), try body(log))
     }
 }

@@ -791,38 +791,28 @@ public enum ScriptImporter {
     }
 
     /// The operations of a paragraph block, the one that holds the text at
-    /// `textIndex`. Text and then atoms: `appendParagraph` with the joined
-    /// text, and one operation per atom on the paragraph. With text after an
-    /// atom that would move the atom to the end, so the block takes the form
-    /// WordDSLSwift gives it: every string a run of its own, every atom in the
-    /// run before it (#284).
+    /// `textIndex`. Text alone is one `appendParagraph` with the strings
+    /// joined. With atoms the block takes the form WordDSLSwift gives it: every
+    /// string a run of its own, every atom in the run before it (#284).
     private static func operations(for paragraph: ParagraphState) -> (operations: [Operation], textIndex: Int) {
-        let target = ElementID(rawString: "w14:paraId=\(paragraph.paraId)")
         func append(_ text: String) -> Operation {
             .appendParagraph(in: nil, paragraph: ParagraphPayload(
                 text: text, styleId: paragraph.styleId, paraId: paragraph.paraId))
         }
-        var texts: [String] = [], atoms: [Operation] = []
-        var textAfterAtom = false
+        var texts: [String] = []
+        var content = OrderedInlineContent()
         for part in paragraph.parts {
             switch part {
             case .text(let text):
                 texts.append(text)
-                if !atoms.isEmpty { textAfterAtom = true }
+                content.append(text: text)
             case .atom(let make):
-                atoms.append(make(target))
+                content.append(atom: make)
             }
         }
-        guard textAfterAtom else { return ([append(texts.joined())] + atoms, 0) }
-
-        var content = OrderedInlineContent()
-        for part in paragraph.parts {
-            switch part {
-            case .text(let text): content.append(text: text)
-            case .atom(let make): content.append(atom: make)
-            }
-        }
-        return ([append("")] + content.operations(target: target), 1)
+        if texts.count == paragraph.parts.count { return ([append(texts.joined())], 0) }
+        return ([append("")] + content.operations(
+            target: ElementID(rawString: "w14:paraId=\(paragraph.paraId)")), 1)
     }
 
     /// Parses canonical `.mdocx` source back into an `OperationLog`.

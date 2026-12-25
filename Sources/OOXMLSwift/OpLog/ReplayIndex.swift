@@ -2,8 +2,9 @@
 // What a batch of operations already knows about the parts it is changing, so
 // that no operation searches a whole part for it again (#288).
 
-/// Which element carries each `w14:paraId`, and where the next block goes in
-/// the main document's body. Kept up to date while operations are applied.
+/// Which element carries each `w14:paraId` and each id that operations gave a
+/// run, and where the next block goes in the main document's body. Kept up to
+/// date while operations are applied.
 ///
 /// It only answers where the answer is the one `OperationReducer` would find:
 /// an id carried by more than one element is left to
@@ -22,11 +23,11 @@ struct ReplayIndex {
         bodyEnd = nil
     }
 
-    /// The paragraph `target` names, or nil when it does not name exactly one
-    /// element by `w14:paraId`.
+    /// The element `target` names, or nil when it does not name exactly one
+    /// element by one of these ids.
     mutating func place(of target: ElementID,
                         in trees: [String: XmlTree]) -> (part: String, node: XmlNode)? {
-        guard target.raw.hasPrefix(Self.prefix) else { return nil }
+        guard Self.isIndexed(target.raw) else { return nil }
         if places == nil {
             places = [:]
             for (part, tree) in trees { add(tree.root, part: part) }
@@ -41,10 +42,12 @@ struct ReplayIndex {
         return end
     }
 
-    /// The target of an operation that replaces one paragraph's content.
+    /// The target of an operation that `OperationReducer.apply` can be given
+    /// the element for.
     static func contentTarget(of operation: Operation) -> ElementID? {
         switch operation {
-        case .setRuns(let target, _), .setParagraphContent(let target, _): return target
+        case .setRuns(let target, _), .setParagraphContent(let target, _),
+             .insertTab(let target), .insertBreak(let target), .insertNoBreakHyphen(let target): return target
         default: return nil
         }
     }
@@ -57,47 +60,56 @@ struct ReplayIndex {
         }
     }
 
-    /// Call after an operation has been applied to `tree`. `replaced` is the
-    /// paragraph whose content it replaced, when `place(of:in:)` found it, and
-    /// `hadNestedIDs` is `hasNestedIDs` of that paragraph before.
-    mutating func update(after operation: Operation, part: String, tree: XmlTree,
-                         replaced: XmlNode?, hadNestedIDs: Bool) {
+    /// Call before an operation is applied to `target`, the element that
+    /// `place(of:in:)` found for it.
+    mutating func prepare(for operation: Operation, target: XmlNode?) {
+        switch operation {
+        case .setRuns, .setParagraphContent:
+            // An id that more than one element carried stays one to search for.
+            func forget(_ node: XmlNode) {
+                if let id = Self.identifier(of: node), (places?[id] ?? nil) != nil { places?[id] = nil }
+                node.children.forEach(forget)
+            }
+            target?.children.forEach(forget)
+        default: break
+        }
+    }
+
+    /// Call after an operation has been applied to `tree`, with the `target`
+    /// of `prepare(for:target:)`.
+    mutating func update(after operation: Operation, part: String, tree: XmlTree, target: XmlNode?) {
         if Self.appendsToBody(operation) {
             guard let body = tree.body, let end = bodyEnd, end < body.children.count else {
                 return invalidate()
             }
-            bodyEnd = end + 1
+            let block = body.children[end]
+            bodyEnd = block.kind == .element && block.localName == "sectPr" ? end : end + 1
             if places != nil { add(body.children[end], part: part) }
             return
         }
         switch operation {
         case .setRuns, .setParagraphContent:
-            // The body keeps its children. Ids go or come only with nested
-            // paragraphs, such as a text box in one of the runs.
-            guard let replaced, !hadNestedIDs, !Self.hasNestedIDs(replaced) else {
+            // The body keeps its children.
+            guard let target else {
                 places = nil
                 return
             }
+            if places != nil { for child in target.children { add(child, part: part) } }
         case .setSectionProperties:
             bodyEnd = nil
-        case .addRelationship, .defineStyle:
+        case .addRelationship, .defineStyle, .insertTab, .insertBreak, .insertNoBreakHyphen:
             return   // these touch neither
         default:
             invalidate()
         }
     }
 
-    /// Whether anything inside `node` carries a `w14:paraId`: a text box in one
-    /// of its runs, for example.
-    static func hasNestedIDs(_ node: XmlNode) -> Bool {
-        node.children.contains { identifier(of: $0) != nil || hasNestedIDs($0) }
-    }
+    /// The two kinds of id of which `findNode` takes the first match.
+    private static func isIndexed(_ id: String) -> Bool { id.hasPrefix("w14:paraId=") || id.hasPrefix("lib:") }
 
-    private static let prefix = "w14:paraId="
-
-    /// The id `findNode` compares, when it is a `w14:paraId`.
+    /// The id `findNode` compares, when it is one of those.
     private static func identifier(of node: XmlNode) -> String? {
-        guard let id = node.stableID, id.hasPrefix(prefix) else { return nil }
+        guard let id = ElementID(node: node)?.raw, isIndexed(id) else { return nil }
         return id
     }
 

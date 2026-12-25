@@ -11,9 +11,27 @@ import Foundation
 struct OrderedInlineContent {
     private var items: [InlineItem] = []
     private var atoms: [Operation] = []
+    private let paraId: String?
+
+    /// With `paraId`, which no other paragraph may have, the ids of the runs
+    /// are the same every time.
+    init(paraId: String? = nil) { self.paraId = paraId }
 
     mutating func append(text: String) {
-        items.append(.run(Self.payload(text), id: UUID()))
+        items.append(.run(Self.payload(text), id: paraId.map { Self.runID("\(items.count)/\($0)") } ?? UUID()))
+    }
+
+    /// Two FNV-1a hashes, marked as a name-based UUID (version 8).
+    private static func runID(_ name: String) -> UUID {
+        func hash(_ start: UInt64) -> [UInt8] {
+            let value = name.utf8.reduce(start) { ($0 ^ UInt64($1)) &* 0x0000_0100_0000_01B3 }
+            return (0..<8).map { UInt8(truncatingIfNeeded: value >> (56 - 8 * $0)) }
+        }
+        var b = hash(0xCBF2_9CE4_8422_2325) + hash(0x6C62_272E_07BB_0142)
+        b[6] = b[6] & 0x0F | 0x80
+        b[8] = b[8] & 0x3F | 0x80
+        return UUID(uuid: (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+                           b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]))
     }
 
     mutating func append(atom: (ElementID) -> Operation) {
