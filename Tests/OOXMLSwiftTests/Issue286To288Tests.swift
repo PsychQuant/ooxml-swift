@@ -192,6 +192,77 @@ final class Issue286To288Tests: XCTestCase {
         XCTAssertEqual(try xml(copy), before)
     }
 
+    /// Nodes parsed from an operation's XML hold no place in the part's bytes,
+    /// wherever in the batch the operation is.
+    func testInsertedXMLIsWrittenAsGiven() throws {
+        let source = #"<w:p w14:paraId="0000000A"><w:r><w:t>a</w:t></w:r></w:p>"#
+        let fragment = #"<w:p w14:paraId="0000000B"><w:r><w:t xml:space="preserve"> b </w:t></w:r></w:p>"#
+        let sibling = OOXMLSwift.Operation.insertSiblingAfter(after: id("0000000A"), nodeXML: fragment)
+        let appended = OOXMLSwift.Operation.appendParagraph(
+            in: nil, paragraph: ParagraphPayload(text: "c", paraId: "0000000C"))
+        let c = #"<w:p w14:paraId="0000000C"><w:r><w:t>c</w:t></w:r></w:p>"#
+
+        var last = try document(source)
+        try last.apply(operations: [sibling])
+        XCTAssertEqual(try body(last), source + fragment)
+
+        var followed = try document(source)
+        try followed.apply(operations: [sibling, appended])
+        XCTAssertEqual(try body(followed), source + fragment + c)
+
+        // Undo applies the rest of the batch again.
+        let textID = source.replacingOccurrences(of: "<w:t>", with: #"<w:t w14:paraId="0000000D">"#)
+        let opID = UUID()
+        var undone = try document(textID)
+        try undone.apply(operations: [
+            sibling, .setText(target: id("0000000D"), text: "changed"), appended,
+        ], opIDs: [UUID(), opID, UUID()])
+        try undone.apply(operations: [.undo(targetOpID: opID)])
+        XCTAssertEqual(try body(undone), textID + fragment + c)
+
+        var node = try document(source)
+        try node.apply(operations: [
+            .insertNode(parent: id("0000000A"), position: 1, nodeXML: "<w:r><w:t>2</w:t></w:r>"), appended,
+        ])
+        XCTAssertEqual(try body(node), source.replacingOccurrences(of: "</w:p>", with: "<w:r><w:t>2</w:t></w:r></w:p>") + c)
+    }
+
+    /// What an operation adds, takes away, moves or renames is known to the
+    /// ones after it in the batch.
+    func testLaterOperationsSeeWhatTheBatchChanged() throws {
+        func paragraph(_ id: String) -> String { #"<w:p w14:paraId="\#(id)"><w:r><w:t>\#(id)</w:t></w:r></w:p>"# }
+        let source = paragraph("0000000A") + paragraph("0000000B") + paragraph("0000000D")
+            + #"<w:tbl w14:paraId="0000000E"/><w:sectPr/>"#
+        func set(_ target: String) -> OOXMLSwift.Operation {
+            .setRuns(target: id(target), runs: [RunPayload(text: "set")])
+        }
+        let added = ParagraphPayload(text: "", paraId: "00000001")
+        let end = OOXMLSwift.Operation.appendParagraph(in: nil, paragraph: ParagraphPayload(text: "end"))
+        // Each change, a target it takes away and one that is there after it.
+        let changes: [(OOXMLSwift.Operation, gone: String?, there: String)] = [
+            (.removeParagraph(id: id("0000000B")), "0000000B", "0000000D"),
+            (.removeNode(target: id("0000000B")), "0000000B", "0000000D"),
+            (.moveNode(source: id("0000000B"), destinationParent: id("0000000E"), destinationIndex: 0), nil, "0000000B"),
+            (.updateAttribute(target: id("0000000B"), prefix: "w14", localName: "paraId", value: "0000000F"),
+             "0000000B", "0000000F"),
+            (.updateAttribute(target: id("0000000B"), prefix: "w14", localName: "paraId", value: "0000000D"),
+             "0000000B", "0000000D"),
+            (.insertParagraphAfter(after: id("0000000A"), paragraph: added), nil, "00000001"),
+            (.insertParagraphBefore(before: id("0000000A"), paragraph: added), nil, "00000001"),
+            (.insertSiblingAfter(after: id("0000000A"), nodeXML: "<w:p/>"), nil, "0000000D"),
+        ]
+        for (change, gone, there) in changes {
+            // The first two make the index and the place of the body's end.
+            let batch = [set("0000000A"), end, change, set(there), end]
+            try assertSameAsOneByOne(source, batch)
+            guard let gone else { continue }
+            var doc = try document(source)
+            XCTAssertThrowsError(try doc.apply(operations: batch + [set(gone)]), "\(change)") { error in
+                XCTAssertTrue(error.localizedDescription.contains(gone), error.localizedDescription)
+            }
+        }
+    }
+
     // MARK: - #288, cost
 
     private func scriptLikeOperations(_ count: Int) -> [OOXMLSwift.Operation] {

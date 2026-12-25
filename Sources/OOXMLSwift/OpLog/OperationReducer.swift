@@ -1195,7 +1195,9 @@ public enum OperationReducer {
                 userInfo: [NSLocalizedDescriptionKey: "Fragment contained no element"]
             )
         }
-        return parsed
+        // A copy without source ranges: those point into `data`, and the writer
+        // would read them from the bytes of the part the node goes into.
+        return parsed.deepClone()
     }
 
     private static func isRectangular<T>(

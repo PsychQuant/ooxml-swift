@@ -60,6 +60,7 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
+- **`insertNode` 與 `insertSiblingAfter` 插入的 XML 寫出時可能變成別的內容**（#288）— 節點記著它在暫存字串裡的位置，寫檔時卻拿去讀文件的位元組。這類操作是整批的最後一個時才會發生：丟出 `sourceRangeOutOfBounds`，或寫入錯誤的文字而不報錯。
 - **`EditError` 的 `localizedDescription` 寫出原因**（#286）— 以前只有「EditError error 4」，看不到是哪個操作、為什麼失敗。case 與 `Equatable` 不變。
 - **對從磁碟開啟的文件呼叫 `appendParagraph` 時，只設 `fontName` 的 run 也會寫出 `w:cs`**（#287）— 以前少了這個屬性，阿拉伯文、希伯來文等複雜文字不會套用該字型。屬性順序是 `ascii eastAsia hAnsi cs`。
 - **填 `// @slot-raw` 時，標籤不再套上待填空格的底線**（PsychQuant/macdoc#343）。官方表單常用一長串帶底線的空格標出填寫處，它往往是段落裡最長的 run，以前整段（含標籤）都套上它的格式。
