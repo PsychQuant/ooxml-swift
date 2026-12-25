@@ -142,8 +142,8 @@ extension RawChannelSlotSurgery {
         }
     }
 
-    /// How many complex fields `content` starts without ending, and ends
-    /// without starting.
+    /// How many complex fields `content` starts without ending, and how many
+    /// marks it holds (`separate`, `end`) of fields that started before it.
     private static func fields(in content: Substring) -> (unclosed: Int, unopened: Int) {
         let content = String(content)
         var (unclosed, unopened) = (0, 0)
@@ -152,12 +152,21 @@ extension RawChannelSlotSurgery {
               let tag = scanTag(in: content, from: open.lowerBound) {
             switch attributeValue(named: "w:fldCharType", inTag: content[tag.attrStart..<tag.gtIndex]) {
             case "begin": unclosed += 1
+            case "separate": if unclosed == 0 { unopened += 1 }
             case "end": if unclosed > 0 { unclosed -= 1 } else { unopened += 1 }
             default: break
             }
             i = tag.end
         }
         return (unclosed, unopened)
+    }
+
+    /// Why the whole text of a paragraph cannot be replaced, or nil when it
+    /// can. A field that starts or ends in another paragraph would keep only
+    /// the half that is there.
+    static func refusalToReplace(_ content: String) -> String? {
+        fields(in: content[...]) == (0, 0) ? nil
+            : "the paragraph holds one part of a field that starts or ends in another paragraph; replacing its text would cut the field in two"
     }
 
     /// Whether a run holds a comment reference and no text.
