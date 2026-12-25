@@ -16,7 +16,9 @@ import Foundation
 /// recognised.
 ///
 /// A paragraph that was removed and then appended again under the same id is a
-/// new paragraph: only the operations from its own append on count.
+/// new paragraph: `appendIndices` and `lastSetRuns` answer for that one.
+/// `first(after:)` still reports the removal, because a slot in the removed
+/// paragraph loses its value there.
 struct SlotTextOverwrites {
 
     private struct Overwrite {
@@ -51,7 +53,6 @@ struct SlotTextOverwrites {
                 guard let paraId = payload.paraId else { continue }
                 if let removed = removals[paraId], removed >= appends[paraId, default: []].count {
                     appends[paraId] = nil
-                    overwrites[paraId] = nil
                     removals[paraId] = nil
                 }
                 appends[paraId, default: []].append(index)
@@ -69,10 +70,12 @@ struct SlotTextOverwrites {
     }
 
     /// Index of the last `setRuns` on `paraId`: the one whose runs a slot
-    /// fills when there is any.
+    /// fills when there is any. One that addressed a paragraph removed before
+    /// the id was appended again is not it.
     func lastSetRuns(paraId: String) -> Int? {
-        overwrites[paraId]?.last {
-            if case .setRuns = $0.op { return true }
+        let start = appendIndices(paraId: paraId).first ?? -1
+        return overwrites[paraId]?.last {
+            if case .setRuns = $0.op { return $0.index > start }
             return false
         }?.index
     }

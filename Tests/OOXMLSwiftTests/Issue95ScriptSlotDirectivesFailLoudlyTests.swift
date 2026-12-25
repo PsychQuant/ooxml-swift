@@ -406,6 +406,27 @@ final class Issue95ScriptSlotDirectivesFailLoudlyTests: XCTestCase {
                                       runs: [RunPayload(text: "v")]))
     }
 
+    /// Appending the id again after the removal makes a new paragraph; it does
+    /// not bring back the value that went with the old one.
+    func testBodyValueRemovedBeforeItsIDIsAppendedAgainThrows() throws {
+        let first = ["Paragraph(id: \"P1\") {", "s", "}"]
+        let second = ["Paragraph(id: \"P1\") {", "\"new\"", "}"]
+        for removal in [overwriting("P1")[3].line,
+                        "// @op {\"op_type\":\"removeNode\",\"target\":\"w14:paraId=P1\"}"] {
+            let script = { (value: String, body: [String]) in
+                self.slottedScript(parameters: [("s", value)], body: body)
+            }
+            let filled = script("FILLED", first + [removal] + second)
+            assertRejected(filled, line: lineNumber(of: "s", in: filled),
+                           mentions: ["`s`", "would be lost", "remove"])
+            // The value in the paragraph that stays is not lost.
+            let log = try ScriptImporter.parse(source: script("FILLED", second + [removal] + first))
+            var document = WordDocument.emptyAuthoringDocument()
+            try document.apply(log: log)
+            XCTAssertEqual(document.getParagraphs().map { $0.runs.map(\.text).joined() }, ["FILLED"])
+        }
+    }
+
     func testSetRunsValueOverwrittenByALaterOpThrows() throws {
         let script = try exportedScript()
         let filled = edit(script, "    heading: \"原見出し\",", "    heading: \"新\",")
