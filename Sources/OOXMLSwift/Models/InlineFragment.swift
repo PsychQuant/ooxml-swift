@@ -29,8 +29,8 @@ public struct InlineFragment: Equatable {
         /// verbatim, so its namespace prefixes may be declared only on the
         /// part's root element.
         case formula(xml: String, isDisplay: Bool)
-        /// A picture. Other `w:drawing` content (charts, shapes) is
-        /// `.unsupported`.
+        /// A `w:drawing` that is one picture. Charts, shapes, text boxes and
+        /// groups are `.unsupported`, also when they contain pictures.
         case drawing(Drawing)
         /// The mark of a footnote, endnote or comment.
         case reference(InlineReferenceKind, id: Int?)
@@ -94,13 +94,13 @@ public struct InlineFragment: Equatable {
 }
 
 /// `w:br w:type`.
-public enum InlineBreakKind: Equatable {
+public enum InlineBreakKind: Equatable, Sendable {
     case line
     case page
     case column
 }
 
-public enum InlineReferenceKind: Equatable {
+public enum InlineReferenceKind: Equatable, Sendable {
     case footnote
     case endnote
     case comment
@@ -113,7 +113,8 @@ public struct InlineContainer: Equatable {
         /// known.
         case hyperlink(relationshipId: String?, anchor: String?, url: String?, tooltip: String?)
         /// `w:fldSimple`, or a complex field (`w:fldChar`). For a complex
-        /// field that starts in an earlier paragraph there is no container.
+        /// field that starts in an earlier paragraph there is no container,
+        /// and its instruction has only the parts present in the listed view.
         case field(instruction: String, part: InlineFieldPart)
         case contentControl(id: Int?, tag: String?, alias: String?, type: SDTType)
         /// `w:ruby`. The fragments are the base text.
@@ -133,7 +134,7 @@ public struct InlineContainer: Equatable {
     }
 }
 
-public enum InlineFieldPart: Equatable {
+public enum InlineFieldPart: Equatable, Sendable {
     /// Between `begin` and `separate`: not displayed.
     case instruction
     /// The displayed result.
@@ -144,7 +145,8 @@ public enum InlineFieldPart: Equatable {
 public struct InlineRevision: Equatable {
     /// `.insertion`, `.deletion`, `.moveFrom` or `.moveTo`.
     public var type: RevisionType
-    /// `nil` when the file names no author.
+    /// `nil` when the file names no author and the revision is kept as raw
+    /// XML. `DocxReader` fills in "Unknown" for the others.
     public var author: String?
     /// `nil` when the file gives no valid date and the revision is kept as
     /// raw XML. `DocxReader` fills in the time of reading for the others.
@@ -162,7 +164,7 @@ public struct InlineRevision: Equatable {
 /// How tracked insertions, deletions and moves are applied when reading.
 /// Tracked formatting changes are not applied: `formatting` is always the
 /// current one.
-public enum RevisionView: Equatable, CaseIterable {
+public enum RevisionView: Equatable, CaseIterable, Sendable {
     /// All tracked changes accepted.
     case accepted
     /// All tracked changes rejected.
@@ -203,7 +205,7 @@ extension Paragraph {
     /// - Parameter view: which side of the tracked changes to list. The
     ///   paragraph mark has its own revisions, see `isMarkVisible(in:)`.
     public func inlineFragments(showing view: RevisionView = .all) -> [InlineFragment] {
-        let fragments = InlineFragmentReader.fragments(of: self)
+        let fragments = InlineFragmentReader.fragments(of: self, view: view)
         return view == .all ? fragments : fragments.filter { $0.isVisible(in: view) }
     }
 

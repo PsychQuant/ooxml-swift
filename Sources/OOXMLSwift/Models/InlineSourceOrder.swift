@@ -28,19 +28,19 @@ final class RunContentOrder {
     private let text: String
     private let rawElements: [RawElement]?
     private let rawXML: String?
-    private let hasDrawing: Bool
+    private let drawing: Drawing?
 
     init(items: [Item], run: Run) {
         self.items = items
         text = run.text
         rawElements = run.rawElements
         rawXML = run.rawXML
-        hasDrawing = run.drawing != nil
+        drawing = run.drawing
     }
 
     func describes(_ run: Run) -> Bool {
         text == run.text && rawElements == run.rawElements
-            && rawXML == run.rawXML && hasDrawing == (run.drawing != nil)
+            && rawXML == run.rawXML && drawing == run.drawing
     }
 
     /// The order in which `run` is written.

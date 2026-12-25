@@ -184,6 +184,36 @@ final class InlineFragmentTests: XCTestCase {
         XCTAssertEqual(fragments.last?.containers.map(\.kind), [.field(instruction: "IF  = 1", part: .result)])
     }
 
+    func testInstructionInEachView() throws {
+        func char(_ type: String) -> String { #"<w:r><w:fldChar w:fldCharType="\#(type)"/></w:r>"# }
+        let field = char("begin")
+            + #"<w:del w:id="1" w:author="A"><w:r><w:delInstrText>OLD</w:delInstrText></w:r></w:del>"#
+            + #"<w:ins w:id="2" w:author="A"><w:r><w:instrText>NEW</w:instrText></w:r></w:ins>"#
+            + char("separate") + "<w:r><w:t>a</w:t></w:r>" + char("end")
+        for treeBacked in [false, true] {
+            let paragraph = try paragraph(field, treeBacked: treeBacked)
+            let instructions = [RevisionView.accepted, .original, .all].map { view -> String? in
+                guard case .field(let instruction, _)? = paragraph.inlineFragments(showing: view).last?.containers.first?.kind
+                else { return nil }
+                return instruction
+            }
+            XCTAssertEqual(instructions, ["NEW", "OLD", "OLDNEW"])
+        }
+    }
+
+    func testFieldsLeftOpenAreLimited() throws {
+        let begin = #"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#
+        let end = #"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#
+        let text = "<w:r><w:t>a</w:t></w:r>"
+        let open = try read(String(repeating: begin, count: 100) + text)
+        XCTAssertEqual(open.count, 100 - 64 + 1)
+        XCTAssertEqual(describe(open[0]), "<unsupported fldChar>")
+        XCTAssertEqual(open.last?.containers.count, 64)
+        // Each end closes the field it belongs to, read or not.
+        let closed = try read(String(repeating: begin, count: 100) + String(repeating: end, count: 99) + text + end + text)
+        XCTAssertEqual(closed.suffix(2).map(\.containers.count), [1, 0])
+    }
+
     func testFieldThatStartsInAnEarlierParagraph() throws {
         XCTAssertEqual(
             try outline(#"<w:r><w:t>result</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t>after</w:t></w:r>"#),
@@ -214,6 +244,20 @@ final class InlineFragmentTests: XCTestCase {
             ["a", "<picture rId8>", "b", "<unsupported drawing>", "c"])
     }
 
+    func testDrawingWithMoreThanAPictureIsNotAPicture() throws {
+        func drawing(_ data: String) -> String {
+            #"<w:drawing><wp:inline><wp:extent cx="10" cy="20"/><wp:docPr id="1" name="P"/><a:graphic><a:graphicData>\#(data)</a:graphicData></a:graphic></wp:inline></w:drawing>"#
+        }
+        let picture = #"<pic:pic><pic:blipFill><a:blip r:embed="rId8"/></pic:blipFill></pic:pic>"#
+        let box = drawing("<v:box><w:txbxContent><w:p><w:r>\(drawing(picture))</w:r></w:p><w:p><w:r><w:t>caption</w:t></w:r></w:p></w:txbxContent></v:box>")
+        XCTAssertEqual(try outline("<w:r><w:t>a</w:t>\(box)<w:t>b</w:t></w:r>"), ["a", "<unsupported drawing>", "b"])
+        XCTAssertEqual(try outline("<w:r>\(box)</w:r>"), ["<unsupported drawing>"])
+        XCTAssertEqual(try outline("<w:r>\(drawing("<v:group>\(picture)\(picture)</v:group>"))</w:r>"), ["<unsupported drawing>"])
+        XCTAssertEqual(
+            try outline(#"<w:r><mc:AlternateContent><mc:Choice Requires="wps">\#(box)</mc:Choice><mc:Fallback><w:pict/></mc:Fallback></mc:AlternateContent></w:r>"#),
+            ["<unsupported AlternateContent>"])
+    }
+
     func testAlternateContentListsOneBranch() throws {
         let math = "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>"
         XCTAssertEqual(
@@ -225,6 +269,17 @@ final class InlineFragmentTests: XCTestCase {
         XCTAssertEqual(
             try outline(#"<w:r><w:t>a</w:t><mc:AlternateContent><mc:Choice Requires="x"><w:object/></mc:Choice><mc:Fallback><w:pict/></mc:Fallback></mc:AlternateContent><w:t>b</w:t></w:r>"#),
             ["a", "<unsupported AlternateContent>", "b"])
+    }
+
+    func testUnreadableBranchLeavesNoTrace() throws {
+        XCTAssertEqual(
+            try outline(#"<w:r><w:t>a</w:t><mc:AlternateContent><mc:Choice Requires="x"><w:t>lost</w:t><w:object/></mc:Choice><mc:Fallback><w:t>b</w:t></mc:Fallback></mc:AlternateContent></w:r>"#).joined(),
+            "ab")
+        let begin = #"<w:fldChar w:fldCharType="begin"/><w:instrText>X</w:instrText>"#
+        let fragments = try read(#"<w:r><w:t>a</w:t><mc:AlternateContent><mc:Choice Requires="x">\#(begin)<w:object/></mc:Choice><mc:Fallback><w:t>b</w:t></mc:Fallback></mc:AlternateContent><w:t>c</w:t></w:r><w:hyperlink w:anchor="x"><w:r><w:t>d</w:t></w:r></w:hyperlink>"#)
+        XCTAssertEqual(fragments.map(describe).joined(separator: "|").replacingOccurrences(of: "b|c", with: "bc"), "a|bc|d")
+        XCTAssertEqual(fragments.map { $0.containers.map(\.index) }.last, [0])
+        XCTAssertFalse(fragments.contains(where: \.isFieldCode))
     }
 
     func testUnknownElementsAreListed() throws {
@@ -276,6 +331,20 @@ final class InlineFragmentTests: XCTestCase {
         XCTAssertEqual(children.blocks(showing: .accepted).map(\.index), [0, 1])
     }
 
+    func testMarkersDoNotSeparateJoinedParagraphs() throws {
+        let deleted = #"<w:pPr><w:rPr><w:del w:id="1" w:author="A"/></w:rPr></w:pPr>"#
+        let url = try makeDocx(body: "<w:p>\(deleted)<w:r><w:t>a</w:t></w:r></w:p>"
+            + #"<w:bookmarkEnd w:id="0"/><w:commentRangeEnd w:id="0"/>"#
+            + "<w:p>\(deleted)<w:r><w:t>b</w:t></w:r></w:p><w:p><w:r><w:t>c</w:t></w:r></w:p>"
+            + "<w:p>\(deleted)<w:r><w:t>d</w:t></w:r></w:p><w:altChunk/><w:p><w:r><w:t>e</w:t></w:r></w:p>")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var document = try DocxReader.read(from: url)
+        defer { document.close() }
+        let blocks = document.body.children.blocks(showing: .accepted)
+        XCTAssertEqual(blocks.map(\.index), [1, 2, 4, 5, 6, 7])
+        XCTAssertEqual(blocks.map { $0.inlineFragments().map(describe) }, [[], [], ["a", "b", "c"], ["d"], [], ["e"]])
+    }
+
     func testDeletedMarkWithoutAParagraphToJoin() throws {
         let deleted = #"<w:pPr><w:rPr><w:del w:id="1" w:author="A"/></w:rPr></w:pPr>"#
         let gone = #"<w:del w:id="2" w:author="A"><w:r><w:delText>a</w:delText></w:r></w:del>"#
@@ -297,6 +366,39 @@ final class InlineFragmentTests: XCTestCase {
         XCTAssertEqual(paragraph.inlineFragments().map(describe), ["a", "<br>", "bc"])
         paragraph.runs[0].text = "new"
         XCTAssertEqual(paragraph.inlineFragments().map(describe), ["new", "<br>"])
+    }
+
+    func testEditedRawElement() throws {
+        var paragraph = try paragraph("<w:r><w:t>a</w:t><w:br/><w:t>b</w:t></w:r>")
+        paragraph.runs[0].rawElements = [RawElement(name: "tab", xml: "<w:tab/>")]
+        XCTAssertEqual(paragraph.inlineFragments().map(describe), ["ab", "<tab>"])
+        paragraph.runs[0].rawElements = nil
+        XCTAssertEqual(paragraph.inlineFragments().map(describe), ["ab"])
+    }
+
+    func testEditedDrawing() throws {
+        let picture = #"<pic:pic><pic:blipFill><a:blip r:embed="rId8"/></pic:blipFill></pic:pic>"#
+        var paragraph = try paragraph(#"<w:r><w:drawing><wp:inline><wp:extent cx="10" cy="20"/><wp:docPr id="1" name="P"/><a:graphic><a:graphicData><v:group>\#(picture)</v:group></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#)
+        XCTAssertEqual(paragraph.inlineFragments().map(describe), ["<unsupported drawing>"])
+        // The writer writes the edited picture, not the group.
+        paragraph.runs[0].drawing?.width = 30
+        XCTAssertEqual(paragraph.inlineFragments().map(\.content), [.drawing(try XCTUnwrap(paragraph.runs[0].drawing))])
+    }
+
+    func testEditedSimpleField() throws {
+        var paragraph = try paragraph(#"<w:fldSimple w:instr="X"><w:r><w:t>a</w:t></w:r><w:ins w:id="1" w:author="A"><w:r><w:t>b</w:t></w:r></w:ins></w:fldSimple>"#)
+        XCTAssertEqual(paragraph.inlineFragments().map(describe), ["a", "b"])
+        paragraph.fieldSimples[0].runs = [Run(text: "new")]
+        XCTAssertEqual(paragraph.inlineFragments().map(describe), ["new"])
+    }
+
+    func testEditedContentControl() throws {
+        var paragraph = try paragraph("<w:sdt><w:sdtContent><w:r><w:t>a</w:t></w:r><w:sdt><w:sdtContent><w:r><w:t>b</w:t></w:r></w:sdtContent></w:sdt><w:r><w:t>c</w:t></w:r></w:sdtContent></w:sdt>")
+        XCTAssertEqual(paragraph.inlineFragments().map(describe), ["a", "b", "c"])
+        paragraph.contentControls[0].content = "<w:r><w:t>new</w:t></w:r>"
+        XCTAssertEqual(paragraph.inlineFragments().map(describe), ["new", "b"])
+        paragraph.contentControls[0].children = []
+        XCTAssertEqual(paragraph.inlineFragments().map(describe), ["new"])
     }
 
     func testEditedHyperlink() throws {
