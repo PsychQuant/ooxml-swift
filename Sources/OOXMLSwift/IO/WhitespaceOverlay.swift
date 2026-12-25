@@ -80,8 +80,7 @@ internal struct WhitespaceOverlay {
             // P0-A (#59 B-CONT): tag-name boundary check.
             guard afterToken < xml.endIndex else { break }
             let boundary = xml[afterToken]
-            guard boundary == ">" || boundary == " " || boundary == "\t"
-                  || boundary == "\n" || boundary == "\r" || boundary == "/" else {
+            guard Self.isTagNameBoundary(boundary) else {
                 // Prefix collision (e.g. `<w:tab>`, `<w:tbl>`). Advance past
                 // this match without incrementing index — DOM walker won't see
                 // it as a `<w:t>` element either.
@@ -144,8 +143,7 @@ internal struct WhitespaceOverlay {
             let afterToken = openRange.upperBound
             guard afterToken < xml.endIndex else { break }
             let boundary = xml[afterToken]
-            guard boundary == ">" || boundary == " " || boundary == "\t"
-                  || boundary == "\n" || boundary == "\r" || boundary == "/" else {
+            guard Self.isTagNameBoundary(boundary) else {
                 delSearchStart = afterToken
                 continue
             }
@@ -247,6 +245,17 @@ internal struct WhitespaceOverlay {
         return nil
     }
 
+    /// Whether `c` ends a tag name: `>`, `/`, or XML whitespace.
+    ///
+    /// Whitespace is judged per Unicode scalar (`Character.isXMLWhitespace`).
+    /// Swift reads CR LF as ONE `Character`, which equals none of `" "`,
+    /// `"\t"`, `"\n"`, `"\r"`; comparing against those four misses
+    /// `<w:t\r\n xml:space="preserve">`, the element goes uncounted, and every
+    /// later sequence index in the part is off by one (#257).
+    static func isTagNameBoundary(_ c: Character) -> Bool {
+        c == ">" || c == "/" || c.isXMLWhitespace
+    }
+
     static func countWtElements(in xml: String) -> Int {
         var count = 0
         var searchStart = xml.startIndex
@@ -254,8 +263,7 @@ internal struct WhitespaceOverlay {
             let afterToken = openRange.upperBound
             guard afterToken < xml.endIndex else { break }
             let boundary = xml[afterToken]
-            if boundary == ">" || boundary == " " || boundary == "\t"
-                || boundary == "\n" || boundary == "\r" || boundary == "/" {
+            if Self.isTagNameBoundary(boundary) {
                 count += 1
             }
             searchStart = afterToken
@@ -275,8 +283,7 @@ internal struct WhitespaceOverlay {
             let afterToken = openRange.upperBound
             guard afterToken < xml.endIndex else { break }
             let boundary = xml[afterToken]
-            if boundary == ">" || boundary == " " || boundary == "\t"
-                || boundary == "\n" || boundary == "\r" || boundary == "/" {
+            if Self.isTagNameBoundary(boundary) {
                 count += 1
             }
             searchStart = afterToken
