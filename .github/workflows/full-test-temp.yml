@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: full-test-temp
+  group: full-test-temp-${{ github.sha }}
   cancel-in-progress: true
 jobs:
   test:
