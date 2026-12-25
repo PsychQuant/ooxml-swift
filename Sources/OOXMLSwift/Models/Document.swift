@@ -5976,7 +5976,7 @@ extension WordDocument {
         let escaped = Self.escapeContentControlText(newText)
         let newContent = "<w:p><w:r><w:t xml:space=\"preserve\">\(escaped)</w:t></w:r></w:p>"
 
-        let result = try mutateContentControl(id: id) { control in
+        let result = try mutateContentControl(id: id, blocks: [.paragraph(Paragraph(text: newText))]) { control in
             switch control.sdt.type {
             case .picture, .dropDownList, .comboBox, .checkbox, .group,
                  .repeatingSection, .repeatingSectionItem:
@@ -6000,7 +6000,12 @@ extension WordDocument {
         if let bad = Self.disallowedElement(in: contentXML) {
             throw WordError.disallowedElement(bad)
         }
-        let result = try mutateContentControl(id: id) { control in
+        // Text and nothing are read as `ContentControl.toXML()` reads them.
+        let isXML = contentXML.unicodeScalars.first { !$0.isXMLWhitespace } == "<"
+        let block: BodyChild = isXML
+            ? .rawBlockElement(RawElement(name: "sdtContent", xml: contentXML))
+            : .paragraph(Paragraph(text: contentXML))
+        let result = try mutateContentControl(id: id, blocks: [block]) { control in
             control.content = contentXML
         }
         guard result else { throw WordError.contentControlNotFound(id) }
@@ -6025,9 +6030,11 @@ extension WordDocument {
 
     /// Walk the body tree and apply `mutate` to the first ContentControl with
     /// matching id (paragraph-level, block-level, or nested). Returns true
-    /// when found.
+    /// when found. A block-level one is written from its blocks and not from
+    /// `content`, so it gets `blocks` instead (#300).
     private mutating func mutateContentControl(
         id: Int,
+        blocks: [BodyChild],
         mutate: (inout ContentControl) throws -> Void
     ) throws -> Bool {
         for i in 0..<body.children.count {
@@ -6048,10 +6055,12 @@ extension WordDocument {
             case .contentControl(var outer, var children):
                 if outer.sdt.id == id {
                     try mutate(&outer)
+                    outer.content = ""
+                    children = blocks
                     body.children[i] = .contentControl(outer, children: children)
                     return true
                 }
-                if try mutateInBodyChildList(id: id, children: &children, mutate: mutate) {
+                if try mutateInBodyChildList(id: id, children: &children, blocks: blocks, mutate: mutate) {
                     body.children[i] = .contentControl(outer, children: children)
                     return true
                 }
@@ -6082,6 +6091,7 @@ extension WordDocument {
     private mutating func mutateInBodyChildList(
         id: Int,
         children: inout [BodyChild],
+        blocks: [BodyChild],
         mutate: (inout ContentControl) throws -> Void
     ) throws -> Bool {
         for i in 0..<children.count {
@@ -6102,10 +6112,12 @@ extension WordDocument {
             case .contentControl(var outer, var inner):
                 if outer.sdt.id == id {
                     try mutate(&outer)
+                    outer.content = ""
+                    inner = blocks
                     children[i] = .contentControl(outer, children: inner)
                     return true
                 }
-                if try mutateInBodyChildList(id: id, children: &inner, mutate: mutate) {
+                if try mutateInBodyChildList(id: id, children: &inner, blocks: blocks, mutate: mutate) {
                     children[i] = .contentControl(outer, children: inner)
                     return true
                 }

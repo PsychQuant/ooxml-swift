@@ -180,4 +180,34 @@ final class OMMLParserTests: XCTestCase {
         let parsed = OMMLParser.parse(xml: xml)
         XCTAssertEqual(parsed.count, 0)
     }
+
+    // MARK: - Combining marks and attributes (#299)
+
+    func testAccentCharactersAreRead() throws {
+        for accent in ["\u{0302}", "\u{0303}", "\u{20D7}", "^"] {
+            let source = MathAccent(base: [MathRun(text: "x")], accentChar: accent)
+            let parsed = try XCTUnwrap(OMMLParser.parse(xml: source.toOMML()).first as? MathAccent)
+            XCTAssertEqual(Array(parsed.accentChar.unicodeScalars), Array(accent.unicodeScalars))
+            XCTAssertEqual(parsed.toOMML(), source.toOMML())
+        }
+    }
+
+    func testMathTextMayStartWithACombiningMarkOrASpace() throws {
+        for text in ["\u{0302}x", " mod ", "a\u{0338}", "\u{200D}"] {
+            let source = MathRun(text: text)
+            let parsed = try XCTUnwrap(OMMLParser.parse(xml: source.toOMML()).first as? MathRun)
+            XCTAssertEqual(Array(parsed.text.unicodeScalars), Array(text.unicodeScalars))
+            XCTAssertEqual(parsed.toOMML(), source.toOMML())
+        }
+        let two = "<m:r><m:t xml:space=\"preserve\">a </m:t><m:t>&lt;b</m:t></m:r>"
+        XCTAssertEqual((OMMLParser.parse(xml: two).first as? MathRun)?.text, "a <b")
+    }
+
+    func testNestedFieldIsEscaped() throws {
+        let field = NestedField(outerInstruction: "IF 1 < 2 { & \"a\"", innerFields: [], cachedResult: "<&>")
+        let xml = "<w:p xmlns:w=\"w\">\(field.toNestedXML())</w:p>"
+        let root = try XmlTreeReader.parse(Data(xml.utf8)).root
+        let text = root.children.flatMap(\.children).flatMap(\.children).map(\.textContent)
+        XCTAssertEqual(text, [" IF 1 < 2 ", " & \"a\"", "<&>"])
+    }
 }

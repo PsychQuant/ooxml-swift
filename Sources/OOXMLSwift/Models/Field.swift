@@ -1082,7 +1082,7 @@ public struct NestedField {
         // 外部指令的開頭部分
         let parts = outerInstruction.split(separator: "{", maxSplits: 1)
         if let firstPart = parts.first {
-            xml += "<w:r><w:instrText xml:space=\"preserve\"> \(String(firstPart))</w:instrText></w:r>"
+            xml += "<w:r><w:instrText xml:space=\"preserve\"> \(String(firstPart).xmlEscaped(.text))</w:instrText></w:r>"
         }
 
         // 插入內部欄位
@@ -1092,11 +1092,11 @@ public struct NestedField {
 
         // 外部指令的結尾部分（如果有）
         if parts.count > 1 {
-            xml += "<w:r><w:instrText xml:space=\"preserve\">\(String(parts[1]))</w:instrText></w:r>"
+            xml += "<w:r><w:instrText xml:space=\"preserve\">\(String(parts[1]).xmlEscaped(.text))</w:instrText></w:r>"
         }
 
         xml += "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>"
-        xml += "<w:r><w:t>\(cachedResult ?? "")</w:t></w:r>"
+        xml += "<w:r><w:t>\((cachedResult ?? "").xmlEscaped(.text))</w:t></w:r>"
         xml += "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>"
         return xml
     }

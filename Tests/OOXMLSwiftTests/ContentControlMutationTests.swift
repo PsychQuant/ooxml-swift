@@ -225,4 +225,75 @@ final class ContentControlMutationTests: XCTestCase {
             XCTAssertEqual(id, 999999)
         }
     }
+
+    // MARK: - Block-level controls (#300)
+
+    /// A control in the body, one inside it, and a paragraph after them.
+    private func makeDocWithBlockLevelSDTs() -> WordDocument {
+        var doc = WordDocument()
+        func control(_ id: Int, _ tag: String, _ children: [BodyChild]) -> BodyChild {
+            .contentControl(ContentControl(sdt: StructuredDocumentTag(id: id, tag: tag, type: .richText), content: ""),
+                            children: children)
+        }
+        doc.body.children = [
+            control(1, "outer", [.paragraph(Paragraph(text: "old outer")),
+                                 control(2, "inner", [.paragraph(Paragraph(text: "old inner"))])]),
+            .paragraph(Paragraph(text: "after")),
+        ]
+        return doc
+    }
+
+    private func reopened(_ doc: WordDocument) throws -> WordDocument {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("block-\(UUID().uuidString).docx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try DocxWriter.writeData(doc).write(to: url)
+        return try DocxReader.read(from: url)
+    }
+
+    /// The paragraphs in the control, and in the one inside it.
+    private func texts(_ doc: WordDocument) -> (outer: [String], inner: [String]) {
+        func paragraphs(_ blocks: [BodyChild]) -> [String] {
+            blocks.compactMap { if case .paragraph(let p) = $0 { return p.getText() } else { return nil } }
+        }
+        guard case .contentControl(_, let outer)? = doc.body.children.first else { return ([], []) }
+        let inner = outer.compactMap { block -> [BodyChild]? in
+            if case .contentControl(_, let children) = block { return children } else { return nil }
+        }
+        return (paragraphs(outer), paragraphs(inner.flatMap { $0 }))
+    }
+
+    func testBlockLevelControlsAreUpdated() throws {
+        // As made in code, and as read from a file: the second one is saved by
+        // rewriting only the blocks that changed.
+        for start in [makeDocWithBlockLevelSDTs(), try reopened(makeDocWithBlockLevelSDTs())] {
+            var doc = start
+            try doc.updateContentControl(id: 2, newText: " new & <inner> ")
+            XCTAssertEqual(texts(doc).inner, [" new & <inner> "], "visible before it is saved")
+            var saved = try reopened(doc)
+            XCTAssertEqual(texts(saved).outer, ["old outer"])
+            XCTAssertEqual(texts(saved).inner, [" new & <inner> "])
+            XCTAssertEqual(saved.body.children.count, 2)
+
+            try saved.replaceContentControlContent(
+                id: 2, contentXML: "\n<w:p><w:r><w:t>one</w:t></w:r></w:p><w:p><w:r><w:t>two</w:t></w:r></w:p>")
+            saved = try reopened(saved)
+            XCTAssertEqual(texts(saved).inner, ["one", "two"])
+
+            try saved.updateContentControl(id: 1, newText: "all")
+            saved = try reopened(saved)
+            XCTAssertEqual(texts(saved).outer, ["all"])
+            XCTAssertEqual(texts(saved).inner, [])
+            guard case .contentControl(let outer, _)? = saved.body.children.first else { return XCTFail("no control") }
+            XCTAssertEqual(outer.sdt.tag, "outer")
+            XCTAssertEqual(saved.getParagraphs().last?.getText(), "after")
+        }
+    }
+
+    func testTextAndNothingAsBlockLevelContent() throws {
+        for text in ["plain & text", ""] {
+            var doc = makeDocWithBlockLevelSDTs()
+            try doc.replaceContentControlContent(id: 2, contentXML: text)
+            XCTAssertEqual(texts(try reopened(doc)).inner, [text])
+        }
+    }
 }

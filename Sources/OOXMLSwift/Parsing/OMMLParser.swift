@@ -10,6 +10,11 @@ import Foundation
 // dispatching each `<m:tag>` by name. Nested content inside each recognized
 // tag is re-parsed recursively. Unrecognized tags preserved via `UnknownMath`.
 
+//
+// Every search is `.literal`: a combining mark right after a quote or `>`, as in
+// the `m:val` of an accent, is one character with it to any other
+// search, which then finds nothing (#299).
+
 public enum OMMLParser {
 
     /// Parse an OOXML math XML string into a tree of `MathComponent` values.
@@ -24,10 +29,10 @@ public enum OMMLParser {
     private static func stripWrapper(_ xml: String, tag: String) -> String? {
         let openPattern = "<\(tag)"
         let closePattern = "</\(tag)>"
-        guard let openRange = xml.range(of: openPattern),
+        guard let openRange = xml.range(of: openPattern, options: .literal),
               openRange.lowerBound == xml.startIndex,
-              let openTagEnd = xml.range(of: ">", range: openRange.upperBound..<xml.endIndex),
-              let closeRange = xml.range(of: closePattern, options: .backwards) else {
+              let openTagEnd = xml.range(of: ">", options: .literal, range: openRange.upperBound..<xml.endIndex),
+              let closeRange = xml.range(of: closePattern, options: [.literal, .backwards]) else {
             return nil
         }
         let inner = xml[openTagEnd.upperBound..<closeRange.lowerBound]
@@ -37,7 +42,7 @@ public enum OMMLParser {
     private static func parseChildren(_ xml: String) -> [MathComponent] {
         var results: [MathComponent] = []
         var remaining = xml[...]
-        while let open = remaining.range(of: "<m:") {
+        while let open = remaining.range(of: "<m:", options: .literal) {
             remaining = remaining[open.lowerBound...]
             guard let (block, rest) = extractBlock(remaining) else { break }
             if let component = parseBlock(String(block)) {
@@ -59,7 +64,7 @@ public enum OMMLParser {
         }
         let tagName = String(xml[afterPrefix..<cursor])
 
-        guard let tagCloseIdx = xml.range(of: ">", range: cursor..<xml.endIndex) else {
+        guard let tagCloseIdx = xml.range(of: ">", options: .literal, range: cursor..<xml.endIndex) else {
             return nil
         }
         let beforeCloseIdx = xml.index(before: tagCloseIdx.lowerBound)
@@ -72,7 +77,7 @@ public enum OMMLParser {
         var depth = 1
         var searchStart = tagCloseIdx.upperBound
         while searchStart < xml.endIndex {
-            guard let nextClose = xml.range(of: closePattern, range: searchStart..<xml.endIndex) else {
+            guard let nextClose = xml.range(of: closePattern, options: .literal, range: searchStart..<xml.endIndex) else {
                 return nil
             }
             // Count exact-tag opens between searchStart and nextClose. Avoid
@@ -97,7 +102,7 @@ public enum OMMLParser {
         var count = 0
         var cursor = range.lowerBound
         while cursor < range.upperBound,
-              let found = xml.range(of: openPattern, range: cursor..<range.upperBound) {
+              let found = xml.range(of: openPattern, options: .literal, range: cursor..<range.upperBound) {
             let afterIdx = found.upperBound
             if afterIdx < xml.endIndex {
                 let c = xml[afterIdx]
@@ -140,16 +145,10 @@ public enum OMMLParser {
     }
 
     private static func parseMathRun(_ block: String) -> MathRun {
-        let text: String
-        if let tRange = block.range(of: "<m:t>"),
-           let tCloseRange = block.range(of: "</m:t>", options: .backwards) {
-            text = decodeXMLEntities(String(block[tRange.upperBound..<tCloseRange.lowerBound]))
-        } else {
-            text = ""
-        }
+        let text = Self.text(in: block)
 
         var style: MathStyle?
-        if let styRange = block.range(of: #"<m:sty m:val=""#) {
+        if let styRange = block.range(of: #"<m:sty m:val=""#, options: .literal) {
             let afterVal = block[styRange.upperBound...]
             if let quoteEnd = afterVal.firstIndex(of: "\"") {
                 let styVal = String(afterVal[..<quoteEnd])
@@ -192,7 +191,7 @@ public enum OMMLParser {
 
     private static func parseMathAccent(_ block: String) -> MathAccent {
         var accentChar = ""
-        if let chrRange = block.range(of: #"<m:chr m:val=""#) {
+        if let chrRange = block.range(of: #"<m:chr m:val=""#, options: .literal) {
             let afterVal = block[chrRange.upperBound...]
             if let quoteEnd = afterVal.firstIndex(of: "\"") {
                 accentChar = decodeXMLEntities(String(afterVal[..<quoteEnd]))
@@ -207,7 +206,7 @@ public enum OMMLParser {
 
     private static func parseMathNary(_ block: String) -> MathNary {
         var op: MathNary.NaryOperator = .sum
-        if let chrRange = block.range(of: #"<m:chr m:val=""#) {
+        if let chrRange = block.range(of: #"<m:chr m:val=""#, options: .literal) {
             let afterVal = block[chrRange.upperBound...]
             if let quoteEnd = afterVal.firstIndex(of: "\"") {
                 let chrVal = String(afterVal[..<quoteEnd])
@@ -228,16 +227,16 @@ public enum OMMLParser {
     private static func extractInner(_ block: String, childTag: String) -> String? {
         let openPattern = "<\(childTag)>"
         let closePattern = "</\(childTag)>"
-        guard let openRange = block.range(of: openPattern) else { return nil }
+        guard let openRange = block.range(of: openPattern, options: .literal) else { return nil }
         var searchStart = openRange.upperBound
         var depth = 1
         while searchStart < block.endIndex {
-            guard let nextClose = block.range(of: closePattern, range: searchStart..<block.endIndex) else {
+            guard let nextClose = block.range(of: closePattern, options: .literal, range: searchStart..<block.endIndex) else {
                 return nil
             }
             var tmp = searchStart
             while tmp < nextClose.lowerBound {
-                if let nested = block.range(of: openPattern, range: tmp..<nextClose.lowerBound) {
+                if let nested = block.range(of: openPattern, options: .literal, range: tmp..<nextClose.lowerBound) {
                     depth += 1
                     tmp = nested.upperBound
                 } else {
@@ -251,6 +250,24 @@ public enum OMMLParser {
             searchStart = nextClose.upperBound
         }
         return nil
+    }
+
+    /// The text of all `<m:t>` in `xml`, in order.
+    static func text(in xml: String) -> String {
+        var result = ""
+        var rest = xml[...]
+        while let open = rest.range(of: "<m:t", options: .literal) {
+            rest = rest[open.upperBound...]
+            // Not `<m:type`.
+            guard let next = rest.unicodeScalars.first, next == ">" || next == "/" || next.isXMLWhitespace,
+                  let tagEnd = rest.unicodeScalars.firstIndex(of: ">") else { continue }
+            let isEmpty = rest.unicodeScalars[..<tagEnd].last == "/"
+            rest = rest[rest.unicodeScalars.index(after: tagEnd)...]
+            guard !isEmpty, let close = rest.range(of: "</m:t>", options: .literal) else { continue }
+            result += decodeXMLEntities(String(rest[..<close.lowerBound]))
+            rest = rest[close.upperBound...]
+        }
+        return result
     }
 
     private static func decodeXMLEntities(_ s: String) -> String {
