@@ -24,6 +24,8 @@ struct InlineFragmentReader {
     /// Whether text may be joined to the previous fragment: it may within one
     /// run, not across runs.
     private var joinsText = false
+    /// Annotation of the run being read, for its text.
+    private var semantic: SemanticAnnotation?
 
     private let notes: RawInlineNotes?
     private let hyperlinkURLs: [String: String]
@@ -217,6 +219,11 @@ struct InlineFragmentReader {
             read(xml: node.inlineSourceXML, name: "r")
             return
         }
+        switch run.semantic?.type {
+        case .formula, .image: break
+        default: semantic = run.semantic
+        }
+        defer { semantic = nil }
         let formatting = run.properties
         let order = run.contentOrder.flatMap { $0.describes(run) ? $0.items : nil }
         for item in order ?? RunContentOrder.written(run) {
@@ -437,6 +444,7 @@ struct InlineFragmentReader {
             fragments[fragments.count - 1].content = .text(previous + text)
         } else {
             append(.text(text), formatting)
+            fragments[fragments.count - 1].semantic = semantic
         }
         joinsText = true
     }

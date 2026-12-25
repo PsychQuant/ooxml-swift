@@ -48,6 +48,12 @@ public struct InlineFragment: Equatable {
     /// outside a run, such as a formula placed directly in the paragraph.
     public var formatting: RunProperties?
 
+    /// `Run.semantic` of the run a `.text` fragment came from, e.g. inline
+    /// code in a document built in memory. The annotations `DocxReader` puts
+    /// on runs with a picture or a formula are left out: they describe that
+    /// content, not the text next to it.
+    public var semantic: SemanticAnnotation?
+
     /// Hyperlinks, fields and content controls around the fragment, outermost
     /// first.
     public var containers: [InlineContainer]
@@ -59,11 +65,13 @@ public struct InlineFragment: Equatable {
     public init(
         content: Content,
         formatting: RunProperties? = nil,
+        semantic: SemanticAnnotation? = nil,
         containers: [InlineContainer] = [],
         revisions: [InlineRevision] = []
     ) {
         self.content = content
         self.formatting = formatting
+        self.semantic = semantic
         self.containers = containers
         self.revisions = revisions
     }

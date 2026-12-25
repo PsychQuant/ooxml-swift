@@ -274,6 +274,16 @@ final class InlineFragmentTests: XCTestCase {
         XCTAssertEqual(paragraph.inlineFragments().map(describe), ["<page>", "a", "x < y", "link", "<footnote 1>"])
     }
 
+    func testAnnotationOfTheRunIsOnItsText() throws {
+        var code = Run(text: "x")
+        code.semantic = SemanticAnnotation(type: .codeBlock)
+        let fragments = Paragraph(runs: [Run(text: "a"), code, Run(text: "b")]).inlineFragments()
+        XCTAssertEqual(fragments.map { $0.semantic?.type }, [nil, .codeBlock, nil])
+        // `DocxReader` marks this run as a formula; its text is not one.
+        let mixed = try read("<w:r><w:t>a</w:t><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></w:r>")
+        XCTAssertEqual(mixed.map(\.semantic), [nil, nil])
+    }
+
     func testRawContentThatIsNotMarkupIsReported() {
         var paragraph = Paragraph(text: "a")
         paragraph.unrecognizedChildren = [UnrecognizedChild(name: "broken", rawXML: "loose text")]
