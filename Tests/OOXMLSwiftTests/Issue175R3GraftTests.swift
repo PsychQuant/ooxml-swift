@@ -49,7 +49,7 @@ final class Issue175R3GraftTests: XCTestCase {
             """.utf8),
             "_rels/.rels": Data(#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.utf8),
             "word/document.xml": Data(documentXML.utf8),
-            "word/_rels/document.xml.rels": Data(#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#.utf8 + Data(docRels.utf8) + Data("</Relationships>".utf8)),
+            "word/_rels/document.xml.rels": Data((#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"# + docRels + "</Relationships>").utf8),
         ]
         if withImage { parts["word/media/image1.png"] = onePixelPNG }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("i175r3-\(UUID().uuidString).docx")

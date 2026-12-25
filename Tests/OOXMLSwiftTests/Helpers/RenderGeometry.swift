@@ -6,6 +6,7 @@
 // surface, no release obligation — promotion to library API waits for a
 // non-test consumer (design Decision 6).
 
+#if canImport(PDFKit)
 import Foundation
 import PDFKit
 
@@ -48,3 +49,4 @@ enum RenderGeometry {
             : (deltas[mid - 1] + deltas[mid]) / 2
     }
 }
+#endif

@@ -254,22 +254,7 @@ final class AtomicSaveTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func sha256(_ data: Data) -> String {
-        var hash = [UInt8](repeating: 0, count: 32)
-        data.withUnsafeBytes { bytes in
-            _ = SHA256_simple(bytes.baseAddress!, bytes.count, &hash)
-        }
-        return hash.map { String(format: "%02x", $0) }.joined()
-    }
-}
-
-// Minimal SHA-256 wrapper using CommonCrypto. Local to this test file to avoid
-// a public surface change in OOXMLSwift.
-import CommonCrypto
-
-private func SHA256_simple(_ data: UnsafeRawPointer, _ len: Int, _ out: UnsafeMutablePointer<UInt8>) -> Bool {
-    CC_SHA256(data, CC_LONG(len), out)
-    return true
+    private func sha256(_ data: Data) -> String { SidecarStore.sha256Hex(of: data) }
 }
 
 /// Simple atomic boolean for cross-thread stop signaling in observer tests.

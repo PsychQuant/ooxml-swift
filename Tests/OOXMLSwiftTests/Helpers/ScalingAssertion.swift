@@ -36,7 +36,11 @@
 //   本身的成本（P/E 核心、快取冷熱都一樣）。
 // - 會被判定的呼叫點把 n 加大到小端約 100 ms，讓計時解析度與殘餘雜訊相對可忽略。
 
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 import XCTest
 

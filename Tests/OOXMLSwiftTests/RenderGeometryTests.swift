@@ -9,6 +9,7 @@
 //   render-five-lines.pdf  — 5 lines, 10pt Helvetica, baselines 14pt apart
 //   render-single-line.pdf — 1 line (median line pitch undefined → nil)
 
+#if canImport(PDFKit)
 import XCTest
 import PDFKit
 @testable import OOXMLSwift
@@ -67,3 +68,4 @@ final class RenderGeometryTests: XCTestCase {
         XCTAssertNil(RenderGeometry.medianLinePitch(pdf: pdf, page: 7))
     }
 }
+#endif

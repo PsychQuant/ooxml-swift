@@ -6,6 +6,7 @@
 //
 //   MACDOC_TEMPLATE_DIR=/path/to/private/docx swift test --filter RealTemplateUpgradeTests
 
+#if canImport(PDFKit)
 import XCTest
 import PDFKit
 @testable import OOXMLSwift
@@ -295,3 +296,4 @@ final class RealTemplateUpgradeTests: XCTestCase {
         }
     }
 }
+#endif

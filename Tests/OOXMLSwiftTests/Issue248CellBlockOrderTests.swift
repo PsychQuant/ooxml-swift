@@ -91,7 +91,12 @@ final class Issue248CellBlockOrderTests: XCTestCase {
             guard let el = child as? XMLElement else { continue }
             switch el.name {
             case "w:p":
-                let text = el.stringValue ?? ""
+                // `XMLDocument` drops whitespace-only text on macOS and keeps it
+                // on Linux, so it is left out of the signature here.
+                let text = ((try? el.nodes(forXPath: ".//text()")) ?? [])
+                    .compactMap(\.stringValue)
+                    .filter { !$0.allSatisfy(\.isWhitespace) }
+                    .joined()
                 parts.append(text.isEmpty ? "<empty>" : text)
             case "w:tbl":
                 let cells = el.elements(forName: "w:tr").flatMap { $0.elements(forName: "w:tc") }

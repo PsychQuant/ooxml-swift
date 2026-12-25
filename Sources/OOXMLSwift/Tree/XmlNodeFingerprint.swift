@@ -20,7 +20,11 @@
 //     (paragraph order, run order inside a paragraph, etc.), so children
 //     are not sorted.
 
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
 
 extension XmlNode {

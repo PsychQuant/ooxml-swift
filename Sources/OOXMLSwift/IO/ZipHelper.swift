@@ -278,7 +278,12 @@ extension ZipHelper {
         // limit — the check sits before each chunk reaches the consumer, so
         // the overshoot is at most one 16 KiB chunk, not the whole entry.
         let budget = ExtractionBudget(limit: limits.maximumTotalBytes)
-        do { try fm.unzipItem(at: privateCopy, to: tempDir, progress: budget) }
+        do {
+            #if !canImport(ObjectiveC)
+            try budget.countBeforeWriting(privateCopy)
+            #endif
+            try fm.unzipItem(at: privateCopy, to: tempDir, progress: budget)
+        }
         catch let error as Archive.ArchiveError where error == .cancelledOperation && budget.exceeded {
             throw WordError.invalidDocx("the package wrote more than \(describeBytes(limits.maximumTotalBytes)) while being extracted, whatever its central directory declared; refusing it.")
         }
@@ -659,7 +664,9 @@ extension ZipHelper {
 /// test red instead of turning the bound off.
 final class ExtractionBudget: Progress, @unchecked Sendable {
     private let limit: Int64
+    #if canImport(ObjectiveC)
     private var observations: [NSKeyValueObservation] = []
+    #endif
     private var children: [Progress] = []
     private var totals: [ObjectIdentifier: Int64] = [:]
     private(set) var exceeded = false
@@ -674,6 +681,7 @@ final class ExtractionBudget: Progress, @unchecked Sendable {
     override func addChild(_ child: Progress, withPendingUnitCount inUnitCount: Int64) {
         capturedChildren += 1
         children.append(child)
+        #if canImport(ObjectiveC)
         // A directory entry is reported by ASSIGNING 1, not by adding bytes, so
         // it contributes at most one unit each — below any limit worth setting.
         observations.append(child.observe(\.completedUnitCount, options: [.new]) { [weak self] observed, _ in
@@ -692,6 +700,27 @@ final class ExtractionBudget: Progress, @unchecked Sendable {
                 for child in self.children { child.cancel() }
             }
         })
+        #endif
         super.addChild(child, withPendingUnitCount: inUnitCount)
     }
+
+    #if !canImport(ObjectiveC)
+    /// Without key-value observation (Linux, #289) nobody sees the bytes while
+    /// they are written. The same bytes are decompressed once beforehand and
+    /// thrown away as they come, with the same error at the same limit, so an
+    /// archive over it writes nothing at all.
+    func countBeforeWriting(_ package: URL) throws {
+        var written: Int64 = 0
+        let archive = try Archive(url: package, accessMode: .read)
+        for entry in archive where entry.type == .file {
+            _ = try archive.extract(entry, skipCRC32: true) { chunk in
+                written += Int64(chunk.count)
+                if written > limit {
+                    exceeded = true
+                    throw Archive.ArchiveError.cancelledOperation
+                }
+            }
+        }
+    }
+    #endif
 }

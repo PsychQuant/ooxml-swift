@@ -553,7 +553,7 @@ public enum PackageInspector {
     static func scanRels(_ relsXML: Data, part: String = "") -> (imageIds: [String], duplicateIds: [String], parsed: Bool, allIds: [String], structure: [String]) {
         guard admissible(relsXML, part: part) else { return ([], [], false, [], []) }
         let delegate = RelsScanner()
-        let parsed = makeParser(relsXML, delegate: delegate).parse() && !delegate.sawUndeclaredPrefix
+        let parsed = makeParser(relsXML, delegate: delegate).parseWholeDocument() && !delegate.sawUndeclaredPrefix
         var seen = Set<String>(), flagged = Set<String>(), dupes: [String] = []
         for id in delegate.allIds where !seen.insert(id).inserted && flagged.insert(id).inserted { dupes.append(id) }
         return (delegate.imageIds, dupes, parsed, delegate.allIds, delegate.structure)
@@ -574,14 +574,14 @@ public enum PackageInspector {
     static func scanRelsDescriptors(_ relsXML: Data, part: String = "") -> (descriptors: [(id: String, type: String, target: String, targetMode: String?)], parsed: Bool) {
         guard admissible(relsXML, part: part) else { return ([], false) }
         let delegate = RelsDescriptorScanner()
-        let parsed = makeParser(relsXML, delegate: delegate).parse() && !delegate.sawUndeclaredPrefix
+        let parsed = makeParser(relsXML, delegate: delegate).parseWholeDocument() && !delegate.sawUndeclaredPrefix
         return (delegate.descriptors, parsed)
     }
 
     static func scanPart(_ partXML: Data, part: String = "", countDrawingsAsIn countDrawings: Bool = false) -> (referenced: Set<String>, drawingCount: Int, parsed: Bool) {
         guard admissible(partXML, part: part) else { return ([], 0, false) }
         let delegate = PartScanner(countsDrawings: countDrawings)
-        let parsed = makeParser(partXML, delegate: delegate).parse() && !delegate.sawUndeclaredPrefix
+        let parsed = makeParser(partXML, delegate: delegate).parseWholeDocument() && !delegate.sawUndeclaredPrefix
         return (delegate.referenced, delegate.drawingCount, parsed)
     }
 
@@ -676,6 +676,16 @@ private class NamespaceTrackingScanner: NSObject, XMLParserDelegate {
     func parser(_ parser: XMLParser, didEndMappingPrefix prefix: String) {
         _ = scopes[prefix]?.popLast()
     }
+
+    // What the subclasses listen to. Where the delegate methods are not
+    // Objective-C ones (Linux, #289), a method only a subclass declares is
+    // never called: this class is the one that conforms.
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+                qualifiedName: String?, attributes: [String: String]) {}
+    func parser(_ parser: XMLParser, foundComment comment: String) {}
+    func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {}
+    func parser(_ parser: XMLParser, foundProcessingInstructionWithTarget target: String, data: String?) {}
+
     func namespace(ofAttribute qualifiedName: String) -> String? {
         guard let colon = qualifiedName.firstIndex(of: ":") else { return nil }     // unprefixed attributes have no namespace
         return scopes[String(qualifiedName[..<colon])]?.last
@@ -708,11 +718,11 @@ private final class RelsScanner: NamespaceTrackingScanner {
     private var order: [Kind] = []                                 // first-seen order, at most four
     private func note(_ kind: Kind, _ what: @autoclosure () -> String) { if noted[kind] == nil { noted[kind] = what(); order.append(kind) } }
 
-    func parser(_ parser: XMLParser, foundComment comment: String) { note(.comment, "an XML comment") }
-    func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) { note(.cdata, "a CDATA section") }
-    func parser(_ parser: XMLParser, foundProcessingInstructionWithTarget target: String, data: String?) { note(.processingInstruction, "a processing instruction") }
+    override func parser(_ parser: XMLParser, foundComment comment: String) { note(.comment, "an XML comment") }
+    override func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) { note(.cdata, "a CDATA section") }
+    override func parser(_ parser: XMLParser, foundProcessingInstructionWithTarget target: String, data: String?) { note(.processingInstruction, "a processing instruction") }
 
-    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+    override func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
                 qualifiedName: String?, attributes: [String: String]) {
         guard namespacesWellFormed(parser, qualifiedName: qualifiedName, namespaceURI: namespaceURI, attributes: attributes) else { return }
         if let q = qualifiedName, q.contains(":") { note(.prefixedElement, "a namespace-prefixed <\(q)> element") }
@@ -736,7 +746,7 @@ private final class RelsScanner: NamespaceTrackingScanner {
 private final class RelsDescriptorScanner: NamespaceTrackingScanner {
     var descriptors: [(id: String, type: String, target: String, targetMode: String?)] = []
 
-    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+    override func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
                 qualifiedName: String?, attributes: [String: String]) {
         guard namespacesWellFormed(parser, qualifiedName: qualifiedName, namespaceURI: namespaceURI, attributes: attributes) else { return }
         guard elementName == "Relationship",
@@ -758,7 +768,7 @@ private final class PartScanner: NamespaceTrackingScanner {
         self.countsDrawings = countsDrawings
     }
 
-    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+    override func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
                 qualifiedName: String?, attributes: [String: String]) {
         guard namespacesWellFormed(parser, qualifiedName: qualifiedName, namespaceURI: namespaceURI, attributes: attributes) else { return }
         if countsDrawings, elementName == "drawing", let ns = namespaceURI, PackageInspector.wordprocessingNamespaces.contains(ns) {
