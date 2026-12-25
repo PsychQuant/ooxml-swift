@@ -9,11 +9,16 @@
 //     XML declaration is skipped: its `encoding` is not honoured, and bytes
 //     that are not valid UTF-8 decode with U+FFFD replacement. Callers that
 //     persist what they parse must gate encodings first (PsychQuant/macdoc#214,
-//     `ProfileXML.requireUTF8`).
+//     `ProfileXML.requireUTF8`). Names are the exception: element names,
+//     attribute names and PI targets are decoded strictly, and bytes there
+//     that are not well-formed UTF-8 are an error (PsychQuant/ooxml-swift#126),
+//     because a name stored with U+FFFD in it could not be written back as
+//     the bytes it was read from.
 //   - Does not resolve external entities or DOCTYPE.
 //   - Supports the XML 1.0 productions actually present in OOXML files:
 //     processing instructions, comments, elements, attributes, character
-//     references, mixed content.
+//     references, mixed content. Names follow the `Name` production of
+//     XML 1.0 (Fifth Edition), non-ASCII characters included.
 //
 // Pure-Swift implementation; no `Foundation.XMLDocument` or `libxml2`.
 
@@ -22,6 +27,9 @@ import Foundation
 public enum XmlTreeReaderError: Error, Equatable {
     case emptyInput
     case unexpectedEOF(at: Int)
+    /// A character that cannot appear at this byte offset. Bytes in a name
+    /// that are not well-formed UTF-8 are reported as U+FFFD, `at` the first
+    /// offending byte (PsychQuant/ooxml-swift#126).
     case unexpectedCharacter(Character, at: Int)
     case malformedAttribute(at: Int)
     case malformedTag(at: Int)
@@ -72,7 +80,12 @@ extension XmlTreeReaderError: LocalizedError {
         case .unexpectedEOF(let at):
             return "the XML part ended before a tag or attribute was closed (byte offset \(at))"
         case .unexpectedCharacter(let char, let at):
-            return "unexpected character '\(ZipHelper.displayName(String(char)))' where a tag or attribute was expected (byte offset \(at))"
+            // U+FFFD is what the reader reports for bytes in a name that are
+            // not well-formed UTF-8 (#126); say so, or the message shows a
+            // lone replacement character and no cause.
+            let cause = char == malformedUTF8Placeholder
+                ? " (U+FFFD: the bytes at this offset may not be well-formed UTF-8)" : ""
+            return "unexpected character '\(ZipHelper.displayName(String(char)))'\(cause) where a tag or attribute was expected (byte offset \(at))"
         case .malformedAttribute(let at):
             return "malformed attribute — expected `name=\"value\"` with matching quotes (byte offset \(at))"
         case .malformedTag(let at):
@@ -134,14 +147,31 @@ public enum XmlTreeReader {
 // MARK: - Namespace scope (immutable up-stack lookups)
 
 private struct NamespaceScope {
-    private var bindings: [String: String] = [:]
+    /// A prefix compared the way XML compares names: code point by code
+    /// point. Swift's `String ==` is canonical equivalence, under which the
+    /// prefixes `é` (U+00E9) and `é` (U+0065 U+0301) would share one binding
+    /// (PsychQuant/ooxml-swift#126). Hashing the `String` is still correct:
+    /// two prefixes equal here are also equal as `String`s, so they hash alike.
+    private struct Prefix: Hashable {
+        let name: String
+
+        static func == (lhs: Prefix, rhs: Prefix) -> Bool {
+            lhs.name.utf8.elementsEqual(rhs.name.utf8)
+        }
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(name)
+        }
+    }
+
+    private var bindings: [Prefix: String] = [:]
 
     mutating func bind(prefix: String, uri: String) {
-        bindings[prefix] = uri
+        bindings[Prefix(name: prefix)] = uri
     }
 
     func lookup(prefix: String) -> String? {
-        bindings[prefix]
+        bindings[Prefix(name: prefix)]
     }
 }
 
@@ -285,7 +315,10 @@ private struct Parser {
             throw XmlTreeReaderError.malformedTag(at: position)
         }
         let closingName = try parseName()
-        if closingName != qualifiedName {
+        // Compared byte for byte, not with `String ==`: an end tag whose name
+        // is only canonically equivalent to the start tag's (`é` precomposed
+        // vs. decomposed) does not match it.
+        if !closingName.utf8.elementsEqual(qualifiedName.utf8) {
             throw XmlTreeReaderError.mismatchedClosingTag(
                 expected: qualifiedName, found: closingName, at: closeStart
             )
@@ -439,10 +472,31 @@ private struct Parser {
 
     // MARK: - Name (Name production from XML 1.0)
 
+    /// Reads a `Name` (XML 1.0 Fifth Edition, production [5]) and returns it
+    /// decoded. ASCII bytes take the byte-wise path they always took. A
+    /// non-ASCII byte starts a UTF-8 sequence that is decoded strictly and
+    /// checked against the `NameStartChar` / `NameChar` ranges
+    /// (PsychQuant/ooxml-swift#126):
+    ///   - a scalar outside the ranges ends the name, exactly as an ASCII
+    ///     non-name character does, and whatever comes next reports it;
+    ///   - bytes that are not well-formed UTF-8 throw here, at the offset of
+    ///     the offending byte, reported as U+FFFD.
+    /// Only whole, well-formed sequences are consumed, so the returned
+    /// string re-encodes to exactly the bytes `start..<position`.
     mutating func parseName() throws -> String {
         let start = position
-        while position < bytes.count, isNameCharacter(bytes[position], isFirst: position == start) {
-            position += 1
+        while position < bytes.count {
+            let byte = bytes[position]
+            if byte < 0x80 {
+                guard isNameCharacter(byte, isFirst: position == start) else { break }
+                position += 1
+                continue
+            }
+            guard let decoded = decodeUTF8Scalar(at: position) else {
+                throw XmlTreeReaderError.unexpectedCharacter(malformedUTF8Placeholder, at: position)
+            }
+            guard isNameScalar(decoded.scalar.value, isFirst: position == start) else { break }
+            position += decoded.length
         }
         guard position > start else {
             throw XmlTreeReaderError.unexpectedCharacter(currentCharacter() ?? "?", at: position)
@@ -452,9 +506,47 @@ private struct Parser {
 
     // MARK: - Low-level helpers
 
+    /// The character at `position`, for error reports: the whole UTF-8
+    /// scalar that starts there, or U+FFFD when the bytes there are not
+    /// well-formed UTF-8.
     func currentCharacter() -> Character? {
         guard position < bytes.count else { return nil }
-        return Character(UnicodeScalar(bytes[position]))
+        guard let decoded = decodeUTF8Scalar(at: position) else { return malformedUTF8Placeholder }
+        return Character(decoded.scalar)
+    }
+
+    /// Strictly decodes the UTF-8 sequence that starts at `offset`
+    /// (RFC 3629): `nil` for a stray continuation byte, an invalid lead
+    /// byte, a truncated sequence, an overlong form, a UTF-16 surrogate, or
+    /// a value above U+10FFFF.
+    func decodeUTF8Scalar(at offset: Int) -> (scalar: Unicode.Scalar, length: Int)? {
+        let lead = bytes[offset]
+        let length: Int
+        let minimum: UInt32
+        var value: UInt32
+        switch lead {
+        case 0x00...0x7F:
+            return (Unicode.Scalar(lead), 1)
+        case 0xC2...0xDF:
+            length = 2; minimum = 0x80; value = UInt32(lead & 0x1F)
+        case 0xE0...0xEF:
+            length = 3; minimum = 0x800; value = UInt32(lead & 0x0F)
+        case 0xF0...0xF4:
+            length = 4; minimum = 0x1_0000; value = UInt32(lead & 0x07)
+        default:
+            // 0x80...0xBF: continuation byte with no lead. 0xC0, 0xC1: only
+            // overlong forms start with them. 0xF5...0xFF: never valid.
+            return nil
+        }
+        guard offset + length <= bytes.count else { return nil }
+        for index in (offset + 1)..<(offset + length) {
+            let continuation = bytes[index]
+            guard continuation & 0xC0 == 0x80 else { return nil }
+            value = (value << 6) | UInt32(continuation & 0x3F)
+        }
+        // `Unicode.Scalar(_: UInt32)` refuses surrogates and values above U+10FFFF.
+        guard value >= minimum, let scalar = Unicode.Scalar(value) else { return nil }
+        return (scalar, length)
     }
 
     func peekString(_ s: String) -> Bool {
@@ -497,9 +589,12 @@ private func isWhitespace(_ b: UInt8) -> Bool {
     b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D
 }
 
+/// What an error reports in place of bytes that are not well-formed UTF-8.
+private let malformedUTF8Placeholder: Character = "\u{FFFD}"
+
 private func isNameStartCharacter(_ b: UInt8) -> Bool {
-    // ASCII letters, underscore, colon — covers OOXML names. Word produces
-    // ASCII tag names; Unicode names are theoretically allowed but unused.
+    // The ASCII part of NameStartChar: letters, underscore, colon. Word
+    // produces ASCII tag names; the non-ASCII part is `isNameStartScalar`.
     if b >= 0x41 && b <= 0x5A { return true } // A-Z
     if b >= 0x61 && b <= 0x7A { return true } // a-z
     if b == 0x5F { return true } // _
@@ -516,10 +611,43 @@ private func isNameCharacter(_ b: UInt8, isFirst: Bool) -> Bool {
     return false
 }
 
+/// The non-ASCII part of `NameStartChar`, XML 1.0 (Fifth Edition) production [4].
+private func isNameStartScalar(_ value: UInt32) -> Bool {
+    switch value {
+    case 0xC0...0xD6, 0xD8...0xF6, 0xF8...0x2FF,
+         0x370...0x37D, 0x37F...0x1FFF,
+         0x200C...0x200D, 0x2070...0x218F,
+         0x2C00...0x2FEF, 0x3001...0xD7FF,
+         0xF900...0xFDCF, 0xFDF0...0xFFFD,
+         0x1_0000...0xE_FFFF:
+        return true
+    default:
+        return false
+    }
+}
+
+/// The non-ASCII part of `NameChar`, production [4a]: `NameStartChar` plus,
+/// after the first character, U+00B7, U+0300–U+036F and U+203F–U+2040.
+private func isNameScalar(_ value: UInt32, isFirst: Bool) -> Bool {
+    if isNameStartScalar(value) { return true }
+    if isFirst { return false }
+    switch value {
+    case 0xB7, 0x300...0x36F, 0x203F...0x2040:
+        return true
+    default:
+        return false
+    }
+}
+
 private func splitQualifiedName(_ qname: String) -> (prefix: String?, localName: String) {
-    if let colonIndex = qname.firstIndex(of: ":") {
-        let prefix = String(qname[..<colonIndex])
-        let local = String(qname[qname.index(after: colonIndex)...])
+    // Split on the `:` code point, not on a `Character`: a name character
+    // that extends a grapheme cluster (U+200C, U+200D, a combining mark) may
+    // follow the colon, and `:` + that character is one `Character` that a
+    // `Character` search does not recognise as the colon.
+    let scalars = qname.unicodeScalars
+    if let colonIndex = scalars.firstIndex(of: ":") {
+        let prefix = String(scalars[..<colonIndex])
+        let local = String(scalars[scalars.index(after: colonIndex)...])
         return (prefix, local)
     }
     return (nil, qname)
