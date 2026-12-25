@@ -7,27 +7,31 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: full-test-temp-${{ github.sha }}
+  group: full-test-temp
   cancel-in-progress: true
 jobs:
   test:
-    runs-on: macos-latest
-    timeout-minutes: 60
+    runs-on: macos-26-intel
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {name: rest, args: "--skip MdocxFixtureCorpusTests"}
-          - {name: corpus, args: "--filter MdocxFixtureCorpusTests"}
+          # main with #282, #276, #263, #269 and #275 merged
+          - {name: five, ref: 4bc2b6e9957f35a0a3dd6de0b5fe884e301f9074}
+          # that, #283, #291 and all follow-up branches
+          - {name: all, ref: ""}
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
       - run: swift --version
       - run: swift build --build-tests
       - name: Test
         run: |
           set -o pipefail
-          swift test --skip-build ${{ matrix.args }} 2>&1 | tee test.log | grep -E "error:|Executed|skipped|Fatal" | tail -300
+          swift test --skip-build 2>&1 | tee test.log | grep -E "error:|Executed|skipped|Fatal" | tail -300
       - name: Failures
         if: always()
         run: grep -E "error:|Fatal|Executed" test.log | cut -c1-600 | tail -150
