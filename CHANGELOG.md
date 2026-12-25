@@ -10,6 +10,12 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
+- **XML 空白的判定改成逐 Unicode scalar，不再漏掉 CRLF**（#256、#257）。Swift 把 CR LF 當成一個 `Character`，它不等於 `" "`、`"\t"`、`"\n"`、`"\r"` 中的任何一個，逐 `Character` 比對這四個會漏掉它（與 #163 同一個成因）。新增內部的 `Character.isXMLWhitespace`（U+0020、U+0009、U+000A、U+000D，逐 scalar），下列三處改用它：
+  - `OperationReducer.setFragmentText`：`setRunFormatInRange` 拆開 run 之後，頭或尾是 CRLF 的片段現在也帶 `xml:space="preserve"`（#256）。頭尾改看第一個與最後一個 scalar，所以「空格加組合符號」開頭的片段也算。
+  - `WhitespaceOverlay`：`<w:t`、`<w:delText` 後面直接接 CRLF 時現在被認成標籤名稱的邊界。以前這個元素不被計數，同一個 part 裡它之後的保留空白序號都錯位一格（#257）。
+  - `BodySurgery.repairNamespaces`：開始標籤名稱後面是 CRLF 時，`xmlns:*` 宣告現在插在名稱後面。以前會越過 CRLF，插到後面第一個空格、`/` 或 `>` 的位置，那個位置可能在屬性值裡（#257）。
+  - #257 列的其餘各項都在 `RawChannelSlotSurgery.swift`，以 #163 的改動為前提，這一版沒有處理。
+
 - **腳本重播失敗的訊息提到某個 op 時，改用腳本裡的 `op_id` 與行號指出它**（#261）。`scriptPipelineExecute` 重播腳本時，每個 op 用的是當次產生的編號，失敗訊息回報的就是那個編號：它不在腳本裡，而且每次執行都不同。現在訊息裡的編號換成腳本自己的參照：`// @op` 那一行有寫 `op_id` 時是 `op <op_id> (script line N)`，沒寫 `op_id` 或是 DSL 敘述（`Paragraph(…) { … }` 以開頭那一行為準）時是 `op at script line N`。同一個 `op_id` 在腳本裡出現兩次時，回報的是實際失敗那一行。訊息本身沒有提到 op 的失敗（例如 carry 的 part 路徑不安全、comment id 重複、undo／redo 找不到目標）維持原樣，沒有行號。
   - 重播本身不變：仍用當次產生的編號套用，所以由編號衍生的內容（例如註解段落的 `w14:paraId`）與之前相同。錯誤型別仍是 `EditError.operationLogFailure`，只有 `underlying` 的文字不同。
   - `ScriptImporter.parse(source:)` 的結果不變；行號來自新的內部函式 `parseWithOrigins(source:)`。
