@@ -80,3 +80,22 @@ public enum EditError: Error, Equatable, Sendable {
     case notImplemented(String)
     case operationLogFailure(underlying: String)
 }
+
+extension EditError: LocalizedError {
+    /// What the case carries, so a caller that reports `localizedDescription`
+    /// shows the reason and not only "EditError error 4" (#286).
+    public var errorDescription: String? {
+        switch self {
+        case .pathNotFound(let element):
+            return "Element not found: \(element.raw)"
+        case .preserveViolation(let part, let expected, let actual):
+            return "Part \(part) would not be preserved: expected \(expected), got \(actual)"
+        case .unsupportedOperation(let reason):
+            return "Unsupported operation: \(reason)"
+        case .notImplemented(let reason):
+            return "Not implemented: \(reason)"
+        case .operationLogFailure(let underlying):
+            return "Operation could not be applied: \(underlying)"
+        }
+    }
+}

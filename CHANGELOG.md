@@ -54,6 +54,7 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Changed
 
+- **一次套用多個操作時，時間和段落數成正比**（#288）— 以前每個操作都複製整棵樹，再從頭找一次目標段落，所以 2,000 個帶格式段落的重播要 24 秒（debug build，Linux），現在是 0.08 秒。`word reverse`、腳本執行與 `WordDocument.apply(operations:)` 都受益，輸出不變。`setText`、`setParagraphStyle` 等其他操作仍會各找一次目標。
 - **slot 的值含換行或 tab 時報錯**（PsychQuant/macdoc#325）。以前原樣寫進 `<w:t>`，Word 顯示成一個空白，沒有任何警告。XML 1.0 不允許的字元（例如從 Word 複製手動換行得到的 U+000B）以前只有 `// @slot-raw` 會拒絕，另外兩種會寫出壞掉的檔案；現在三種 slot 形式都檢查，錯誤帶 slot 名稱；要多段文字請用多個 slot。
   - 值和範本原文相同時不檢查，所以原文本來就含這些字元的文件，預設值照樣重播。為此，這種段落的 slot 改用 `// @slot` 指示行，不再寫成段落內文的參數。
   - **行為改變**：舊版匯出的腳本，如果參數寫在段落內文、預設值又含換行或 tab，匯入會報錯，要重新匯出。
@@ -68,6 +69,8 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
+- **`EditError` 的 `localizedDescription` 寫出原因**（#286）— 以前只有「EditError error 4」，看不到是哪個操作、為什麼失敗。case 與 `Equatable` 不變。
+- **對從磁碟開啟的文件呼叫 `appendParagraph` 時，只設 `fontName` 的 run 也會寫出 `w:cs`**（#287）— 以前少了這個屬性，阿拉伯文、希伯來文等複雜文字不會套用該字型。屬性順序是 `ascii eastAsia hAnsi cs`。
 - **填 `// @slot-raw` 時，標籤不再套上待填空格的底線**（PsychQuant/macdoc#343）。官方表單常用一長串帶底線的空格標出填寫處，它往往是段落裡最長的 run，以前整段（含標籤）都套上它的格式。
   - 主格式改從含可見字元的 run 裡選；只有空白或底線字元 `_` 的 run 不參與。整段都是這種 run 時照舊取最長的。
   - 值裡連續 3 個以上的半形空格、而且不在值的開頭時，另成一個 run，格式取範本裡最長的帶底線空白 run；範本沒有這種 run 時不拆。
