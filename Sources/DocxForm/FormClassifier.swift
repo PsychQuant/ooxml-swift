@@ -10,7 +10,8 @@ import Foundation
 public enum ParagraphKind: String, CaseIterable, Equatable {
     /// The paragraph's own `w:numPr` points at a numbering level whose text is a box glyph.
     case listCheckbox = "list-checkbox"
-    /// The paragraph's own visible text contains a box glyph.
+    /// The paragraph's own visible text contains a box glyph, or the paragraph
+    /// draws a box with one of `FormClassifier.boxSymbols` (macdoc#330).
     case checkboxLine = "checkbox-line"
     /// The paragraph sits inside a table cell.
     case tableField = "table-field"
@@ -47,6 +48,22 @@ public enum CellPosition: Equatable, CustomStringConvertible {
 public enum FormClassifier {
     /// Exactly these five scalars count as box glyphs: □ ■ ☐ ☑ ☒.
     public static let boxGlyphs: Set<Unicode.Scalar> = ["\u{25A1}", "\u{25A0}", "\u{2610}", "\u{2611}", "\u{2612}"]
+
+    /// The symbol-font boxes (`w:sym`) that count: Wingdings F06F (empty) and
+    /// F0FE (ticked), and nothing else (macdoc#330). Another font or code
+    /// point that merely looks like a box does not count.
+    enum BoxSymbol: String {
+        case empty = "F06F"
+        case ticked = "F0FE"
+    }
+
+    /// The box a `w:sym` element draws, or nil when it draws something else.
+    /// The font name and the hex digits are compared without ASCII case.
+    static func boxSymbol(_ sym: Int, in index: XMLTagIndex) -> BoxSymbol? {
+        guard index.attribute("w:font", of: sym)?.lowercased() == "wingdings",
+              let char = index.attribute("w:char", of: sym) else { return nil }
+        return BoxSymbol(rawValue: char.uppercased())
+    }
 
     public static func containsBoxGlyph(_ s: String) -> Bool {
         s.unicodeScalars.contains { boxGlyphs.contains($0) }
@@ -114,6 +131,9 @@ public enum FormClassifier {
             return .listCheckbox
         }
         if containsBoxGlyph(ownText(of: p, in: index)) { return .checkboxLine }
+        if FormLocator.ownElements(named: "w:sym", of: p, in: index).contains(where: { boxSymbol($0, in: index) != nil }) {
+            return .checkboxLine
+        }
         if enclosingCell(of: p, in: index) != nil { return .tableField }
         return .body
     }

@@ -71,6 +71,8 @@ public enum FormError: Error, Equatable, CustomStringConvertible {
     /// A `GridSelection` built directly, not through the parser, with an
     /// empty list, a number below 1 or a reversed range (verify R1).
     case invalidGridSelection(String)
+    /// A `BoxTick` that names no box it could tick (macdoc#259).
+    case cannotTickBox(String, BoxTick.Problem)
     case conflictingOperations(String, detail: String)
     case carriesSectionBreak(String)
     case splitsField(String)
@@ -140,6 +142,8 @@ public enum FormError: Error, Equatable, CustomStringConvertible {
             return "--table-defaults \(id) 選到的填寫欄 \(cells.joined(separator: "、")) 都沒有可以定位的段落（沒有段落，或只有空段落且沒有 w14:paraId），沒有任何一格可以處理"
         case .invalidGridSelection(let detail):
             return "無效的欄列選取：\(detail)"
+        case .cannotTickBox(let id, let problem):
+            return "段落 \(id) 不能勾選：\(problem.description)"
         case .conflictingOperations(let id, let detail):
             return "段落 \(id) 同時被互相衝突的操作點名：\(detail)"
         case .carriesSectionBreak(let id):

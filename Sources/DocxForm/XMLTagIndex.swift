@@ -273,6 +273,15 @@ public struct XMLTagIndex {
     /// The attribute parser behind `attribute(_:of:)`, usable while the index
     /// is being built.
     static func attribute(_ name: String, in range: Range<Int>, of b: [UInt8]) -> String? {
+        attributeValueRange(name, in: range, of: b).map { XMLText.decode(String(decoding: b[$0], as: UTF8.self)) }
+    }
+
+    /// Byte range of an attribute's value as written, without its quotes.
+    func attributeValueRange(_ name: String, of i: Int) -> Range<Int>? {
+        Self.attributeValueRange(name, in: tags[i].attributes, of: bytes)
+    }
+
+    private static func attributeValueRange(_ name: String, in range: Range<Int>, of b: [UInt8]) -> Range<Int>? {
         guard !range.isEmpty else { return nil }
         var k = range.lowerBound
         let end = range.upperBound
@@ -290,9 +299,8 @@ public struct XMLTagIndex {
             k += 1
             let valueStart = k
             while k < end, b[k] != quote { k += 1 }
-            let value = String(decoding: b[valueStart..<min(k, end)], as: UTF8.self)
+            if attrName == name { return valueStart..<min(k, end) }
             k += 1
-            if attrName == name { return XMLText.decode(value) }
         }
         return nil
     }

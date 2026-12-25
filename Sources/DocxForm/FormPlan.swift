@@ -2,7 +2,7 @@
 // (macdoc#249, change docx-form-normalization).
 //
 // Every named paragraph id is checked against the original part before any
-// edit. Operations then run in a fixed order — field, tick-list, insert,
+// edit. Operations then run in a fixed order — field, tick-list, tick, insert,
 // checkbox-font, remove (paragraphs and tables), truncate — each re-checking
 // its own preconditions,
 // and the edited part must parse as XML before it is returned.
@@ -104,10 +104,13 @@ public struct FormPlan: Equatable {
     /// Tables whose fill columns or rows are tidied as `--field` tidies one
     /// paragraph (macdoc#250 requirement 1).
     public var tableDefaults: [TableDefaults]
+    /// Boxes to tick in place inside a paragraph (macdoc#259).
+    public var boxTicks: [BoxTick]
 
     public init(fields: [String] = [], fieldSize: FieldSize? = nil, checkboxFont: String? = nil,
                 tickList: [String] = [], insertions: [FormInsertion] = [], removals: [String] = [],
-                removedTables: [String] = [], truncateFrom: String? = nil, tableDefaults: [TableDefaults] = []) {
+                removedTables: [String] = [], truncateFrom: String? = nil, tableDefaults: [TableDefaults] = [],
+                boxTicks: [BoxTick] = []) {
         self.fields = fields
         self.fieldSize = fieldSize
         self.checkboxFont = checkboxFont
@@ -117,17 +120,19 @@ public struct FormPlan: Equatable {
         self.removedTables = removedTables
         self.truncateFrom = truncateFrom
         self.tableDefaults = tableDefaults
+        self.boxTicks = boxTicks
     }
 
     public var hasOperations: Bool {
         !fields.isEmpty || checkboxFont != nil || !tickList.isEmpty || !insertions.isEmpty
             || !removals.isEmpty || !removedTables.isEmpty || truncateFrom != nil || !tableDefaults.isEmpty
+            || !boxTicks.isEmpty
     }
 
     /// Every paragraph id the plan names, without duplicates, in plan order.
     var namedIds: [String] {
-        unique(fields + tableDefaults.map(\.anchor) + tickList + insertions.map(\.anchor) + removals + removedTables
-            + (truncateFrom.map { [$0] } ?? []))
+        unique(fields + tableDefaults.map(\.anchor) + tickList + boxTicks.map(\.paragraphId)
+            + insertions.map(\.anchor) + removals + removedTables + (truncateFrom.map { [$0] } ?? []))
     }
 
     public func apply(toDocumentXML input: [UInt8]) throws -> FormResult {
@@ -151,6 +156,7 @@ public struct FormPlan: Equatable {
                            named: unique(namedIds + expansion.fields), index: editor.index)
         for id in fields { try FormOperations.checkField(id, in: editor.index) }
         for id in ticks { try FormOperations.checkTick(id, in: editor.index) }
+        let boxes = try boxTicks.map { try FormOperations.resolve($0, in: editor.index) }
         for id in removals { try FormOperations.checkRemove(id, in: editor.index) }
         if let id = truncateFrom { _ = try FormOperations.checkTruncate(id, in: editor.index) }
 
@@ -177,7 +183,8 @@ public struct FormPlan: Equatable {
 
         // 2. Run the operations in the fixed order. A --table-defaults anchor
         // only says which table is meant, so it is not kept from cleanup.
-        let protected = Set(fields + ticks + insertions.map(\.anchor) + removals + tables + (truncateFrom.map { [$0] } ?? []))
+        let edited = fields + ticks + boxes.map(\.paragraphId) + insertions.map(\.anchor)
+        let protected = Set(edited + removals + tables + (truncateFrom.map { [$0] } ?? []))
         var cleanupSkips: [CleanupSkip] = []
         if let size {
             for id in fields {
@@ -188,6 +195,9 @@ public struct FormPlan: Equatable {
             }
         }
         for id in ticks { try FormOperations.tickList(id, editor: &editor) }
+        // Boxes were counted on the original part; ticking a list bullet puts
+        // one more box in front of the paragraph's own.
+        try FormOperations.tickBoxes(boxes.map { ticks.contains($0.paragraphId) ? $0.shifted(by: 1) : $0 }, editor: &editor)
         for anchor in unique(insertions.map(\.anchor)) {
             let texts = insertions.filter { $0.anchor == anchor }.map(\.text)
             try FormOperations.insertParagraphs(after: anchor, texts: texts, editor: &editor)
@@ -215,6 +225,10 @@ public struct FormPlan: Equatable {
         if let id = removals.first(where: { edited.contains($0) }) {
             throw FormError.conflictingOperations(id, detail: "--remove 會刪掉 --field / --tick-list / --insert-after 處理過的段落")
         }
+        let boxed = Set(boxTicks.map(\.paragraphId))
+        if let id = removals.first(where: { boxed.contains($0) }) {
+            throw FormError.conflictingOperations(id, detail: "既要勾選其中的方框，又要刪掉整段")
+        }
         // A named paragraph nested inside a removed one (for example in a
         // text box) would disappear with it while the command reports success.
         for removed in removals {
@@ -229,8 +243,8 @@ public struct FormPlan: Equatable {
         // A paragraph another operation names inside a removed table would
         // vanish with it while the command reports success (macdoc#250).
         // A --table-defaults anchor comes first, so a conflict names the id the caller wrote.
-        let others = unique(tableDefaults.map(\.anchor) + fields + ticks + insertions.map(\.anchor) + removals
-            + (truncateFrom.map { [$0] } ?? []))
+        let edits = fields + ticks + boxTicks.map(\.paragraphId) + insertions.map(\.anchor)
+        let others = unique(tableDefaults.map(\.anchor) + edits + removals + (truncateFrom.map { [$0] } ?? []))
         for tableId in unique(removedTables) {
             let range = index.elementRange(try FormOperations.tableToRemove(tableId, in: index))
             for id in others where range.contains(index.tags[try FormOperations.locate(id, in: index)].start) {
@@ -238,7 +252,7 @@ public struct FormPlan: Equatable {
             }
         }
         guard let cutId = truncateFrom else { return }
-        if edited.contains(cutId) || removals.contains(cutId) {
+        if edited.contains(cutId) || boxed.contains(cutId) || removals.contains(cutId) {
             throw FormError.conflictingOperations(cutId, detail: "--truncate-from 會把這一段一起截掉")
         }
         let cut = index.tags[try FormOperations.locate(cutId, in: index)].start
