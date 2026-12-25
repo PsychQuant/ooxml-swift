@@ -8,7 +8,9 @@ import Foundation
 
 /// One box to tick: the box glyphs □ ■ ☐ ☑ ☒ and the Wingdings box symbols of
 /// a paragraph are counted together from 1 in document order, ticked ones
-/// included, so a box keeps its number whatever the others hold.
+/// included, so a box keeps its number whatever the others hold. A box written
+/// once per alternative of an `mc:AlternateContent` counts once for each; one
+/// that a tracked change deleted or moved away does not count.
 public struct BoxTick: Equatable {
     public let paragraphId: String
     /// nil when the paragraph has only one box left to tick.
@@ -58,7 +60,7 @@ public struct BoxTick: Equatable {
 }
 
 extension FormOperations {
-    /// Ticked counterpart of each unticked glyph; both are 3 bytes in UTF-8.
+    /// Ticked counterpart of each unticked glyph.
     private static let tickedGlyphs: [Unicode.Scalar: Unicode.Scalar] = [
         "\u{25A1}": "\u{25A0}", "\u{2610}": "\u{2611}",
     ]
@@ -67,9 +69,10 @@ extension FormOperations {
     struct Box: Equatable {
         /// The `w:t` or `w:sym` that holds it.
         let element: Int
-        /// The scalar's position in the decoded text; nil for a `w:sym`.
-        let scalar: Int?
-        let isTicked: Bool
+        /// The bytes a tick replaces: the glyph, or the value of `w:char`.
+        let bytes: Range<Int>
+        /// What a tick puts there; nil when the box is ticked already.
+        let ticked: String?
     }
 
     /// A tick whose box was found: paragraph and 1-based ordinal.
@@ -82,20 +85,37 @@ extension FormOperations {
         }
     }
 
-    /// Every box of the paragraph itself, in document order.
+    /// Every box of the paragraph itself, in document order. What a tracked
+    /// change deleted or moved away is no longer a box of the paragraph.
     static func ownBoxes(of p: Int, in index: XMLTagIndex) -> [Box] {
         index.descendants(of: p).flatMap { element -> [Box] in
             let name = index.tags[element].name
-            guard name == "w:t" || name == "w:sym", index.ancestor(of: element, named: "w:p") == p else { return [] }
+            guard name == "w:t" || name == "w:sym", index.ancestor(of: element, named: "w:p") == p,
+                  !isInside(["w:del", "w:moveFrom"], element, in: index) else { return [] }
             if name == "w:sym" {
-                return FormClassifier.boxSymbol(element, in: index)
-                    .map { [Box(element: element, scalar: nil, isTicked: $0 == .ticked)] } ?? []
+                guard let symbol = FormClassifier.boxSymbol(element, in: index),
+                      let value = index.attributeValueRange("w:char", of: element) else { return [] }
+                return [Box(element: element, bytes: value,
+                            ticked: symbol == .ticked ? nil : FormClassifier.BoxSymbol.ticked.rawValue)]
             }
-            return index.text(of: element).unicodeScalars.enumerated().compactMap { offset, scalar in
+            guard FormClassifier.containsBoxGlyph(index.text(of: element)) else { return [] }
+            return index.scalars(of: element).compactMap { scalar, bytes in
                 guard FormClassifier.boxGlyphs.contains(scalar) else { return nil }
-                return Box(element: element, scalar: offset, isTicked: tickedGlyphs[scalar] == nil)
+                return Box(element: element, bytes: bytes, ticked: tickedGlyphs[scalar].map { String($0) })
             }
         }
+    }
+
+    /// True when one of `names` lies between the element and its paragraph.
+    /// One around the paragraph itself (a text box in `mc:AlternateContent`)
+    /// does not count: the paragraph was named by its own id.
+    private static func isInside(_ names: Set<String>, _ element: Int, in index: XMLTagIndex) -> Bool {
+        var current = index.tags[element].parent
+        while let c = current, index.tags[c].name != "w:p" {
+            if names.contains(index.tags[c].name) { return true }
+            current = index.tags[c].parent
+        }
+        return false
     }
 
     /// Finds the box a tick names, or refuses it.
@@ -111,7 +131,7 @@ extension FormOperations {
             }
             position = ordinal - 1
         } else {
-            let unticked = boxes.indices.filter { !boxes[$0].isTicked }
+            let unticked = boxes.indices.filter { boxes[$0].ticked != nil }
             guard let only = unticked.first else { throw refuse(.allTicked(boxes: boxes.count)) }
             guard unticked.count == 1 else {
                 throw refuse(.ambiguous(boxes: boxes.count, unticked: unticked.count))
@@ -119,70 +139,21 @@ extension FormOperations {
             position = only
         }
         let box = boxes[position]
-        if box.isTicked { throw refuse(.alreadyTicked(ordinal: position + 1)) }
+        if box.ticked == nil { throw refuse(.alreadyTicked(ordinal: position + 1)) }
         if insideCheckboxControl(box.element, in: index) { throw refuse(.insideCheckboxControl(ordinal: position + 1)) }
-        if insideAlternateContent(box.element, in: index) { throw refuse(.insideAlternateContent(ordinal: position + 1)) }
+        if isInside(["mc:AlternateContent"], box.element, in: index) { throw refuse(.insideAlternateContent(ordinal: position + 1)) }
         return ResolvedTick(paragraphId: id, ordinal: position + 1)
-    }
-
-    /// True when `mc:AlternateContent` lies between the element and its
-    /// paragraph. One around the paragraph itself (a text box) does not count
-    /// here: the paragraph was named by its own id.
-    private static func insideAlternateContent(_ element: Int, in index: XMLTagIndex) -> Bool {
-        var current = index.tags[element].parent
-        while let c = current, index.tags[c].name != "w:p" {
-            if index.tags[c].name == "mc:AlternateContent" { return true }
-            current = index.tags[c].parent
-        }
-        return false
     }
 
     /// Ticks the boxes in one batch; a box named twice is ticked once.
     static func tickBoxes(_ ticks: [ResolvedTick], editor: inout XMLEditor) throws {
         let index = editor.index
-        var edits: [Edit] = []
-        var glyphs: [Int: Set<Int>] = [:]
-        var symbols: Set<Int> = []
+        var edits: [Int: Edit] = [:]
         for tick in ticks {
             let resolved = try resolve(BoxTick(paragraphId: tick.paragraphId, ordinal: tick.ordinal), in: index)
             let box = ownBoxes(of: try locate(tick.paragraphId, in: index), in: index)[resolved.ordinal - 1]
-            if let scalar = box.scalar {
-                glyphs[box.element, default: []].insert(scalar)
-            } else {
-                symbols.insert(box.element)
-            }
+            if let ticked = box.ticked { edits[box.bytes.lowerBound] = .replace(box.bytes, with: ticked) }
         }
-        for sym in symbols {
-            guard let value = index.attributeValueRange("w:char", of: sym) else { continue }
-            edits.append(.replace(value, with: FormClassifier.BoxSymbol.ticked.rawValue))
-        }
-        for (element, positions) in glyphs { edits += tickEdits(in: element, at: positions, index: index) }
-        try editor.apply(edits)
-    }
-
-    /// The edits that tick the scalars at `positions` of a `w:t`: one glyph's
-    /// bytes each when the text is written plainly. When it holds an entity,
-    /// a comment or CDATA the decoded positions do not map to bytes, so the
-    /// element's content is written again instead.
-    private static func tickEdits(in element: Int, at positions: Set<Int>, index: XMLTagIndex) -> [Edit] {
-        let content = index.contentRange(element)
-        let raw = Array(index.string(content).unicodeScalars)
-        let isPlain = !raw.contains("&") && !raw.contains("<")
-        guard isPlain else {
-            let text = String(String.UnicodeScalarView(index.text(of: element).unicodeScalars.enumerated().map {
-                positions.contains($0.offset) ? tickedGlyphs[$0.element] ?? $0.element : $0.element
-            }))
-            return [.replace(content, with: XMLText.escapeText(text))]
-        }
-        var edits: [Edit] = []
-        var offset = content.lowerBound
-        for (position, scalar) in raw.enumerated() {
-            let width = String(scalar).utf8.count
-            if positions.contains(position), let ticked = tickedGlyphs[scalar] {
-                edits.append(.replace(offset..<(offset + width), with: String(ticked)))
-            }
-            offset += width
-        }
-        return edits
+        try editor.apply(Array(edits.values))
     }
 }

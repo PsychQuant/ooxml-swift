@@ -49,7 +49,7 @@ public struct FormInsertion: Equatable {
 }
 
 /// A `--field` whose cell was not cleaned of empty sibling paragraphs, and the
-/// structures in the cell that caused the skip (macdoc#253).
+/// block-level structures in the cell that caused the skip (macdoc#253, macdoc#261).
 public struct CleanupSkip: Equatable {
     public enum Reason: Equatable, CaseIterable {
         case nestedTable, contentControl, customXML
@@ -87,6 +87,14 @@ public struct FormResult {
     /// True when the deletions left the body ending with a table (or another
     /// block that is not a paragraph) and an empty final paragraph was added (macdoc#250).
     public let addedFinalParagraph: Bool
+    /// `w:id` of the comments whose last anchor in the main part was deleted, in
+    /// the order the ids first appear there. Their text is still in the package
+    /// (`word/comments.xml` and its companions), which this library leaves as
+    /// it is (macdoc#262).
+    public let commentsWithoutAnchor: [String]
+    /// `w:id` of the comments that kept their reference and lost both range
+    /// markers, so they now point at one spot instead of a range (macdoc#262).
+    public let commentsWithoutRange: [String]
     /// What each `--table-defaults` did, in plan order (macdoc#250 requirement 1).
     public let tableDefaultsReports: [TableDefaultsReport]
 }
@@ -135,7 +143,12 @@ public struct FormPlan: Equatable {
             + insertions.map(\.anchor) + removals + removedTables + (truncateFrom.map { [$0] } ?? []))
     }
 
-    public func apply(toDocumentXML input: [UInt8]) throws -> FormResult {
+    /// Applies the plan to `word/document.xml`. `stylesXML` is the package's
+    /// `word/styles.xml`; the cleanup of a field's cell reads it to keep an
+    /// empty paragraph whose style numbers it (macdoc#260). Pass an empty
+    /// `<w:styles>` for a package without that part: with nil, or with a part
+    /// that cannot be read, every empty paragraph that names a style is kept.
+    public func apply(toDocumentXML input: [UInt8], stylesXML: [UInt8]? = nil) throws -> FormResult {
         var editor = try XMLEditor(input)
         let ticks = unique(self.tickList)
         let removals = unique(self.removals)
@@ -187,12 +200,9 @@ public struct FormPlan: Equatable {
         let protected = Set(edited + removals + tables + (truncateFrom.map { [$0] } ?? []))
         var cleanupSkips: [CleanupSkip] = []
         if let size {
-            for id in fields {
-                if let skip = try FormOperations.normalizeField(id, halfPoints: size.halfPoints,
-                                                                protected: protected, editor: &editor) {
-                    cleanupSkips.append(skip)
-                }
-            }
+            let styles = stylesXML.flatMap { StyleNumbering(xml: $0) }
+            cleanupSkips = try FormOperations.normalizeFields(fields, halfPoints: size.halfPoints, protected: protected,
+                                                              styles: styles, editor: &editor)
         }
         for id in ticks { try FormOperations.tickList(id, editor: &editor) }
         // Boxes were counted on the original part; ticking a list bullet puts
@@ -204,14 +214,18 @@ public struct FormPlan: Equatable {
         }
         var skipped = 0
         if let font = checkboxFont { skipped = try FormOperations.uniformCheckboxes(font: font, editor: &editor) }
+        let anchorsBefore = FormRanges.commentAnchors(in: editor.index)
         let addedFinalParagraph = try FormOperations.deleteAll(removals, tables: tables, truncateFrom: truncateFrom,
                                                                editor: &editor)
+        let comments = FormRanges.commentLosses(from: anchorsBefore, to: FormRanges.commentAnchors(in: editor.index))
 
         // 3. The result must be well-formed XML.
         try Self.checkWellFormed(editor.bytes)
         return FormResult(documentXML: editor.bytes, fieldSize: size, fieldSizeWasDerived: derived,
                           skippedCheckboxRuns: skipped, skippedCleanups: cleanupSkips,
-                          addedFinalParagraph: addedFinalParagraph, tableDefaultsReports: expansion.reports)
+                          addedFinalParagraph: addedFinalParagraph,
+                          commentsWithoutAnchor: comments.withoutAnchor, commentsWithoutRange: comments.withoutRange,
+                          tableDefaultsReports: expansion.reports)
     }
 
     /// Refuses plans whose later steps would silently undo earlier ones: a

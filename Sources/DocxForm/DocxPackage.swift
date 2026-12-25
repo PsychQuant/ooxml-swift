@@ -16,9 +16,13 @@ public enum DocxPackageError: Error, Equatable, CustomStringConvertible {
     case tooLarge(limit: Int64)
     /// More entries than `DocxPackage.maxEntries` (macdoc#252).
     case tooManyEntries(limit: Int)
-    /// An entry name that is absolute (`/`, `\` or a drive letter) or has a
-    /// `..` segment (macdoc#252).
+    /// An entry name that could lead an extractor astray: absolute, with a
+    /// segment that is or can turn into `..`, or with a control character (the
+    /// closed list is on `DocxPackage.isSuspicious`; macdoc#252, macdoc#266).
     case suspiciousEntryName(String)
+    /// Two entries with one name, ASCII case aside; programs differ in which
+    /// of the two they read (macdoc#266).
+    case duplicateEntryName(String)
     case outputExists(String)
     case writeFailed(String)
 
@@ -29,7 +33,9 @@ public enum DocxPackageError: Error, Equatable, CustomStringConvertible {
         case .tooLarge(let limit): return "封裝解壓後超過 \(Self.sizeText(limit))，拒絕處理"
         case .tooManyEntries(let limit): return "封裝有超過 \(limit) 個 entry，拒絕處理"
         case .suspiciousEntryName(let path):
-            return "封裝裡的 entry 名稱 \(path) 是絕對路徑或含 ..，拒絕處理（輸出會原樣保留這個名稱，交給下一個解壓它的程式）"
+            return "封裝裡的 entry 名稱 \(DocxPackage.visible(path)) 是絕對路徑、含有 ..（或只由點與空白組成、會被當成 .. 的一段）或控制字元，拒絕處理（輸出會原樣保留這個名稱，交給下一個解壓它的程式）"
+        case .duplicateEntryName(let path):
+            return "封裝裡有兩個以上名為 \(DocxPackage.visible(path)) 的 entry（大小寫不同也算同名），不同程式讀到的內容會不同，拒絕處理"
         case .outputExists(let path): return "輸出檔案已存在: \(path)（使用 --force 覆寫）"
         case .writeFailed(let detail): return "寫出失敗（未留下任何輸出）：\(detail)"
         }
@@ -63,6 +69,7 @@ public enum DocxPackage {
 
     public static let documentPart = "word/document.xml"
     public static let numberingPart = "word/numbering.xml"
+    public static let stylesPart = "word/styles.xml"
 
     /// Exclusive rename (fails with EEXIST when the destination exists). A seam
     /// so tests can simulate filesystems without RENAME_EXCL support.
@@ -79,8 +86,11 @@ public enum DocxPackage {
 
     /// Entry names refused outright (closed list, #252; nothing is refused by
     /// resemblance): a name starting with `/` or `\`, a name starting with an
-    /// ASCII letter and `:` (a Windows drive), and a name with a `..` segment
-    /// between `/` or `\` separators. The rewrite copies names as they are, so
+    /// ASCII letter and `:` (a Windows drive), a name holding a control
+    /// character (Unicode category Cc; a NUL can hide a `..`), and a name with
+    /// a segment, between `/` or `\` separators, made of dots and spaces only
+    /// with at least two dots: `..` itself, and the spellings Windows trims to
+    /// it, such as `.. ` or `...` (macdoc#266). The rewrite copies names as they are, so
     /// the output would hand such a name to whatever extracts it next.
     ///
     /// The name is read as Unicode scalars, not as Characters: a combining
@@ -94,9 +104,17 @@ public enum DocxPackage {
         if scalars.count >= 2, scalars[1] == ":", ("A"..."Z").contains(first) || ("a"..."z").contains(first) {
             return true
         }
-        let dotDot: [Unicode.Scalar] = [".", "."]
+        if scalars.contains(where: { $0.properties.generalCategory == .control }) { return true }
         return scalars.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "/" || $0 == "\\" })
-            .contains { $0.elementsEqual(dotDot) }
+            .contains { segment in
+                segment.allSatisfy { $0 == "." || $0 == " " } && segment.filter { $0 == "." }.count >= 2
+            }
+    }
+
+    /// Entry names as the package format compares them: byte by byte, ASCII
+    /// letters without case.
+    private static func comparisonKey(_ path: String) -> [UInt8] {
+        path.utf8.map { (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains($0) ? $0 + 32 : $0 }
     }
 
     /// Every entry, in archive order.
@@ -106,7 +124,7 @@ public enum DocxPackage {
 
     /// Only the entries named in `paths`, in archive order; a name that is not
     /// in the package is absent from the result. The entry-count and name
-    /// checks cover the whole archive; the size limit counts only what is
+    /// checks (duplicates included) cover the whole archive; the size limit counts only what is
     /// extracted (macdoc#252, used by `word form classify`).
     public static func readParts(from url: URL, paths: [String], limit: Int64 = maxTotalBytes,
                                  maxEntries: Int = maxEntries) throws -> [Entry] {
@@ -125,10 +143,14 @@ public enum DocxPackage {
         let cap = UInt64(max(0, limit))
         var declared: UInt64 = 0
         var count = 0
+        var names: Set<[UInt8]> = []
         for entry in archive {
             count += 1
             if count > maxEntries { throw DocxPackageError.tooManyEntries(limit: maxEntries) }
             if isSuspicious(entry.path) { throw DocxPackageError.suspiciousEntryName(entry.path) }
+            guard names.insert(comparisonKey(entry.path)).inserted else {
+                throw DocxPackageError.duplicateEntryName(entry.path)
+            }
             if let wanted, !wanted.contains(entry.path) { continue }
             let (sum, overflow) = declared.addingReportingOverflow(entry.uncompressedSize)
             if overflow || sum > cap { throw DocxPackageError.tooLarge(limit: limit) }
@@ -258,7 +280,7 @@ public enum DocxPackage {
 
     /// `text` with the scalars that show nothing on screen (unassigned,
     /// private use, format) written as `\u{…}`.
-    private static func visible(_ text: String) -> String {
+    fileprivate static func visible(_ text: String) -> String {
         text.unicodeScalars.map { scalar in
             switch scalar.properties.generalCategory {
             case .unassigned, .privateUse, .format, .control, .lineSeparator, .paragraphSeparator:

@@ -198,6 +198,7 @@ struct XMLEditor {
     /// lands before the replaced element.
     mutating func apply(_ edits: [Edit]) throws {
         guard !edits.isEmpty else { return }
+        CostProbe.counts?.editBatches += 1
         let ascending = edits.sorted {
             $0.range.lowerBound != $1.range.lowerBound
                 ? $0.range.lowerBound < $1.range.lowerBound

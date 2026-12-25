@@ -71,6 +71,7 @@ public struct XMLTagIndex {
     public static let maxTags = 5_000_000
 
     public init(_ bytes: [UInt8], maxDepth: Int = XMLTagIndex.maxDepth, maxTags: Int = XMLTagIndex.maxTags) throws {
+        CostProbe.counts?.tagIndexes += 1
         self.bytes = bytes
         let tags = try Self.scan(bytes, maxDepth: maxDepth, maxTags: maxTags)
         self.tags = tags
@@ -95,6 +96,9 @@ public struct XMLTagIndex {
 
     private static func scan(_ b: [UInt8], maxDepth: Int, maxTags: Int) throws -> [XMLTag] {
         var tags: [XMLTag] = []
+        // Reserved from the number of `<`, so the array never doubles past
+        // what the part needs (macdoc#265).
+        tags.reserveCapacity(min(b.reduce(into: 0) { if $1 == lt { $0 += 1 } }, maxTags))
         var stack: [Int] = []
         let n = b.count
         var i = 0
@@ -339,6 +343,46 @@ public struct XMLTagIndex {
             }
         }
         flush(range.upperBound)
+        return out
+    }
+
+    /// The scalars of `text(of:)`, each with the bytes that spell it: its own
+    /// UTF-8, or the whole reference (`&#9633;`).
+    func scalars(of i: Int) -> [(scalar: Unicode.Scalar, range: Range<Int>)] {
+        let content = contentRange(i)
+        var out: [(Unicode.Scalar, Range<Int>)] = []
+        func append(_ range: Range<Int>, decodingReferences: Bool) {
+            var offset = range.lowerBound
+            while offset < range.upperBound {
+                if decodingReferences, bytes[offset] == UInt8(ascii: "&"),
+                   let semi = bytes[offset..<range.upperBound].firstIndex(of: UInt8(ascii: ";")) {
+                    let written = string(offset..<(semi + 1))
+                    let decoded = XMLText.decode(written)
+                    if decoded != written, let scalar = decoded.unicodeScalars.first {
+                        out.append((scalar, offset..<(semi + 1)))
+                        offset = semi + 1
+                        continue
+                    }
+                }
+                let next = bytes[(offset + 1)..<range.upperBound].firstIndex { $0 & 0xC0 != 0x80 } ?? range.upperBound
+                if let scalar = string(offset..<next).unicodeScalars.first { out.append((scalar, offset..<next)) }
+                offset = next
+            }
+        }
+        var k = content.lowerBound
+        var runStart = k
+        while k < content.upperBound {
+            let markup = [("<![CDATA[", "]]>"), ("<!--", "-->"), ("<?", "?>")].first { Self.has(bytes, $0.0, at: k) }
+            guard let markup, let close = Self.find(bytes, markup.1, from: k + markup.0.utf8.count, before: content.upperBound) else {
+                k += 1
+                continue
+            }
+            append(runStart..<k, decodingReferences: true)
+            if markup.0 == "<![CDATA[" { append((k + 9)..<close, decodingReferences: false) }
+            k = close + markup.1.utf8.count
+            runStart = k
+        }
+        append(runStart..<content.upperBound, decodingReferences: true)
         return out
     }
 

@@ -16,13 +16,25 @@ extension FormOperations {
         try deletionPlan(ids, tables: tables, truncateFrom: truncateFrom, in: index).spans
     }
 
-    /// What `checkDeletions` judges, plus whether the body needs an empty
-    /// final paragraph afterwards (rule (b) of `checkBodyStructure`).
+    /// A deletion that passed every check, with what its application needs.
+    struct DeletionPlan {
+        let spans: [FormRanges.DeletionSpan]
+        let deleted: FormRanges.DeletedRanges
+        /// nil only when nothing is deleted.
+        let markers: FormRanges.MarkerTable?
+        /// Whether the body needs an empty final paragraph afterwards (rule
+        /// (b) of `checkBodyStructure`).
+        let addFinalParagraph: Bool
+    }
+
+    /// What `checkDeletions` judges, kept for `deleteAll` to apply.
     static func deletionPlan(_ ids: [String], tables: [String], truncateFrom: String?,
-                             in index: XMLTagIndex) throws -> (spans: [FormRanges.DeletionSpan], addFinalParagraph: Bool) {
+                             in index: XMLTagIndex) throws -> DeletionPlan {
         // Nothing to delete: no pairing or container question arises, and the
         // whole-part scans below are skipped (macdoc#253 verify R3).
-        guard !ids.isEmpty || !tables.isEmpty || truncateFrom != nil else { return ([], false) }
+        guard !ids.isEmpty || !tables.isEmpty || truncateFrom != nil else {
+            return DeletionPlan(spans: [], deleted: .init([]), markers: nil, addFinalParagraph: false)
+        }
         var distinct: Set<String> = []
         let ids = ids.filter { distinct.insert($0).inserted }
         for id in ids { try checkRemove(id, in: index) }
@@ -95,30 +107,31 @@ extension FormOperations {
         }, in: index)
         // A kept marker goes where deleteAll puts it; refuse when that would
         // change the Markup Compatibility rules applying to it (R4).
-        let deleted = spans.map(\.range)
+        let deleted = FormRanges.DeletedRanges(spans.map(\.range))
+        let markers = FormRanges.MarkerTable(index: index)
         for p in removedSet.sorted() {
             // A named paragraph with no parent is the root of a crafted part;
             // the result check reports it, there is no context to compare.
             guard let destination = survivingParagraphBefore(p, removed: removedSet, in: index) ?? index.tags[p].parent else { continue }
-            for marker in FormRanges.keptMarkers(in: index.elementRange(p), deleted: deleted, index: index)
+            for marker in markers.kept(in: index.elementRange(p), deleted: deleted)
             where FormRanges.compatibilityContextChanges(marker, destination: destination, index: index) {
                 throw FormError.markerUnderCompatibilityRules(index.attribute("w14:paraId", of: p) ?? "")
             }
         }
         for entry in removedTables {
             guard let parent = index.tags[entry.table].parent else { continue }
-            for marker in FormRanges.keptMarkers(in: index.elementRange(entry.table), deleted: deleted, index: index)
+            for marker in markers.kept(in: index.elementRange(entry.table), deleted: deleted)
             where FormRanges.compatibilityContextChanges(marker, destination: parent, index: index) {
                 throw FormError.markerUnderCompatibilityRules(entry.id)
             }
         }
         if let id = truncateFrom, let body = cut?.body, let span = spans.last(where: { $0.id == id }) {
-            for marker in FormRanges.keptMarkers(in: span.range, deleted: deleted, index: index)
+            for marker in markers.kept(in: span.range, deleted: deleted)
             where FormRanges.compatibilityContextChanges(marker, destination: body, index: index) {
                 throw FormError.markerUnderCompatibilityRules(id)
             }
         }
-        return (spans, addFinalParagraph)
+        return DeletionPlan(spans: spans, deleted: deleted, markers: markers, addFinalParagraph: addFinalParagraph)
     }
 
     /// The table `--remove-table` deletes for a paragraph: the nearest table
@@ -227,28 +240,28 @@ extension FormOperations {
     @discardableResult
     static func deleteAll(_ ids: [String], tables: [String] = [], truncateFrom: String?, editor: inout XMLEditor) throws -> Bool {
         let index = editor.index
-        let (spans, addFinalParagraph) = try deletionPlan(ids, tables: tables, truncateFrom: truncateFrom, in: index)
-        guard !spans.isEmpty else { return false }
-        let deleted = spans.map(\.range)
+        let plan = try deletionPlan(ids, tables: tables, truncateFrom: truncateFrom, in: index)
+        guard let markers = plan.markers else { return false }
+        let addFinalParagraph = plan.addFinalParagraph
+        func keptXML(in span: Range<Int>, under destination: Int?) -> String {
+            FormRanges.keptMarkerXML(in: span, deleted: plan.deleted, markers: markers, destination: destination, index: index)
+        }
         let removed = Set(try ids.map { try locate($0, in: index) })
         var edits: [Edit] = []
         var appended: [Int: String] = [:]
         for p in removed.sorted() {
             let span = index.elementRange(p)
             if let destination = survivingParagraphBefore(p, removed: removed, in: index) {
-                appended[destination, default: ""] += FormRanges.keptMarkerXML(in: span, deleted: deleted,
-                                                                               destination: destination, index: index)
+                appended[destination, default: ""] += keptXML(in: span, under: destination)
                 edits.append(.remove(span))
             } else {
-                edits.append(.replace(span, with: FormRanges.keptMarkerXML(in: span, deleted: deleted,
-                                                                           destination: index.tags[p].parent, index: index)))
+                edits.append(.replace(span, with: keptXML(in: span, under: index.tags[p].parent)))
             }
         }
         // A removed table leaves its kept range markers where it was (macdoc#250).
         for entry in try uniqueTables(tables, in: index) {
             let span = index.elementRange(entry.table)
-            edits.append(.replace(span, with: FormRanges.keptMarkerXML(in: span, deleted: deleted,
-                                                                       destination: index.tags[entry.table].parent, index: index)))
+            edits.append(.replace(span, with: keptXML(in: span, under: index.tags[entry.table].parent)))
         }
         for (destination, markers) in appended where !markers.isEmpty {
             edits.append(index.tags[destination].kind == .selfClosing
@@ -256,9 +269,8 @@ extension FormOperations {
                 : .insert(markers, at: index.tags[index.tags[destination].match!].start))
         }
         let truncation = try truncateFrom.map { id -> (id: String, markers: String) in
-            guard let span = spans.last(where: { $0.id == id }) else { return (id, "") }
-            return (id, FormRanges.keptMarkerXML(in: span.range, deleted: deleted,
-                                                 destination: try checkTruncate(id, in: index).body, index: index))
+            guard let span = plan.spans.last(where: { $0.id == id }) else { return (id, "") }
+            return (id, keptXML(in: span.range, under: try checkTruncate(id, in: index).body))
         }
         // Rule (b): the body ends with a paragraph again, as its last block
         // right before the body's own section properties; the cut writes it

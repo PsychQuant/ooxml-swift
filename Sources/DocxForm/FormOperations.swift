@@ -202,6 +202,34 @@ enum FormOperations {
         return false
     }
 
+    /// True when the paragraph's style gives it numbering, so an otherwise
+    /// empty paragraph still shows a bullet (macdoc#260). The paragraph's own
+    /// `w:numPr` wins over the style and is judged by `markShowsContent`.
+    /// Without a readable styles part a paragraph that names a style counts as
+    /// numbered: keeping an empty line is the smaller mistake.
+    static func styleShowsNumbering(_ p: Int, styles: StyleNumbering?, in index: XMLTagIndex) -> Bool {
+        guard ownNumPr(of: p, in: index) == nil else { return false }
+        let styleId = ownPPr(of: p, in: index)
+            .flatMap { index.child(of: $0, named: "w:pStyle") }
+            .flatMap { index.attribute("w:val", of: $0) }
+        guard let styles else { return styleId != nil }
+        return styles.numbers(styleId: styleId)
+    }
+
+    /// Names of the elements a cell holds at block level: everything reached
+    /// without entering a paragraph (macdoc#261).
+    static func blockLevelNames(of tc: Int, in index: XMLTagIndex) -> Set<String> {
+        var names: Set<String> = []
+        var pending = [tc]
+        while let element = pending.popLast() {
+            for child in index.children(of: element) where index.tags[child].name != "w:p" {
+                names.insert(index.tags[child].name)
+                pending.append(child)
+            }
+        }
+        return names
+    }
+
     /// A paragraph opening tag rebuilt as an open tag (expands `<w:p …/>`).
     static func openTag(of p: Int, in index: XMLTagIndex) -> String {
         let tag = index.tags[p]
@@ -241,13 +269,36 @@ enum FormOperations {
 
     // MARK: Field normalization
 
-    /// Returns the skipped cleanup when the cell holds a structure that stops
-    /// the removal of empty siblings (macdoc#253), so the caller can report it.
-    @discardableResult
-    static func normalizeField(_ id: String, halfPoints: Int, protected: Set<String>,
-                               editor: inout XMLEditor) throws -> CleanupSkip? {
-        try checkField(id, in: editor.index)
-        let index = editor.index
+    /// Tidies each field in order and returns the skipped cleanups (macdoc#253),
+    /// so the caller can report them. Fields in different cells touch
+    /// different bytes, so they share one edit of the part; a second field of
+    /// a cell sees that cell as the first one left it (macdoc#265).
+    static func normalizeFields(_ ids: [String], halfPoints: Int, protected: Set<String>,
+                                styles: StyleNumbering?, editor: inout XMLEditor) throws -> [CleanupSkip] {
+        var skips: [CleanupSkip] = []
+        var batch: [Edit] = []
+        var cells: Set<Int> = []
+        for id in ids {
+            try checkField(id, in: editor.index)
+            let cell = FormClassifier.enclosingCell(of: try locate(id, in: editor.index), in: editor.index)!
+            if !cells.insert(cell).inserted {
+                try editor.apply(batch)
+                batch = []
+                cells = [FormClassifier.enclosingCell(of: try locate(id, in: editor.index), in: editor.index)!]
+            }
+            let field = try fieldEdits(id, halfPoints: halfPoints, protected: protected, styles: styles, in: editor.index)
+            batch += field.edits
+            if let skip = field.skip { skips.append(skip) }
+        }
+        try editor.apply(batch)
+        return skips
+    }
+
+    /// The edits that tidy one field, and the skipped cleanup when the cell
+    /// holds a structure that stops the removal of empty siblings (macdoc#253).
+    private static func fieldEdits(_ id: String, halfPoints: Int, protected: Set<String>, styles: StyleNumbering?,
+                                   in index: XMLTagIndex) throws -> (edits: [Edit], skip: CleanupSkip?) {
+        try checkField(id, in: index)
         let p = try locate(id, in: index)
         var edits: [Edit] = []
 
@@ -303,20 +354,22 @@ enum FormOperations {
 
         // Paragraphs without content in the same cell push the value off centre.
         // The spec skips the cleanup when the cell holds one of these
-        // structures; the skip is returned so it is never silent (macdoc#253).
-        let present = Set(index.descendants(of: tc).map { index.tags[$0].name })
+        // structures at block level; the skip is returned so it is never
+        // silent (macdoc#253). One inside a paragraph, such as an inline
+        // drop-down, has no say in how the cell ends (macdoc#261).
+        let present = blockLevelNames(of: tc, in: index)
         let reasons = CleanupSkip.Reason.allCases.filter { present.contains($0.elementName) }
         let removable = index.children(of: tc).filter { sibling in
             guard sibling != p, index.tags[sibling].name == "w:p" else { return false }
             if let siblingId = index.attribute("w14:paraId", of: sibling), protected.contains(siblingId) { return false }
             return ownSectPr(of: sibling, in: index) == nil && !hasContent(sibling, in: index)
+                && !styleShowsNumbering(sibling, styles: styles, in: index)
         }
         if reasons.isEmpty {
             for sibling in removable { edits.append(.remove(index.elementRange(sibling))) }
         }
-        try editor.apply(edits)
         // Only a skip that left an empty paragraph behind is reported (macdoc#253 verify R1).
-        return reasons.isEmpty || removable.isEmpty ? nil : CleanupSkip(paragraphId: id, reasons: reasons)
+        return (edits, reasons.isEmpty || removable.isEmpty ? nil : CleanupSkip(paragraphId: id, reasons: reasons))
     }
 
     // MARK: Box glyph font

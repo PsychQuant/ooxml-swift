@@ -10,13 +10,15 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Added
 
+- **DocxForm：回報刪除後失去錨點的註解**（PsychQuant/macdoc#262）— `FormResult.commentsWithoutAnchor` 列出範圍標記與引用都被刪掉的註解 id，`commentsWithoutRange` 列出只剩引用的註解 id，都依第一次出現的順序。註解的內容仍留在 `word/comments.xml`：這個函式庫照舊只改 `word/document.xml`。
 - **DocxForm：可以原地勾選段落裡的方框**（PsychQuant/macdoc#259、PsychQuant/macdoc#330）— 新增 `BoxTick(paragraphId:ordinal:)` 與 `FormPlan.boxTicks`（`init` 的最後一個參數，預設空）。勾選只換那一個字元：□ 變 ■、☐ 變 ☑，其他 run、格式與文字都不動，方框與標籤字級不同時各自保留。用 slot 填 `■` 會把整段收成一個 run，標籤會變成方框的字級。
   - 編號從 1 起算，段落裡所有方框（已勾的也算）依文件順序一起數，所以同一格的編號不會因為前面勾了沒而改變。省略編號時，段落必須剛好只有一個未勾的方框。
   - 段落沒有方框、編號超出範圍、指到已勾的方框，都以 `FormError.cannotTickBox` 拒絕，不寫出任何內容。方框屬於核取方塊內容控制項（`w14:checkbox`）或在 `mc:AlternateContent` 裡時也拒絕：只換字元會和 Word 記錄的狀態或實際顯示的版本不一致。
-  - `<w:t>` 裡用字元參照、註解或 CDATA 寫的方框也能勾，這時會重寫那一個 `<w:t>` 的內容。
+  - `<w:t>` 裡用字元參照（`&#9633;`）或 CDATA 寫的方框也能勾，同樣只換那一個字元。`mc:AlternateContent` 裡的方框每個版本各算一個。
   - 操作順序為 field、tick-list、tick、insert、checkbox-font、remove、truncate。
   - `FormError` 多了一個 case；對它寫窮舉 `switch` 的呼叫端要補上。
   - **行為改變**：段落自己的 `<w:sym>` 是 Wingdings 的 `F06F`（空方框）或 `F0FE`（已勾）時，`FormClassifier` 把它列為 `checkbox-line`，以前是 `table-field` 或 `body`。只認這兩個碼位，其他字型與碼位照舊。勾選時 `F06F` 換成 `F0FE`；`checkboxFont` 不改這種方框的字型，因為換了字型碼位就失去意義。
+  - 被追蹤修訂刪除（`w:del`）或移走（`w:moveFrom`）的方框不算：不編號、不能勾，也不讓段落列為 `checkbox-line`（移走的方框字元以前會算）。
 - **`<w:rFonts>` 帶 `w:cs` 的文件可以升級成 typed 腳本，不再整份落 raw**（#260）：reverse 讀到 run 或段落標記的 `<w:rFonts>` 帶 `w:cs`（或 `w:cstheme`）時，原本以 `rFonts-attr` 放棄整個 `word/document.xml`。typed model 的 writer 設字型時寫出的正是四個屬性都有的 `<w:rFonts w:ascii=… w:hAnsi=… w:eastAsia=… w:cs=…/>`，所以 che-word-mcp 自己產生、只設過字型的文件，匯出的腳本只剩一行 JSON。
   - `RunPayload` 新增三個選填欄位：`fontCs`（`w:cs`）、`fontCsTheme`（`w:cstheme`）、`fontAttributeOrder`（`<w:rFonts>` 屬性在來源裡的順序）。三者都放在 `init` 參數的最後、預設 `nil`，既有呼叫端不必改。
   - 只加欄位不夠：typed writer 的屬性順序是 `ascii hAnsi eastAsia cs`，reducer 固定寫 `ascii eastAsia hAnsi …`（Word 的順序），重建後位元組不同，文件會改以 `byte-mismatch` 落 raw。所以 reverse 在來源順序與 reducer 的固定順序不同時，把來源順序記進 `fontAttributeOrder`，reducer 照這個順序寫回；順序相同時不記。
@@ -28,10 +30,18 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Changed
 
+- **DocxForm：拒絕重複的 entry 名稱、含控制字元的名稱，以及會被當成 `..` 的段**（PsychQuant/macdoc#266）— `DocxPackage.read`、`readParts` 與 `rewriteDocument` 遇到下列名稱時拒絕整個封裝，不論命令會不會讀到那個 entry：
+  - 兩個 entry 同名（逐位元組比對，ASCII 大小寫視為相同），新的錯誤是 `DocxPackageError.duplicateEntryName`（對 `DocxPackageError` 寫窮舉 `switch` 的呼叫端要補上）。以前讀第一個，改寫時卻把每一個都換成同一份內容，第二份無聲消失。
+  - 名稱含控制字元（Unicode 類別 Cc，包括 NUL），或有一段只由點與空白組成而且至少兩個點（`.. `、`...`、`. .`）。這兩類沿用 `suspiciousEntryName`。
+  - 兩種錯誤訊息裡的控制字元與看不見的字元都寫成 `\u{…}`。資料夾 entry 照舊原樣保留。
+- **DocxForm：欄位多、刪除多時不再重複讀整份 part**（PsychQuant/macdoc#265）— 不同儲存格的欄位合併成一次編輯；刪除檢查只在每次判定時讀一次範圍標記，不再對每個被刪的段落各讀一次；掃描先數 `<` 的個數再配置標籤陣列。輸出與以前逐位元組相同。
 - **DocxForm：`rewriteDocument` 可指定讀取上限與暫存目錄前綴**（#240 的其中兩項）— `DocxPackage.rewriteDocument` 新增三個有預設值的參數：`limit` 與 `maxEntries` 原樣傳給 `read`（與 `read`／`readParts` 相同，預設仍是 512 MB 與 10,000 個 entry），路徑由模型提供的呼叫端可以收更低的上限；`stagingPrefix` 決定輸出檔旁那個私有暫存目錄的名稱前綴。預設前綴由 `.macdoc-form-` 改為 `.docx-form-`（`DocxPackage.defaultStagingPrefix`），不再帶單一呼叫端的名字。前綴為空、超過 64 個位元組、或含 `/`、`\`、控制字元（U+0000 到 U+001F、U+007F 到 U+009F，含 NUL）時，在讀寫任何東西之前就以 `writeFailed` 拒絕；其他檔案系統不接受的前綴（例如 APFS 不收未指派的字碼）要到建立暫存目錄時才會失敗，不留下任何輸出，訊息會指出是哪個前綴。`DocxPackageError.tooLarge` 的訊息改為寫出實際套用的上限：不是整數 MB 時改用 KB 或位元組（以前 2999 個位元組的上限會寫成 0 MB，1.5 MB 會寫成 1 MB），整數 MB 的訊息不變；`read` 與 `readParts` 的訊息相同。既有呼叫不需要改。訊息裡的 CLI 旗標名稱（#240 第一項）這次沒有動，要與 macdoc 的 CLI 測試一起調整。
 
 ### Fixed
 
+- **DocxForm：清理欄位所在的儲存格時，不再刪掉由樣式帶編號的空段落**（PsychQuant/macdoc#260）— `FormPlan.apply(toDocumentXML:stylesXML:)` 新增選填的 `stylesXML`：沿段落樣式的 `w:basedOn` 往上找，最近的 `w:numId` 不是 0 就保留那個段落。段落沒有指定樣式、或指定的樣式不存在時看預設段落樣式；段落自己的 `w:numPr` 優先。
+  - **行為改變**：沒有給 `stylesXML`、或給的內容無法解析時，凡是指定了樣式的空段落都保留。封裝裡沒有 `word/styles.xml` 時請傳空的 `<w:styles>`。另新增 `DocxPackage.stylesPart`。
+- **DocxForm：段落裡的內容控制項、`w:customXml` 與文字方塊裡的表格，不再讓整格略過清理**（PsychQuant/macdoc#261）。略過條件只看儲存格 block 層的 `w:tbl`、`w:sdt`、`w:customXml`。
 - **`WordDSLSwift` 寫出的文字，頭尾有空白時 `<w:t>` 帶 `xml:space="preserve"`**（#259）。以前 DSL 建的 run 都不帶這個屬性，Word 會把 `<w:t>` 頭尾的空白去掉，所以段落裡格式不同的文字相鄰時（一般字接斜體、斜體接超連結）交界處的空格不見，字黏在一起。
   - DSL 建 run 的每一處（一般段落、Tab／換行／書籤所在的段落、超連結、表格儲存格）現在依 typed serializer 的同一條規則（頭或尾是空白，或有連續兩個空白）設定 `RunPayload.preserveSpace`。
   - **行為改變**：只有純文字、而文字符合上面那條規則的 DSL 段落（例如 `Paragraph { "  indented" }`、`Paragraph { "a  b" }`），op log 從一個 `appendParagraph(text:)` 變成 `appendParagraph(text: "")` 加一個只有一個 run 的 `setRuns`。這與 `ReverseExtractor` 對同一種 run 的寫法相同；`appendParagraph` 的 `text` 寫出的 `<w:t>` 沒有辦法帶屬性。不符合規則的段落（頭尾沒有空白，中間也沒有連續兩個空白）不變。空白的判定是 Swift 的 `Character.isWhitespace`。`setRuns` 以段落的 id 找段落，所以 id 是空字串、或與前面的段落重複時，仍用 `appendParagraph(text:)`：文字留在原來的段落，但沒有 `xml:space="preserve"`，頭尾的空白在 Word 裡一樣會被去掉。

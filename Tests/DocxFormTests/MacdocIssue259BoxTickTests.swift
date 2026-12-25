@@ -83,16 +83,35 @@ final class MacdocIssue259BoxTickTests: XCTestCase {
         XCTAssertTrue(FormError.cannotTickBox(id, .ambiguous(boxes: 3, unticked: 2)).description.contains("3 個方框"))
     }
 
-    /// Entities, comments and CDATA shift the decoded positions; the right box is still ticked.
+    /// Entities, comments and CDATA shift the decoded positions; the right box
+    /// is still ticked and everything around it stays as written.
     func testTextNotWrittenPlainly() throws {
         let cases: [(String, String)] = [
-            ("&#9633; 是 &amp; □ 否", "□ 是 &amp; ■ 否"),
-            ("□ 是<!-- □ --> □ 否", "□ 是 ■ 否"),
-            ("<![CDATA[□ <是>]]> &#x25A1; 否", "□ &lt;是&gt; ■ 否"),
+            ("&#9633; 是 &amp; □ 否", "&#9633; 是 &amp; ■ 否"),
+            ("□ 是<!-- □ --> □ 否", "□ 是<!-- □ --> ■ 否"),
+            ("<![CDATA[□ <是> &#9633;]]><?x □?> &#x25A1;&#13; 否", "<![CDATA[□ <是> &#9633;]]><?x □?> ■&#13; 否"),
+            ("<![CDATA[□ & □]]>", "<![CDATA[□ & ■]]>"),
+            ("a &#13;□ &amp; é𝒳 &#9633;", "a &#13;□ &amp; é𝒳 ■"),
         ]
         for (source, expected) in cases {
-            let out = try tick("<w:r><w:t>\(source)</w:t></w:r>", [BoxTick(paragraphId: id, ordinal: 2)])
-            XCTAssertEqual(out, document("<w:r><w:t>\(expected)</w:t></w:r>"))
+            let content = "<w:r><w:t>\(source)</w:t></w:r>"
+            let index = try XMLTagIndex(content)
+            XCTAssertEqual(String(String.UnicodeScalarView(index.scalars(of: 1).map(\.scalar))), index.text(of: 1), source)
+            var editor = try XMLEditor(Array("<w:p w14:paraId=\"\(id)\">\(content)</w:p>".utf8))
+            try FormOperations.tickBoxes([.init(paragraphId: id, ordinal: 2)], editor: &editor)
+            XCTAssertEqual(TestXML.string(editor.bytes), "<w:p w14:paraId=\"\(id)\"><w:r><w:t>\(expected)</w:t></w:r></w:p>")
+        }
+    }
+
+    /// A box that a tracked change deleted or moved away is not the paragraph's any more.
+    func testBoxesDeletedByATrackedChangeDoNotCount() throws {
+        for gone in ["<w:del w:id=\"1\">\(sym("F06F"))</w:del>", "<w:moveFrom w:id=\"1\">\(TestXML.run("□ a"))</w:moveFrom>"] {
+            let alone = TestXML.document(TestXML.paragraph(id, gone + TestXML.run("x")))
+            XCTAssertEqual(try FormClassifier.classify(documentXML: alone, numberingXML: nil).map(\.kind), [.body], gone)
+            assertRefused(gone + TestXML.run("x"), nil, .noBox)
+            let live = "<w:ins w:id=\"2\">\(sym("F06F"))</w:ins>"
+            XCTAssertEqual(try tick(gone + live, [BoxTick(paragraphId: id, ordinal: 1)]),
+                           document(gone + live.replacingOccurrences(of: "F06F", with: "F0FE")), gone)
         }
     }
 

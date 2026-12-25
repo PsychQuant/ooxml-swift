@@ -40,33 +40,62 @@ enum FormRanges {
         let range: Range<Int>
     }
 
-    /// Every pairing decision is taken against the union of all ranges the
-    /// command deletes (macdoc#253 verify R1): naming every paragraph of a field, or
+    /// Everything one command deletes. Every pairing decision is taken against
+    /// this union (macdoc#253 verify R1): naming every paragraph of a field, or
     /// both halves of a bookmark, deletes them together instead of each
     /// paragraph being judged as if the others stayed.
-    private static func inAny(_ offset: Int, _ ranges: [Range<Int>]) -> Bool {
-        ranges.contains { $0.contains(offset) }
+    struct DeletedRanges {
+        /// Sorted, and disjoint: ranges that overlap or touch are joined.
+        private let merged: [Range<Int>]
+
+        init(_ ranges: [Range<Int>]) {
+            var out: [Range<Int>] = []
+            for range in ranges.sorted(by: { $0.lowerBound < $1.lowerBound }) where !range.isEmpty {
+                if let last = out.last, range.lowerBound <= last.upperBound {
+                    out[out.count - 1] = last.lowerBound..<max(last.upperBound, range.upperBound)
+                } else {
+                    out.append(range)
+                }
+            }
+            merged = out
+        }
+
+        func contains(_ offset: Int) -> Bool {
+            let next = merged.partitioningIndex { $0.lowerBound > offset }
+            return next > 0 && merged[next - 1].contains(offset)
+        }
     }
 
-    /// Range markers inside `span` that must survive the deletion, in document
-    /// order: those whose partner lies outside every deleted range, and those
-    /// with no partner in the part (including a marker without `w:id`).
-    static func keptMarkers(in span: Range<Int>, deleted: [Range<Int>], index: XMLTagIndex) -> [Int] {
-        var positions: [Key: [Int]] = [:]
-        var inside: [(element: Int, key: Key?)] = []
-        // Only the marker elements are walked, from the index's name table (macdoc#252).
-        for i in index.elements(namedAnyOf: pairedMarkers.keys) {
-            let tag = index.tags[i]
-            guard let marker = pairedMarkers[tag.name] else { continue }
-            let key = index.attribute("w:id", of: i).map { Key(kind: marker.kind, id: $0, isStart: marker.isStart) }
-            if let key { positions[key, default: []].append(tag.start) }
-            if span.contains(tag.start) { inside.append((i, key)) }
+    /// The part's range markers, read once for a whole deletion instead of
+    /// once for every paragraph that goes (macdoc#265).
+    struct MarkerTable {
+        /// In document order. `key` is nil for a marker without `w:id`.
+        private var markers: [(element: Int, start: Int, key: Key?)] = []
+        private var positions: [Key: [Int]] = [:]
+
+        init(index: XMLTagIndex) {
+            CostProbe.counts?.markerTables += 1
+            for i in index.elements(namedAnyOf: pairedMarkers.keys) {
+                let tag = index.tags[i]
+                guard let marker = pairedMarkers[tag.name] else { continue }
+                let key = index.attribute("w:id", of: i).map { Key(kind: marker.kind, id: $0, isStart: marker.isStart) }
+                if let key { positions[key, default: []].append(tag.start) }
+                markers.append((i, tag.start, key))
+            }
         }
-        return inside.filter { entry in
-            guard let key = entry.key else { return true }
-            let partners = positions[Key(kind: key.kind, id: key.id, isStart: !key.isStart)] ?? []
-            return !partners.contains { inAny($0, deleted) }
-        }.map(\.element)
+
+        /// Range markers inside `span` that must survive the deletion, in
+        /// document order: those whose partner lies outside every deleted
+        /// range, and those with no partner in the part (including a marker
+        /// without `w:id`).
+        func kept(in span: Range<Int>, deleted: DeletedRanges) -> [Int] {
+            let first = markers.partitioningIndex { $0.start >= span.lowerBound }
+            return markers[first...].prefix { $0.start < span.upperBound }.filter { marker in
+                guard let key = marker.key else { return true }
+                let partners = positions[Key(kind: key.kind, id: key.id, isStart: !key.isStart)] ?? []
+                return !partners.contains { deleted.contains($0) }
+            }.map(\.element)
+        }
     }
 
     /// The kept markers of `span`, serialized in document order for placement
@@ -74,8 +103,9 @@ enum FormRanges {
     /// marker must keep the namespace each of its prefixes had where it was, so
     /// a binding is declared on the marker whenever the destination would
     /// resolve that prefix differently or not at all (macdoc#253 verify R1, R2).
-    static func keptMarkerXML(in span: Range<Int>, deleted: [Range<Int>], destination: Int?, index: XMLTagIndex) -> String {
-        keptMarkers(in: span, deleted: deleted, index: index)
+    static func keptMarkerXML(in span: Range<Int>, deleted: DeletedRanges, markers: MarkerTable, destination: Int?,
+                              index: XMLTagIndex) -> String {
+        markers.kept(in: span, deleted: deleted)
             .map { serialize($0, under: destination, index: index) }.joined()
     }
 
@@ -224,7 +254,7 @@ enum FormRanges {
     /// separator alone may not (macdoc#253 verify R1). A field missing its `end` is
     /// already broken and is ignored.
     static func fieldSplit(_ spans: [DeletionSpan], index: XMLTagIndex) -> String? {
-        let ranges = spans.map(\.range)
+        let deleted = DeletedRanges(spans.map(\.range))
         var open: [[Int]] = []
         for i in index.elements(named: "w:fldChar") {
             let tag = index.tags[i]
@@ -236,8 +266,8 @@ enum FormRanges {
             case "end":
                 guard var parts = open.popLast() else { continue }
                 parts.append(tag.start)
-                let deleted = parts.filter { inAny($0, ranges) }
-                if !deleted.isEmpty && deleted.count < parts.count { return owner(of: deleted[0], in: spans) }
+                let gone = parts.filter { deleted.contains($0) }
+                if !gone.isEmpty && gone.count < parts.count { return owner(of: gone[0], in: spans) }
             default:
                 continue
             }
@@ -248,20 +278,66 @@ enum FormRanges {
     /// The span holding a `w:commentReference` whose comment keeps a
     /// `w:commentRangeStart` or `w:commentRangeEnd` outside every deleted range.
     static func commentOrphan(_ spans: [DeletionSpan], index: XMLTagIndex) -> String? {
-        let ranges = spans.map(\.range)
+        let deleted = DeletedRanges(spans.map(\.range))
         var rangeKept: Set<String> = []
         var references: [(id: String, offset: Int)] = []
         for i in index.elements(namedAnyOf: ["w:commentRangeStart", "w:commentRangeEnd", "w:commentReference"]) {
             let tag = index.tags[i]
             switch tag.name {
             case "w:commentRangeStart", "w:commentRangeEnd":
-                if !inAny(tag.start, ranges), let id = index.attribute("w:id", of: i) { rangeKept.insert(id) }
+                if !deleted.contains(tag.start), let id = index.attribute("w:id", of: i) { rangeKept.insert(id) }
             case "w:commentReference":
-                if inAny(tag.start, ranges), let id = index.attribute("w:id", of: i) { references.append((id, tag.start)) }
+                if deleted.contains(tag.start), let id = index.attribute("w:id", of: i) { references.append((id, tag.start)) }
             default:
                 continue
             }
         }
         return references.first { rangeKept.contains($0.id) }.flatMap { owner(of: $0.offset, in: spans) }
+    }
+
+    /// What the main part holds of each comment.
+    struct CommentAnchors {
+        /// Ids in the order they first appear.
+        var ids: [String] = []
+        var ranged: Set<String> = []
+        var referenced: Set<String> = []
+    }
+
+    static func commentAnchors(in index: XMLTagIndex) -> CommentAnchors {
+        var out = CommentAnchors()
+        for i in index.elements(namedAnyOf: ["w:commentRangeStart", "w:commentRangeEnd", "w:commentReference"]) {
+            guard let id = index.attribute("w:id", of: i) else { continue }
+            if !out.ranged.contains(id), !out.referenced.contains(id) { out.ids.append(id) }
+            if index.tags[i].name == "w:commentReference" { out.referenced.insert(id) } else { out.ranged.insert(id) }
+        }
+        return out
+    }
+
+    /// The comments a deletion left without any anchor, and those it left with
+    /// a reference but no range (macdoc#262).
+    static func commentLosses(from before: CommentAnchors, to after: CommentAnchors)
+        -> (withoutAnchor: [String], withoutRange: [String]) {
+        (before.ids.filter { !after.ranged.contains($0) && !after.referenced.contains($0) },
+         before.ids.filter { before.ranged.contains($0) && !after.ranged.contains($0) && after.referenced.contains($0) })
+    }
+}
+
+extension RandomAccessCollection {
+    /// First position whose element satisfies `predicate`, where every element
+    /// before some position fails it and every one from there on satisfies it.
+    fileprivate func partitioningIndex(where predicate: (Element) -> Bool) -> Index {
+        var low = startIndex
+        var count = self.count
+        while count > 0 {
+            let half = count / 2
+            let middle = index(low, offsetBy: half)
+            if predicate(self[middle]) {
+                count = half
+            } else {
+                low = index(after: middle)
+                count -= half + 1
+            }
+        }
+        return low
     }
 }

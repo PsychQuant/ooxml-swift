@@ -11,7 +11,8 @@ public enum ParagraphKind: String, CaseIterable, Equatable {
     /// The paragraph's own `w:numPr` points at a numbering level whose text is a box glyph.
     case listCheckbox = "list-checkbox"
     /// The paragraph's own visible text contains a box glyph, or the paragraph
-    /// draws a box with one of `FormClassifier.boxSymbols` (macdoc#330).
+    /// draws one with a Wingdings symbol (macdoc#330). What a tracked change
+    /// deleted or moved away does not count.
     case checkboxLine = "checkbox-line"
     /// The paragraph sits inside a table cell.
     case tableField = "table-field"
@@ -130,10 +131,7 @@ public enum FormClassifier {
            containsBoxGlyph(levelText) {
             return .listCheckbox
         }
-        if containsBoxGlyph(ownText(of: p, in: index)) { return .checkboxLine }
-        if FormLocator.ownElements(named: "w:sym", of: p, in: index).contains(where: { boxSymbol($0, in: index) != nil }) {
-            return .checkboxLine
-        }
+        if !FormOperations.ownBoxes(of: p, in: index).isEmpty { return .checkboxLine }
         if enclosingCell(of: p, in: index) != nil { return .tableField }
         return .body
     }
