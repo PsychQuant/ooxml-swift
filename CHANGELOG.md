@@ -8,6 +8,21 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **`<w:rFonts>` 帶 `w:cs` 的文件可以升級成 typed 腳本，不再整份落 raw**（#260）：reverse 讀到 run 或段落標記的 `<w:rFonts>` 帶 `w:cs`（或 `w:cstheme`）時，原本以 `rFonts-attr` 放棄整個 `word/document.xml`。typed model 的 writer 設字型時寫出的正是四個屬性都有的 `<w:rFonts w:ascii=… w:hAnsi=… w:eastAsia=… w:cs=…/>`，所以 che-word-mcp 自己產生、只設過字型的文件，匯出的腳本只剩一行 JSON。
+  - `RunPayload` 新增三個選填欄位：`fontCs`（`w:cs`）、`fontCsTheme`（`w:cstheme`）、`fontAttributeOrder`（`<w:rFonts>` 屬性在來源裡的順序）。三者都放在 `init` 參數的最後、預設 `nil`，既有呼叫端不必改。
+  - 只加欄位不夠：typed writer 的屬性順序是 `ascii hAnsi eastAsia cs`，reducer 固定寫 `ascii eastAsia hAnsi …`（Word 的順序），重建後位元組不同，文件會改以 `byte-mismatch` 落 raw。所以 reverse 在來源順序與 reducer 的固定順序不同時，把來源順序記進 `fontAttributeOrder`，reducer 照這個順序寫回；順序相同時不記。
+  - reducer 的固定順序改為 `ascii eastAsia hAnsi cs hint asciiTheme eastAsiaTheme hAnsiTheme cstheme`：原有七個屬性的相對順序不變，`cs` 放在 `hAnsi` 之後（Word 的位置），`cstheme` 放在最後。不帶 `w:cs`、順序本來就相符的文件，payload、腳本與重建出的位元組都和以前相同；舊的腳本與 JSONL 沒有這三個 key，照常解碼。
+  - **反方向不相容**：帶這三個 key 的腳本與 JSONL，要用含這項變更的版本執行才不會遺失內容。3.22.0 以前的版本不認得這些 key、會直接略過而不報錯，寫出的文件少了 `w:cs`／`w:cstheme`，`<w:rFonts>` 的屬性順序也會改變；執行時帶 `verifyAgainst` 才會以位元組不符擋下。匯出與執行可能是不同版本的程式（macdoc 與 che-word-mcp 分開發布），兩邊都要更新。
+  - `fontAttributeOrder` 只決定順序：清單沒列到但有值的屬性仍會寫出（接在後面、依固定順序），清單裡沒有值的、不認得的、重複的名稱不產生任何屬性。
+  - **行為改變**：`<w:rFonts>` 屬性順序和 reducer 不同、但不帶 `w:cs` 的文件（例如 `ascii hAnsi eastAsia`），以前是 `byte-mismatch`，現在也會升級。
+  - 範圍：記錄的只有 `<w:rFonts>` 的屬性順序，`<w:rPr>` 子元素的順序仍須與 reducer 相同。九個屬性以外的 `<w:rFonts>` 屬性照舊以 `rFonts-attr` 落 raw。`appendParagraph` 的 op 快速路徑沒有改：帶 `rFonts.cs` 或 `rFonts.csTheme` 的 run 仍走 typed 路徑，寫出的位元組與以前相同。
+
+### Changed
+
+- **DocxForm：`rewriteDocument` 可指定讀取上限與暫存目錄前綴**（#240 的其中兩項）— `DocxPackage.rewriteDocument` 新增三個有預設值的參數：`limit` 與 `maxEntries` 原樣傳給 `read`（與 `read`／`readParts` 相同，預設仍是 512 MB 與 10,000 個 entry），路徑由模型提供的呼叫端可以收更低的上限；`stagingPrefix` 決定輸出檔旁那個私有暫存目錄的名稱前綴。預設前綴由 `.macdoc-form-` 改為 `.docx-form-`（`DocxPackage.defaultStagingPrefix`），不再帶單一呼叫端的名字。前綴為空、超過 64 個位元組、或含 `/`、`\`、控制字元（U+0000 到 U+001F、U+007F 到 U+009F，含 NUL）時，在讀寫任何東西之前就以 `writeFailed` 拒絕；其他檔案系統不接受的前綴（例如 APFS 不收未指派的字碼）要到建立暫存目錄時才會失敗，不留下任何輸出，訊息會指出是哪個前綴。`DocxPackageError.tooLarge` 的訊息改為寫出實際套用的上限：不是整數 MB 時改用 KB 或位元組（以前 2999 個位元組的上限會寫成 0 MB，1.5 MB 會寫成 1 MB），整數 MB 的訊息不變；`read` 與 `readParts` 的訊息相同。既有呼叫不需要改。訊息裡的 CLI 旗標名稱（#240 第一項）這次沒有動，要與 macdoc 的 CLI 測試一起調整。
+
 ### Fixed
 
 - **XML 空白的判定改成逐 Unicode scalar，不再漏掉 CRLF**（#256、#257）。Swift 把 CR LF 當成一個 `Character`，它不等於 `" "`、`"\t"`、`"\n"`、`"\r"` 中的任何一個，逐 `Character` 比對這四個會漏掉它（與 #163 同一個成因）。新增內部的 `Character.isXMLWhitespace`（U+0020、U+0009、U+000A、U+000D，逐 scalar），下列三處改用它：
@@ -15,10 +30,17 @@ All notable changes to ooxml-swift will be documented in this file.
   - `WhitespaceOverlay`：`<w:t`、`<w:delText` 後面直接接 CRLF 時現在被認成標籤名稱的邊界。以前這個元素不被計數，同一個 part 裡它之後的保留空白序號都錯位一格（#257）。
   - `BodySurgery.repairNamespaces`：開始標籤名稱後面是 CRLF 時，`xmlns:*` 宣告現在插在名稱後面。以前會越過 CRLF，插到後面第一個空格、`/` 或 `>` 的位置，那個位置可能在屬性值裡（#257）。
   - #257 列的其餘各項都在 `RawChannelSlotSurgery.swift`，以 #163 的改動為前提，這一版沒有處理。
-
 - **腳本重播失敗的訊息提到某個 op 時，改用腳本裡的 `op_id` 與行號指出它**（#261）。`scriptPipelineExecute` 重播腳本時，每個 op 用的是當次產生的編號，失敗訊息回報的就是那個編號：它不在腳本裡，而且每次執行都不同。現在訊息裡的編號換成腳本自己的參照：`// @op` 那一行有寫 `op_id` 時是 `op <op_id> (script line N)`，沒寫 `op_id` 或是 DSL 敘述（`Paragraph(…) { … }` 以開頭那一行為準）時是 `op at script line N`。同一個 `op_id` 在腳本裡出現兩次時，回報的是實際失敗那一行。訊息本身沒有提到 op 的失敗（例如 carry 的 part 路徑不安全、comment id 重複、undo／redo 找不到目標）維持原樣，沒有行號。
   - 重播本身不變：仍用當次產生的編號套用，所以由編號衍生的內容（例如註解段落的 `w14:paraId`）與之前相同。錯誤型別仍是 `EditError.operationLogFailure`，只有 `underlying` 的文字不同。
   - `ScriptImporter.parse(source:)` 的結果不變；行號來自新的內部函式 `parseWithOrigins(source:)`。
+- **`WordDSLSwift` 寫出的文字，頭尾有空白時 `<w:t>` 帶 `xml:space="preserve"`**（#259）。以前 DSL 建的 run 都不帶這個屬性，Word 會把 `<w:t>` 頭尾的空白去掉，所以段落裡格式不同的文字相鄰時（一般字接斜體、斜體接超連結）交界處的空格不見，字黏在一起。
+  - DSL 建 run 的每一處（一般段落、Tab／換行／書籤所在的段落、超連結、表格儲存格）現在依 typed serializer 的同一條規則（頭或尾是空白，或有連續兩個空白）設定 `RunPayload.preserveSpace`。
+  - **行為改變**：只有純文字、而文字符合上面那條規則的 DSL 段落（例如 `Paragraph { "  indented" }`、`Paragraph { "a  b" }`），op log 從一個 `appendParagraph(text:)` 變成 `appendParagraph(text: "")` 加一個只有一個 run 的 `setRuns`。這與 `ReverseExtractor` 對同一種 run 的寫法相同；`appendParagraph` 的 `text` 寫出的 `<w:t>` 沒有辦法帶屬性。不符合規則的段落（頭尾沒有空白，中間也沒有連續兩個空白）不變。空白的判定是 Swift 的 `Character.isWhitespace`。`setRuns` 以段落的 id 找段落，所以 id 是空字串、或與前面的段落重複時，仍用 `appendParagraph(text:)`：文字留在原來的段落，但沒有 `xml:space="preserve"`，頭尾的空白在 Word 裡一樣會被去掉。
+  - 匯出 script 時，slot 指定的段落如果內容由後面的 `setRuns` 寫入，改以 `// @slot` 綁定那個 `setRuns`，預設值是原本的文字。以前這種段落只要能寫成 DSL，slot 就綁在空的 `appendParagraph` 文字上，呼叫端給的值會被 `setRuns` 蓋掉而沒有錯誤；格式混排的段落原本就有這個問題。內容由 `setParagraphContent` 寫入的段落（有 Tab、換行、超連結、書籤）沒有單一的文字可以替換，現在指定 slot 會擲出 `slotDesignationFailure`，以前是默默忽略給的值。
+  - `mdocx` fixture 的 4 個對照檔（`02b-explicit-run-multi-format`、`04-mirrored-element-set`、`08-explicit-id-everywhere`、`12-hyperlink-url-anchor-mailto` 的 `.normalized.docx`）跟著更新；新舊之間只差 `word/document.xml` 裡多出來的 `xml:space="preserve"`。
+  - 還沒有涵蓋的：`ScriptImporter.parse`（`.mdocx` 原始碼不經編譯、直接解析成 op log 的路徑）對純文字段落仍然輸出 `appendParagraph(text:)`，頭尾的空白一樣會被 Word 去掉。改它會讓 `ScriptExporter` 匯出、再解析回來的 log 與原本不同，這次沒有動。
+  - 沒有改 `OperationReducer`：它也用在從既有檔案重建的路徑，在那裡自行推斷會讓重建結果與來源不再 byte-equal。
+  - `Run.needsXMLSpacePreserve` 的存取層級從 internal 改成 `package`，讓 `WordDSLSwift` 可以用同一條規則；沒有增加公開 API。
 
 ## [3.22.0] - 2026-11-10
 
