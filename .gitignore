@@ -13,3 +13,12 @@ xcuserdata/
 
 # macOS
 .DS_Store
+
+# Spectra app data
+.spectra/
+
+# IDD per-issue scratch
+.claude/
+
+# IDD parallel worktree isolation (idd-worktree.sh #167) — not tracked in main tree
+.claude/worktrees/

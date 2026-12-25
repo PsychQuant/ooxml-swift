@@ -24,6 +24,20 @@ public struct DocxWriter {
     /// leaves the original at `url` byte-preserved; the temp file is cleaned
     /// up via `defer`.
     public static func write(_ document: WordDocument, to url: URL) throws {
+        _ = try write(document, to: url, expectedDocxSHA256: nil)
+    }
+
+    /// Sync-aware atomic write. The generation check is intentionally made
+    /// after ZIP creation, temp-file write, and fsync — immediately before
+    /// the target rename — so almost all expensive work is outside the
+    /// compare-and-replace window. The optional hook is test-only injection
+    /// passed by value (no global mutable state).
+    internal static func write(
+        _ document: WordDocument,
+        to url: URL,
+        expectedDocxSHA256: String?,
+        immediatelyBeforeGenerationCheck: (() throws -> Void)? = nil
+    ) throws -> String {
         // Phase 1: compute new bytes BEFORE touching `url`. If serialization
         // throws here, the original at `url` is untouched.
         let data: Data
@@ -46,6 +60,20 @@ public struct DocxWriter {
         try handle.synchronize()
         try handle.close()
 
+        try immediatelyBeforeGenerationCheck?()
+        if WordLock.isLockedByWord(url) {
+            throw SyncError.fileLockedByWord(
+                lockURL: WordLock.lockFileURL(for: url))
+        }
+        if let expectedDocxSHA256 {
+            let actual = SidecarStore.sha256Hex(of: try Data(contentsOf: url))
+            guard actual == expectedDocxSHA256 else {
+                throw SyncError.externalGenerationChanged(
+                    expectedSHA256: expectedDocxSHA256,
+                    actualSHA256: actual)
+            }
+        }
+
         // POSIX `rename(2)` (same volume) or copy+delete fallback (cross-volume).
         // Atomic at the kernel level: external observers see either the original
         // bytes or the new bytes at `url`, never an intermediate state.
@@ -55,6 +83,10 @@ public struct DocxWriter {
             backupItemName: nil,
             options: []
         )
+        // Return the digest of the bytes we prepared and renamed. Re-reading
+        // the live URL here would let a post-rename external replacement be
+        // mistaken for this writer's generation by rollback code.
+        return SidecarStore.sha256Hex(of: data)
     }
 
     /// 將 WordDocument 壓縮成 in-memory .docx bytes（不落地）
@@ -74,6 +106,56 @@ public struct DocxWriter {
         return try ZipHelper.zipToData(tempDir)
     }
 
+    /// Materializes legacy typed mutations into lossless trees without
+    /// touching the document's preserved archive. Operation replay uses this
+    /// bridge only when a typed mutation made a previously loaded tree stale.
+    /// Overlay documents are staged from an isolated archive copy so package
+    /// metadata and unknown children follow the same preservation path as a
+    /// real save.
+    internal static func materializeTypedTrees(
+        _ document: WordDocument,
+        parts: Set<String>
+    ) throws -> [String: XmlTree] {
+        guard !parts.isEmpty else { return [:] }
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("che-word-mcp")
+            .appendingPathComponent("typed-tree-refresh-\(UUID().uuidString)")
+        let staging = root.appendingPathComponent("package")
+        try FileManager.default.createDirectory(
+            at: root, withIntermediateDirectories: true)
+        defer { ZipHelper.cleanup(root) }
+
+        let overlayMode = document.archiveTempDir != nil
+        if let archive = document.archiveTempDir {
+            try FileManager.default.copyItem(at: archive, to: staging)
+        } else {
+            try FileManager.default.createDirectory(
+                at: staging, withIntermediateDirectories: true)
+        }
+        try writeAllParts(document, to: staging, overlayMode: overlayMode)
+
+        var result: [String: XmlTree] = [:]
+        for part in parts {
+            guard isSafeRelativeOOXMLPath(part) else {
+                throw EditError.operationLogFailure(
+                    underlying: "unsafe typed part path: \(part)")
+            }
+            let fileURL = staging.appendingPathComponent(part)
+            guard FileManager.default.fileExists(atPath: fileURL.path) else {
+                continue // Binary/new absent parts have no XmlTree projection.
+            }
+            let data = try Data(contentsOf: fileURL)
+            let mustBeXML = document.xmlTrees[part] != nil
+                || part == "[Content_Types].xml"
+                || part.hasSuffix(".xml")
+                || part.hasSuffix(".rels")
+            if mustBeXML {
+                result[part] = try XmlTreeReader.parse(data)
+            }
+        }
+        return result
+    }
+
     /// 將 WordDocument 的所有 OOXML parts 寫到指定目錄（共享 pipeline）
     ///
     /// - Parameters:
@@ -81,13 +163,87 @@ public struct DocxWriter {
     ///     `ContentTypesOverlay` to preserve original Override entries for
     ///     unknown parts (theme, webSettings, etc.). When `false`, all
     ///     part XMLs are emitted from typed model only (scratch mode).
-    private static func writeAllParts(_ document: WordDocument, to tempDir: URL, overlayMode: Bool) throws {
+    /// PsychQuant/ooxml-swift#196: scans every location that serializes
+    /// tables — body, headers, footers, footnotes, endnotes — for a table
+    /// whose OWN nesting depth (`Table.measuredNestingDepth()`) exceeds
+    /// `Table.maxSerializationDepth`, and throws BEFORE any bytes are
+    /// written if one is found. Read-only; zero side effects either way.
+    ///
+    /// `Table.toXML(depth:)`'s own guard (added by #195) stays in place as
+    /// a last-resort defense against stack overflow — it silently
+    /// truncates the excess nesting rather than throwing, because by the
+    /// time it runs mid-serialization there is no way to fail loud without
+    /// leaving a half-written package. This scan is the loud version: it
+    /// runs first, reads only, and either refuses cleanly or lets the
+    /// write proceed exactly as before. Before this scan existed, a table
+    /// built past the limit produced a package that silently dropped the
+    /// excess nested tables while `DocxWriter.write` still reported
+    /// success — the exact silent-data-loss shape #196 exists to close.
+    ///
+    /// Only reachable via a table built directly through the public struct
+    /// API (`TableCell.nestedTables` is a plain array setter with no depth
+    /// validation of its own) or `resyncBodyFromDocumentTree()` (re-types
+    /// `Table(xmlNode:)` values straight from a live tree, bypassing
+    /// `parseTable` entirely) — `DocxReader.parseTable`'s own
+    /// `MAX_TABLE_NEST_DEPTH = 5` guard means anything read from disk
+    /// through the normal reader path can never arrive here already too
+    /// deep (5 < `Table.maxSerializationDepth` == 10).
+    ///
+    /// `word/comments.xml` is not scanned: `Comment.text` is a plain
+    /// `String` (see `Comment.swift`) — `CommentsCollection` has no
+    /// `[BodyChild]`/`Table` surface to walk, so it cannot carry a table at
+    /// any depth.
+    private static func validateTableNestingDepthBeforeWrite(_ document: WordDocument) throws {
+        var worstDepth = 0
+
+        func scanBodyChildren(_ children: [BodyChild]) {
+            for child in children {
+                switch child {
+                case .table(let table):
+                    worstDepth = max(worstDepth, table.measuredNestingDepth())
+                case .contentControl(_, let inner):
+                    scanBodyChildren(inner)
+                case .paragraph, .bookmarkMarker, .rawBlockElement:
+                    continue
+                }
+            }
+        }
+
+        scanBodyChildren(document.body.children)
+        for header in document.headers { scanBodyChildren(header.bodyChildren) }
+        for footer in document.footers { scanBodyChildren(footer.bodyChildren) }
+        for footnote in document.footnotes.footnotes { scanBodyChildren(footnote.bodyChildren) }
+        for endnote in document.endnotes.endnotes { scanBodyChildren(endnote.bodyChildren) }
+
+        guard worstDepth <= Table.maxSerializationDepth else {
+            throw WordError.nestedTooDeep(depth: worstDepth, max: Table.maxSerializationDepth)
+        }
+    }
+
+    private static func writeAllParts(_ source: WordDocument, to tempDir: URL, overlayMode: Bool) throws {
+        // PsychQuant/ooxml-swift#196: depth scan runs BEFORE anything else in
+        // this function — including `createDirectoryStructure` — so a
+        // document that would exceed `Table.maxSerializationDepth` is
+        // refused with zero filesystem side effects, not just zero written
+        // part bytes.
+        try validateTableNestingDepthBeforeWrite(source)
+
+        // Local materialization copy: parts emitted through the typed-writer
+        // bridge get their fresh tree written back here so every part that
+        // reaches the package comes out of serialize(xmlTrees[part]). The
+        // caller's document is unchanged (same staleness contract as 0.x).
+        var document = source
         try createDirectoryStructure(at: tempDir)
 
         let hasNumbering = !document.numbering.abstractNums.isEmpty
         let hasHeaders = !document.headers.isEmpty
         let hasFooters = !document.footers.isEmpty
         let dirty = document.modifiedParts
+        // v1.0 (word-aligned-state-sync task 6.2): every XML part emitted by
+        // a typed writer this save is re-treed at the end of this function —
+        // the bytes that reach the package always come out of
+        // XmlTreeWriter.serialize. Collect the paths as branches run.
+        var typedWrittenParts: [String] = []
 
         // v0.13.0+: in overlay mode every typed-part writer is gated by the
         // corresponding part path appearing in `dirty`. Scratch mode (no
@@ -103,50 +259,107 @@ public struct DocxWriter {
             || dirty.contains("word/_rels/document.xml.rels")
             || hasNewTypedRelationships(document)
 
+        // PsychQuant/macdoc#196: the shared pre-write relationship gate runs
+        // before the first part is written. The relationships this save
+        // starts from are, in the precedence the writes below apply: a
+        // refreshed live tree (written last), else the typed writer's output,
+        // else the archive's own file.
+        let relsPath = "word/_rels/document.xml.rels"
+        let relsTree = document.treeFreshParts.contains(relsPath) && (!overlayMode || dirty.contains(relsPath))
+            ? document.xmlTrees[relsPath] : nil
+        try source.validateRelationshipsBeforeWrite(rewritesRelationships: needsDocumentRels || relsTree != nil) {
+            if let relsTree { return try XmlTreeWriter.serialize(relsTree) }
+            if needsDocumentRels { return Data(try documentRelationshipsXML(document).utf8) }
+            guard let archive = document.archiveTempDir else { return nil }
+            let url = archive.appendingPathComponent(relsPath)
+            return FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
+        }
+
         if needsContentTypes {
             try writeContentTypes(to: tempDir, document: document, overlayMode: overlayMode)
+            typedWrittenParts.append(contentsOf: ["[Content_Types].xml"])
         }
         if !overlayMode {
             // Top-level _rels/.rels is read-only in overlay mode (preserved
             // verbatim from the source archive). Scratch mode emits a fresh one.
             try writeRelationships(to: tempDir)
+            typedWrittenParts.append(contentsOf: ["_rels/.rels"])
         }
         if needsDocumentRels {
             try writeDocumentRelationships(to: tempDir, document: document)
+            typedWrittenParts.append(contentsOf: ["word/_rels/document.xml.rels"])
         }
         if !overlayMode || dirty.contains("word/document.xml") {
-            try writeDocument(document, to: tempDir)
+            // v1.0 task 6.2/6.3: for reducer-refreshed parts the live tree
+            // IS the content source (unknown content the typed model can't
+            // represent lives there). Parts mutated through the legacy
+            // direct-typed surface re-emit via the typed writer + re-tree
+            // bridge (rawChildren keeps their unknown rPr children alive
+            // until that surface finishes migrating to ops).
+            if !document.treeFreshParts.contains("word/document.xml") {
+                try writeDocument(document, to: tempDir)
+                typedWrittenParts.append(contentsOf: ["word/document.xml"])
+            }
+            try finalizePartFromTree("word/document.xml", document: &document, tempDir: tempDir)
         }
         if !overlayMode || dirty.contains("word/styles.xml") {
-            try writeStyles(document.styles, latentStyles: document.latentStyles, to: tempDir)
+            if !document.treeFreshParts.contains("word/styles.xml") {
+                try writeStyles(document.styles, latentStyles: document.latentStyles, to: tempDir)
+                typedWrittenParts.append(contentsOf: ["word/styles.xml"])
+            }
+            try finalizePartFromTree("word/styles.xml", document: &document, tempDir: tempDir)
         }
         if !overlayMode || dirty.contains("word/settings.xml") {
-            try writeSettings(to: tempDir)
+            if !document.treeFreshParts.contains("word/settings.xml") {
+                try writeSettings(document, to: tempDir)
+                typedWrittenParts.append(contentsOf: ["word/settings.xml"])
+            }
+            try finalizePartFromTree("word/settings.xml", document: &document, tempDir: tempDir)
         }
         if !overlayMode || dirty.contains("word/fontTable.xml") {
             try writeFontTable(to: tempDir)
+            typedWrittenParts.append(contentsOf: ["word/fontTable.xml"])
         }
         if !overlayMode || dirty.contains("docProps/core.xml") {
-            try writeCoreProperties(document.properties, to: tempDir)
+            if !document.treeFreshParts.contains("docProps/core.xml") {
+                try writeCoreProperties(document.properties, fallback: document.timestampForUnsetProperties ?? Date(), to: tempDir)
+                typedWrittenParts.append(contentsOf: ["docProps/core.xml"])
+            }
+            try finalizePartFromTree("docProps/core.xml", document: &document, tempDir: tempDir)
         }
         if !overlayMode || dirty.contains("docProps/app.xml") {
             try writeAppProperties(to: tempDir)
+            typedWrittenParts.append(contentsOf: ["docProps/app.xml"])
         }
 
         if hasNumbering, !overlayMode || dirty.contains("word/numbering.xml") {
-            try writeNumbering(document.numbering, to: tempDir)
+            if !document.treeFreshParts.contains("word/numbering.xml") {
+                try writeNumbering(document.numbering, to: tempDir)
+                typedWrittenParts.append(contentsOf: ["word/numbering.xml"])
+            }
+            try finalizePartFromTree("word/numbering.xml", document: &document, tempDir: tempDir)
         }
         if hasHeaders {
             for header in document.headers {
                 if !overlayMode || dirty.contains("word/\(header.fileName)") {
-                    try writeHeader(header, to: tempDir)
+                    if !document.treeFreshParts.contains("word/\(header.fileName)") {
+                        try writeHeader(header, to: tempDir)
+                        typedWrittenParts.append(contentsOf: [
+                            "word/\(header.fileName)", "word/_rels/\(header.fileName).rels"])
+                    }
+                    try finalizePartFromTree("word/\(header.fileName)", document: &document, tempDir: tempDir)
                 }
             }
         }
         if hasFooters {
             for footer in document.footers {
                 if !overlayMode || dirty.contains("word/\(footer.fileName)") {
-                    try writeFooter(footer, to: tempDir)
+                    if !document.treeFreshParts.contains("word/\(footer.fileName)") {
+                        try writeFooter(footer, to: tempDir)
+                        typedWrittenParts.append(contentsOf: [
+                            "word/\(footer.fileName)", "word/_rels/\(footer.fileName).rels"])
+                    }
+                    try finalizePartFromTree("word/\(footer.fileName)", document: &document, tempDir: tempDir)
                 }
             }
         }
@@ -162,19 +375,93 @@ public struct DocxWriter {
         }
         if !document.comments.comments.isEmpty,
            !overlayMode || dirty.contains("word/comments.xml") {
-            try writeComments(document.comments, to: tempDir)
+            if !document.treeFreshParts.contains("word/comments.xml") {
+                try writeComments(document.comments, to: tempDir)
+                typedWrittenParts.append(contentsOf: ["word/comments.xml"])
+            }
+            try finalizePartFromTree("word/comments.xml", document: &document, tempDir: tempDir)
         }
         if let extXML = document.comments.toExtendedXML(),
            !overlayMode || dirty.contains("word/commentsExtended.xml") {
             try writeCommentsExtended(extXML, to: tempDir)
+            typedWrittenParts.append(contentsOf: ["word/commentsExtended.xml"])
         }
         if !document.footnotes.footnotes.isEmpty,
            !overlayMode || dirty.contains("word/footnotes.xml") {
-            try writeFootnotes(document.footnotes, to: tempDir)
+            if !document.treeFreshParts.contains("word/footnotes.xml") {
+                try writeFootnotes(document.footnotes, to: tempDir)
+                typedWrittenParts.append(contentsOf: ["word/footnotes.xml", "word/_rels/footnotes.xml.rels"])
+            }
+            try finalizePartFromTree("word/footnotes.xml", document: &document, tempDir: tempDir)
         }
         if !document.endnotes.endnotes.isEmpty,
            !overlayMode || dirty.contains("word/endnotes.xml") {
-            try writeEndnotes(document.endnotes, to: tempDir)
+            if !document.treeFreshParts.contains("word/endnotes.xml") {
+                try writeEndnotes(document.endnotes, to: tempDir)
+                typedWrittenParts.append(contentsOf: ["word/endnotes.xml", "word/_rels/endnotes.xml.rels"])
+            }
+            try finalizePartFromTree("word/endnotes.xml", document: &document, tempDir: tempDir)
+        }
+
+        try retreeXMLParts(typedWrittenParts, in: tempDir)
+
+        // v1.0.2 (7.6 verify P1): op-refreshed parts with NO typed-writer
+        // branch (customXml/*, theme, webSettings, …) would otherwise never
+        // reach the package. Idempotent for parts the branches above already
+        // emitted (same serialize output).
+        for part in document.treeFreshParts.sorted() {
+            guard !overlayMode || dirty.contains(part),
+                  let tree = document.xmlTrees[part] else { continue }
+            let fileURL = tempDir.appendingPathComponent(part)
+            try FileManager.default.createDirectory(
+                at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try XmlTreeWriter.serialize(tree).write(to: fileURL)
+        }
+        // Use the caller's freshness flags: the local typed-to-tree bridge
+        // above must not disguise a typed style edit as an authoritative op.
+        try source.writeFormattingParts(to: tempDir)
+    }
+
+    /// v1.0 — single-write-path finalization for one XML part. Call AFTER
+    /// the typed writer ran (for non-tree-fresh parts):
+    /// - tree-fresh part (reducer-refreshed): serialize the live tree,
+    ///   overwriting whatever the typed writer produced.
+    /// - otherwise: MATERIALIZE the typed writer's file back into the tree
+    ///   (parse -> xmlTrees[part] -> mark fresh) and re-emit from the tree.
+    /// Either way the bytes that reach the package come out of
+    /// XmlTreeWriter.serialize and the local document copy's tree matches
+    /// what was written.
+    private static func finalizePartFromTree(
+        _ part: String, document: inout WordDocument, tempDir: URL
+    ) throws {
+        let fileURL = tempDir.appendingPathComponent(part)
+        if document.treeFreshParts.contains(part), let tree = document.xmlTrees[part] {
+            try FileManager.default.createDirectory(
+                at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try XmlTreeWriter.serialize(tree).write(to: fileURL)
+            return
+        }
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+        let bytes = try Data(contentsOf: fileURL)
+        let tree = try XmlTreeReader.parse(bytes)
+        document.xmlTrees[part] = tree
+        document.treeFreshParts.insert(part)
+        try XmlTreeWriter.serialize(tree).write(to: fileURL)
+    }
+
+    /// v1.0 task 6.2 — the tree is the ONLY write path. Every XML part a
+    /// typed writer produced this save is round-tripped bytes -> XmlTree ->
+    /// serialize before packaging, so the package bytes always come out of
+    /// `XmlTreeWriter.serialize` (typed writers are materializers, not disk
+    /// writers). Preserved (non-dirty) parts are never touched — verbatim
+    /// preservation stays byte-exact.
+    private static func retreeXMLParts(_ parts: [String], in tempDir: URL) throws {
+        for part in Set(parts) {
+            let fileURL = tempDir.appendingPathComponent(part)
+            guard FileManager.default.fileExists(atPath: fileURL.path) else { continue }
+            let bytes = try Data(contentsOf: fileURL)
+            let tree = try XmlTreeReader.parse(bytes)
+            try XmlTreeWriter.serialize(tree).write(to: fileURL)
         }
     }
 
@@ -211,25 +498,37 @@ public struct DocxWriter {
     /// True when the typed model has relationships not declared in the source
     /// archive's `word/_rels/document.xml.rels` — used to gate
     /// `writeDocumentRelationships` in overlay mode.
+    ///
+    /// PsychQuant/ooxml-swift#142: this used to be a raw substring search
+    /// (`originalRels.contains("Id=\"\(id)\"")`), which a commented-out decoy
+    /// declaration (`<!-- Id="rId9" -->`) satisfies without there being any
+    /// real relationship — the rels part was then never rewritten and the
+    /// new relationship silently never got declared (macdoc#175's failure
+    /// shape). Membership is now checked against `PackageInspector.scanRels`'s
+    /// decoded id set, the same XML-parser-based scan `documentRelationshipsXML`
+    /// already trusts elsewhere in this file — comments/CDATA are structure,
+    /// not text, to it, and an entity-escaped id (`rId&#57;`) decodes before
+    /// comparison instead of needing to match byte-for-byte.
     private static func hasNewTypedRelationships(_ document: WordDocument) -> Bool {
         guard let tempDir = document.archiveTempDir else { return false }
-        let originalRels: String
-        do {
-            originalRels = try String(contentsOf: tempDir.appendingPathComponent("word/_rels/document.xml.rels"), encoding: .utf8)
-        } catch {
+        let relsURL = tempDir.appendingPathComponent("word/_rels/document.xml.rels")
+        guard let originalRelsData = try? Data(contentsOf: relsURL) else {
             return true  // No source rels — emit fresh
         }
-        for header in document.headers where !originalRels.contains("Id=\"\(header.id)\"") {
+        let scan = PackageInspector.scanRels(originalRelsData, part: "word/_rels/document.xml.rels")
+        guard scan.parsed else { return true }  // let the stricter checks downstream name the exact reason
+        let declaredIds = Set(scan.allIds)
+        for header in document.headers where !declaredIds.contains(header.id) {
             return true
         }
-        for footer in document.footers where !originalRels.contains("Id=\"\(footer.id)\"") {
+        for footer in document.footers where !declaredIds.contains(footer.id) {
             return true
         }
-        for image in document.images where !originalRels.contains("Id=\"\(image.id)\"") {
+        for image in document.images where !declaredIds.contains(image.id) {
             return true
         }
         for hyperlinkRef in document.hyperlinkReferences
-        where !originalRels.contains("Id=\"\(hyperlinkRef.relationshipId)\"") {
+        where !declaredIds.contains(hyperlinkRef.relationshipId) {
             return true
         }
         return false
@@ -473,29 +772,364 @@ public struct DocxWriter {
         EndnotesCollection.relationshipType,
     ]
 
+    /// One `Id` attribute of one `<Relationship …>` start tag, with the facts
+    /// the text scan (`RelationshipsOverlay`, #142) trips over.
+    struct RelationshipIdOccurrence: Equatable {
+        var spelling: String            // the value between the quotes, verbatim
+        var quote: String               // `"` or `'`
+        var decoded: String             // what the XML parser delivers
+        var whitespaceAroundEquals: Bool
+        var selfClosing: Bool
+        var greaterThanInsideAValue: Bool   // a `>` inside an attribute value ends the text scan's tag early
+        var unreadableSiblingAttribute: String?   // another attribute of the tag spelled in a form the text scan cannot read (single-quoted / spaced)
+    }
+
+    /// The first attribute in `tagText` (an attribute-text fragment of the
+    /// tag) whose spelling the text scan cannot read (`Name='v'`, `Name = "v"`),
+    /// or nil — found by walking the fragment attribute by attribute, the same
+    /// way the text scan does, so an `a='b'` inside another attribute's VALUE
+    /// is never named (verify R9 logic: a regex over the raw text named it).
+    /// Only the four attributes the merge actually reads can make it skip a
+    /// tag, so only those may be named as the cause. Naming any unreadable
+    /// attribute named a bystander and attached a false "so it skips the whole
+    /// tag" to it: `xmlns:foo='urn:x'` on its own saves fine, and a user who
+    /// followed that message would fix it and get the same refusal again
+    /// (verify R11 DA N-DA11-3, logic N-L11C-1).
+    static func firstUnreadableAttribute(in tagText: String) -> String? {
+        guard let tokens = RelationshipsOverlay.tokenize(tagText) else { return nil }
+        return tokens.first { !$0.readable && RelationshipsOverlay.gatedAttributeNames.contains($0.name) }?.name
+    }
+
+    /// Why the relationship merge's text scan (`RelationshipsOverlay.rawIds`,
+    /// #142) did not see a relationship the XML parser did: the facts about the
+    /// tag that declares it, looked up by the parsed id.
+    ///
+    /// Only the `Id` attribute of a `<Relationship …>` start tag is read —
+    /// whitespace before `Id` (so `data-Id` / `foo.Id` / `r:Id` are other
+    /// attributes), and every attribute VALUE before and after it is skipped
+    /// as a quoted string, so an `Id='…'` written inside a `Target` value is
+    /// data, not an attribute (verify R7 codex R7-2/R7-7, logic N-L3-R7).
+    /// Nothing else in the text is ever consulted for a cause. Comments, CDATA
+    /// and processing instructions cannot be in the text this is asked about:
+    /// the structural gate refused them first; a DTD, the reader refused.
+    /// Computed ONCE per rels: each distinct spelling decoded once with the
+    /// quote it was written with; a spelling without a reference is decoded
+    /// without a parser (attribute whitespace normalization is the only change
+    /// possible); parser decodes stop at `decodeBudget` and a spelling past
+    /// 4 KB is not decoded (verify R7: "past the cap nothing is computed" must
+    /// hold for the map too); the scan stops as soon as every id in `wanted`
+    /// has an occurrence. Membership per id is a set: k spellings of one id
+    /// cost k, not k² (codex R7-2).
+    static let decodeBudget = 200
+    static let relationshipIdRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"<Relationship(?=[\s/>])((?:"[^"]*"|'[^']*'|[^>"'])*?)\sId(\s*)=(\s*)(["'])(.*?)\4((?:"[^"]*"|'[^']*'|[^>"'])*?)(/?)>"#,
+        options: [.dotMatchesLineSeparators])
+
+    static func relationshipIdOccurrences(inRaw raw: String, wanted: Set<String>? = nil) -> [String: [RelationshipIdOccurrence]] {
+        guard let regex = relationshipIdRegex else { return [:] }
+        let ns = raw as NSString
+        var decodedBySpelling: [String: String?] = [:]
+        var result: [String: [RelationshipIdOccurrence]] = [:], seen: [String: Set<String>] = [:]
+        var decodesLeft = decodeBudget, remaining = wanted
+        for m in regex.matches(in: raw, range: NSRange(location: 0, length: ns.length)) {
+            if let remaining, remaining.isEmpty { break }
+            let quote = ns.substring(with: m.range(at: 4)), spelling = ns.substring(with: m.range(at: 5))
+            let key = quote + spelling
+            let decoded: String?
+            if let cached = decodedBySpelling[key] { decoded = cached }
+            else if !spelling.contains("&") { decoded = normalizedAttributeWhitespace(spelling); decodedBySpelling[key] = decoded }
+            else if spelling.utf8.count > 4096 || decodesLeft == 0 { decoded = nil; decodedBySpelling[key] = nil }
+            else { decodesLeft -= 1; decoded = decodedAttributeValue(spelling, quote: quote); decodedBySpelling[key] = decoded }
+            guard let decoded else { continue }
+            if let wanted, !wanted.contains(decoded) { continue }
+            let before = ns.substring(with: m.range(at: 1)), after = ns.substring(with: m.range(at: 6))
+            let occurrence = RelationshipIdOccurrence(
+                spelling: spelling, quote: quote, decoded: decoded,
+                whitespaceAroundEquals: m.range(at: 2).length > 0 || m.range(at: 3).length > 0,
+                selfClosing: m.range(at: 7).length > 0,
+                greaterThanInsideAValue: before.contains(">") || after.contains(">"),
+                unreadableSiblingAttribute: firstUnreadableAttribute(in: before) ?? firstUnreadableAttribute(in: after))
+            if seen[decoded, default: []].insert(key).inserted { result[decoded, default: []].append(occurrence) }
+            remaining?.remove(decoded)
+        }
+        return result
+    }
+
+    /// The spellings a text scan cannot read (they differ from what the parser
+    /// delivers), by decoded id — the view the tests pin.
+    static func rawSpellingsByDecodedId(inRaw raw: String, wanted: Set<String>? = nil) -> [String: [String]] {
+        relationshipIdOccurrences(inRaw: raw, wanted: wanted).compactMapValues { occurrences in
+            let differing = occurrences.filter { $0.spelling != $0.decoded }.map(\.spelling)
+            return differing.isEmpty ? nil : differing
+        }
+    }
+
+    /// Attribute-value normalization (XML 1.0 §3.3.3) for a value with no
+    /// reference: each TAB, LF, CR becomes a space.
+    static func normalizedAttributeWhitespace(_ raw: String) -> String {
+        String(raw.map { $0 == "\t" || $0 == "\n" || $0 == "\r" || $0 == "\r\n" ? " " : $0 })
+    }
+
+    /// What an XML parser delivers for the attribute value `raw` (the value
+    /// between the quotes, verbatim, written with `quote`) — the same libxml2
+    /// the reader uses. A DTD-declared entity cannot occur: the reader refuses
+    /// any part with a DTD before this is asked.
+    static func decodedAttributeValue(_ raw: String, quote: String = "\"") -> String? {
+        final class Grab: NSObject, XMLParserDelegate {
+            var value: String?
+            func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String]) { value = attributes["a"] }
+        }
+        let grab = Grab()
+        let parser = XMLParser(data: Data(("<x a=" + quote + raw + quote + "/>").utf8))
+        parser.delegate = grab
+        parser.shouldResolveExternalEntities = false
+        return parser.parse() ? grab.value : nil
+    }
+
+    /// A raw spelling or a decoded id as it may appear in an error message —
+    /// `ZipHelper.displayName`'s discipline (control characters, U+2028/2029,
+    /// zero-width and bidi controls escaped; 120 scalars; 480 rendered chars).
+    /// A decoded id can carry a newline (`&#10;`), so ids are text too
+    /// (verify R9 security N-S9-1).
+    static func displaySpelling(_ spelling: String) -> String { ZipHelper.displayName(spelling) }
+
+    /// The cause, derived from the tag that declares `id` and from nothing
+    /// else in the file (verify R7 logic N-L3-R7: a per-id scan of the whole
+    /// text let an `Id='…'` inside another attribute's value stand in for the
+    /// real cause).
+    static func relsSpellingCause(forParsedId id: String, occurrences: [String: [RelationshipIdOccurrence]]) -> String {
+        guard let occurrence = occurrences[id]?.first else { return "a spelling the text scan does not recognise" }
+        if occurrence.spelling.contains("&") { return "written with a character or entity reference (`\(displaySpelling(occurrence.spelling))` in the file)" }
+        if occurrence.spelling != occurrence.decoded { return "written with whitespace the parser normalizes (`\(displaySpelling(occurrence.spelling))` in the file)" }
+        if occurrence.quote == "'" { return "single-quoted attribute values" }
+        if occurrence.whitespaceAroundEquals { return "whitespace around `=`" }
+        if !occurrence.selfClosing { return "the <Relationship> element is not self-closing (`…></Relationship>`)" }
+        if occurrence.greaterThanInsideAValue { return "an attribute value containing `>`, which ends the text scan's tag early" }
+        if let sibling = occurrence.unreadableSiblingAttribute { return "the tag's `\(displaySpelling(sibling))` attribute is single-quoted or spaced, which the text scan cannot read, so it skips the whole tag" }   // the name is attacker text too (verify R10 security N-S10-1)
+        return "a spelling the text scan does not recognise"
+    }
+
     private static func writeDocumentRelationships(to baseURL: URL, document: WordDocument) throws {
+        let xml = try documentRelationshipsXML(document)
+        let url = baseURL.appendingPathComponent("word/_rels/document.xml.rels")
+        try xml.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    /// The `word/_rels/document.xml.rels` the typed writer would emit for
+    /// `document`, computed without writing (the pre-write relationship gate
+    /// validates it before any part is written — PsychQuant/macdoc#196).
+    private static func documentRelationshipsXML(_ document: WordDocument) throws -> String {
         let originalRelsXML: String
+        var originalRelsExists = false
         if let archiveTempDir = document.archiveTempDir {
             let url = archiveTempDir.appendingPathComponent("word/_rels/document.xml.rels")
-            originalRelsXML = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            originalRelsExists = FileManager.default.fileExists(atPath: url.path)
+            if originalRelsExists {
+                // A rels file that exists but cannot be read as UTF-8 must not
+                // quietly become "no rels": that is scratch mode, which drops
+                // every relationship the typed model does not manage (#139).
+                guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+                    throw WordError.invalidDocx("the package's word/_rels/document.xml.rels is not readable as UTF-8; refusing to serialize rather than drop its relationships (PsychQuant/ooxml-swift#139).")
+                }
+                originalRelsXML = text
+            } else {
+                originalRelsXML = ""
+            }
         } else {
             originalRelsXML = ""
         }
 
+        // Read the original rels with the inspector's parser, not the overlay's
+        // regex: `rId9` and `rId&#57;` are one id once decoded (#137), and the
+        // decoded form is what the reader — and therefore the model — holds.
+        // Computed BEFORE slot resolution below (#83/#140/#149) so every id the
+        // package already uses — not just the ones the typed model itself
+        // claims — is known before any fixed-identity id is chosen.
+        let originalScan = PackageInspector.scanRels(Data(originalRelsXML.utf8), part: "word/_rels/document.xml.rels")
+        let originalDescriptors: [(id: String, type: String, target: String, targetMode: String?)] =
+            originalRelsExists
+                ? PackageInspector.scanRelsDescriptors(Data(originalRelsXML.utf8), part: "word/_rels/document.xml.rels").descriptors
+                : []
+
         // Build allocator for newly-needed rIds (comments/footnotes/endnotes
-        // when typed model has them but original rels doesn't).
-        var typedReservedIds: [String] = ["rId1", "rId2", "rId3"]
-        if !document.numbering.abstractNums.isEmpty { typedReservedIds.append("rId4") }
-        for header in document.headers { typedReservedIds.append(header.id) }
-        for footer in document.footers { typedReservedIds.append(footer.id) }
-        for image in document.images { typedReservedIds.append(image.id) }
-        for hyperlinkRef in document.hyperlinkReferences { typedReservedIds.append(hyperlinkRef.relationshipId) }
+        // when typed model has them but original rels doesn't), reserving
+        // every id the package or the typed model already uses.
+        var reservedIds = Set(originalScan.allIds)
+        for header in document.headers { reservedIds.insert(header.id) }
+        for footer in document.footers { reservedIds.insert(footer.id) }
+        for image in document.images { reservedIds.insert(image.id) }
+        for hyperlinkRef in document.hyperlinkReferences { reservedIds.insert(hyperlinkRef.relationshipId) }
         let allocator = RelationshipIdAllocator(
             originalRelsXML: originalRelsXML,
-            additionalReservedIds: typedReservedIds
+            additionalReservedIds: Array(reservedIds)
         )
 
-        let typedRels = buildTypedRelationships(document: document, allocator: allocator)
+        // #83 / #140 / #149: the writer's four fixed-identity parts (styles /
+        // settings / fontTable / numbering-when-present) used to hardcode
+        // rId1..rId4 regardless of what the SOURCE package actually used —
+        // #83's own suggested fix. Prefer the source's own relationship for
+        // that managed TYPE (matched by `Type`, never assumed by id — a
+        // python-docx-authored document numbers these differently and #83
+        // reported styles/numbering silently dropped or remapped as a
+        // result); fall back to the historical literal only when nothing
+        // else already claims it; allocate a fresh id only on an actual
+        // collision (#140's image-at-rId1 repro, and its second comment's
+        // insert-image-then-create-numbering repro; #149's fontTable
+        // colliding with an unmanaged original relationship at its
+        // historical slot). None of these four types is ever referenced by
+        // id from `word/document.xml` (Word finds each by relationship
+        // Type), so renumbering one changes nothing else.
+        func resolveFixedSlot(type: String, literalDefault: String, defaultTarget: String) -> RelationshipDescriptor {
+            if let found = originalDescriptors.first(where: { $0.type == type }) {
+                reservedIds.insert(found.id)
+                allocator.reserve(found.id)
+                return RelationshipDescriptor(id: found.id, type: type, target: found.target, targetMode: found.targetMode)
+            }
+            let id = reservedIds.contains(literalDefault) ? allocator.allocate() : literalDefault
+            reservedIds.insert(id)
+            allocator.reserve(id)
+            return RelationshipDescriptor(id: id, type: type, target: defaultTarget, targetMode: nil)
+        }
+        let stylesRel = resolveFixedSlot(type: RelationshipType.styles.rawValue, literalDefault: "rId1", defaultTarget: "styles.xml")
+        let settingsRel = resolveFixedSlot(type: RelationshipType.settings.rawValue, literalDefault: "rId2", defaultTarget: "settings.xml")
+        let fontTableRel = resolveFixedSlot(type: RelationshipType.fontTable.rawValue, literalDefault: "rId3", defaultTarget: "fontTable.xml")
+        let numberingRel: RelationshipDescriptor? = document.numbering.abstractNums.isEmpty ? nil :
+            resolveFixedSlot(type: RelationshipType.numbering.rawValue, literalDefault: "rId4", defaultTarget: "numbering.xml")
+
+        let typedRels = buildTypedRelationships(
+            document: document, allocator: allocator,
+            stylesRel: stylesRel, settingsRel: settingsRel, fontTableRel: fontTableRel, numberingRel: numberingRel
+        )
+
+        // #139: OPC scopes relationship ids per part, so `word/_rels/document.xml.rels`
+        // may not declare one twice. Refuse loudly instead of emitting a package
+        // whose duplicate silently loses a relationship — and instead of the
+        // trap `RelationshipsOverlay.merge` used to hit. This is now a defensive
+        // backstop rather than the common case: slot resolution above already
+        // avoids the id a legitimate document is using for something else, so
+        // reaching this with a slot collision means the SAME id is independently
+        // claimed by two different typed-model entries (e.g. two images) or by
+        // a pathological direct mutation of the model — not by an ordinary edit.
+        var seenRelIds = Set<String>(), flaggedRelIds = Set<String>(), duplicateRelIds: [String] = []
+        for rel in typedRels where !seenRelIds.insert(rel.id).inserted && flaggedRelIds.insert(rel.id).inserted {
+            duplicateRelIds.append(rel.id)
+        }
+        // Which of the two it is decides whose fault the message names (verify
+        // R3 B17): an id the model itself carries twice is the document's;
+        // any other duplicate can only be a model id meeting a writer slot.
+        // The two causes are not exclusive: two images both using rId1 are a
+        // model duplicate AND a slot collision, and both are reported.
+        let fixedSlotIds = Set([stylesRel, settingsRel, fontTableRel].map(\.id) + (numberingRel.map { [$0.id] } ?? []))
+        var modelIds: [String] = []
+        for header in document.headers { modelIds.append(header.id) }
+        for footer in document.footers { modelIds.append(footer.id) }
+        for image in document.images { modelIds.append(image.id) }
+        for hyperlinkRef in document.hyperlinkReferences { modelIds.append(hyperlinkRef.relationshipId) }
+        var seenModelIds = Set<String>(), modelDuplicateIds = Set<String>()
+        for id in modelIds where !seenModelIds.insert(id).inserted { modelDuplicateIds.insert(id) }
+        let slotCollisionIds = Set(modelIds).intersection(fixedSlotIds)
+        if originalRelsExists && !originalScan.parsed {
+            // The merge below is a regex over these bytes; a package whose rels
+            // the strict scan cannot read is one the merge cannot be trusted on.
+            throw WordError.invalidDocx(
+                "the package's word/_rels/document.xml.rels could not be scanned (not well-formed, not UTF-8, or refused by the inspector's pre-check); "
+                + "refusing to merge relationships into it (PsychQuant/ooxml-swift#139).")
+        }
+        let originalDuplicates = originalScan.duplicateIds
+        if !originalDuplicates.isEmpty {
+            throw WordError.invalidDocx(
+                "the package's word/_rels/document.xml.rels declares \(originalDuplicates.count) relationship \(originalDuplicates.count == 1 ? "id" : "ids") twice: "
+                + originalDuplicates.map(Self.displaySpelling).joined(separator: ", ")
+                + ". OPC scopes relationship ids per part; this document cannot be re-serialized without losing a relationship (PsychQuant/ooxml-swift#139).")
+        }
+        // The overlay indexes the original rels with a regex over the raw text
+        // (#142), while the model — and the checks above — hold parsed ids.
+        // The two views must describe the same relationships or the merge
+        // cannot be trusted. Refuse when the parser reported lexical structure
+        // the text scan cannot see the way the parser does (a comment, a CDATA
+        // section, a processing instruction, a namespace-prefixed element —
+        // it would read a commented-out declaration as live, or miss a live
+        // one), and refuse when the two id lists differ, naming the spelling
+        // that caused it per id. 3.6.4 merged anyway and silently dropped, or
+        // invented, relationships on every one of those shapes.
+        if originalRelsExists {
+            let raw = originalRelsXML
+            if !originalScan.structure.isEmpty {
+                throw WordError.invalidDocx(
+                    "the package's word/_rels/document.xml.rels contains \(originalScan.structure.joined(separator: ", ")), which the relationship merge (a text scan, PsychQuant/ooxml-swift#142) cannot read the way the XML parser does; refusing to merge into it. Re-save the file from Word first.")
+            }
+            let rawOriginalIds = RelationshipsOverlay.rawIds(inRelsXML: raw)
+            if rawOriginalIds != originalScan.allIds {
+                func counts(_ ids: [String]) -> [String: Int] { ids.reduce(into: [:]) { $0[$1, default: 0] += 1 } }
+                let rawCounts = counts(rawOriginalIds), parsedCounts = counts(originalScan.allIds)
+                var causes: [String] = [], explained = Set<String>(), explainedRawSpellings = Set<String>(), omitted = 0
+                let causeCap = 20
+                // The ids the parser sees more often than the text scan does — only
+                // the first `causeCap` of them get a spelling looked up, and the one
+                // pass over the text stops as soon as it has served them.
+                let deficit = originalScan.allIds.filter { (rawCounts[$0] ?? 0) < (parsedCounts[$0] ?? 0) }
+                var firstDeficit: [String] = [], seenDeficit = Set<String>()
+                for id in deficit where seenDeficit.insert(id).inserted && firstDeficit.count < causeCap { firstDeficit.append(id) }
+                let occurrences = Self.relationshipIdOccurrences(inRaw: raw, wanted: Set(firstDeficit))
+                // The cause is computed lazily: past the cap nothing is scanned
+                // (verify R6 DA: every cause after the twentieth cost a regex pass
+                // over the whole rels, so an N-id rels was O(N²) — 3.9 s at 800).
+                func addCause(_ text: @autoclosure () -> String) { if causes.count < causeCap { causes.append(text()) } else { omitted += 1 } }
+                for id in originalScan.allIds where (rawCounts[id] ?? 0) < (parsedCounts[id] ?? 0) && explained.insert(id).inserted {
+                    addCause("\(Self.displaySpelling(id)): \(Self.relsSpellingCause(forParsedId: id, occurrences: occurrences))")
+                    explainedRawSpellings.formUnion((occurrences[id] ?? []).map(\.spelling))
+                }
+                for id in rawOriginalIds where (parsedCounts[id] ?? 0) < (rawCounts[id] ?? 0) && !explainedRawSpellings.contains(id) && explained.insert(id).inserted {
+                    let seenByParser = parsedCounts[id] ?? 0
+                    addCause(seenByParser == 0
+                        ? "\(Self.displaySpelling(id)): seen by the text scan but not by the XML parser"          // a raw "id" may be a 100 KB reference (codex R7-3)
+                        : "\(Self.displaySpelling(id)): seen \(rawCounts[id] ?? 0) times by the text scan, \(seenByParser) by the XML parser")
+                }
+                if omitted > 0 { causes.append("…and \(omitted) more") }
+                let detail: String
+                if !causes.isEmpty {
+                    let counts = rawOriginalIds.count == originalScan.allIds.count
+                        ? "the text scan and the XML parser both see \(originalScan.allIds.count) \(originalScan.allIds.count == 1 ? "relationship" : "relationships"), but not the same ones"
+                        : "the text scan sees \(rawOriginalIds.count) \(rawOriginalIds.count == 1 ? "relationship" : "relationships"), the XML parser \(originalScan.allIds.count)"
+                    detail = counts + " — " + causes.joined(separator: "; ")
+                } else {
+                    // Same multiset, different order (codex R7-3): capped like the causes.
+                    let pairs = zip(rawOriginalIds, originalScan.allIds).filter { $0 != $1 }
+                    detail = pairs.prefix(causeCap).map { "the text scan reads \(Self.displaySpelling($0)) where the XML parser reads \(Self.displaySpelling($1))" }.joined(separator: "; ")
+                        + (pairs.count > causeCap ? "; …and \(pairs.count - causeCap) more" : "")
+                }
+                throw WordError.invalidDocx(
+                    "the relationship merge's text view of word/_rels/document.xml.rels does not match the XML parser's view — \(detail). "
+                    + "This writer cannot merge such a package safely (PsychQuant/ooxml-swift#142); re-save the file from Word first.")
+            }
+        }
+        if !duplicateRelIds.isEmpty {
+            let fromModel = duplicateRelIds.filter { modelDuplicateIds.contains($0) }
+            let fromSlots = duplicateRelIds.filter { slotCollisionIds.contains($0) }
+            var causes: [String] = []
+            if !fromModel.isEmpty {
+                causes.append("The document model carries \(fromModel.map(Self.displaySpelling).joined(separator: ", ")) more than once; OPC scopes relationship ids per part, so the package cannot be written without losing a relationship")
+            }
+            if !fromSlots.isEmpty {
+                let plural = fromSlots.count > 1
+                let alsoModelDuplicate = !modelDuplicateIds.isEmpty            // any model duplicate at all, not only on the colliding id (verify R6)
+                // PsychQuant/ooxml-swift#83/#140/#149: slot resolution above
+                // already prefers the source's own id for styles/settings/
+                // fontTable/numbering and falls back to allocating a fresh
+                // id rather than forcing the historical rId1..rId4 literal —
+                // reaching this branch means the SAME id is independently
+                // claimed by two different typed-model entries (e.g. two
+                // images sharing an id), not an ordinary slot collision.
+                causes.append("\(fromSlots.map(Self.displaySpelling).joined(separator: ", ")) \(plural ? "are" : "is") used by the document and \(plural ? "also collide" : "also collides") with one of styles/settings/fontTable/numbering's resolved ids. "
+                    + (alsoModelDuplicate ? "That collision on its own is the writer's limitation (PsychQuant/ooxml-swift#140)"
+                                          : "The document is well-formed; it is the writer that could not resolve this collision (PsychQuant/ooxml-swift#140)"))
+            }
+            let count = duplicateRelIds.count
+            throw WordError.invalidDocx(
+                "word/_rels/document.xml.rels would declare \(count) relationship \(count == 1 ? "id" : "ids") twice: "
+                + duplicateRelIds.map(Self.displaySpelling).joined(separator: ", ") + ". "
+                + causes.map { $0 + "." }.joined(separator: " "))
+        }
 
         let xml: String
         if document.archiveTempDir != nil && !originalRelsXML.isEmpty {
@@ -510,40 +1144,27 @@ public struct DocxWriter {
             // Scratch mode (no source archive): emit fresh rels from typed model only.
             xml = serializeScratchRels(typedRels)
         }
-
-        let url = baseURL.appendingPathComponent("word/_rels/document.xml.rels")
-        try xml.write(to: url, atomically: true, encoding: .utf8)
+        return xml
     }
 
     /// Collect all rels the typed model wants to emit. Used by both overlay
     /// merge (where these go through `RelationshipsOverlay`) and scratch mode.
+    ///
+    /// `stylesRel`/`settingsRel`/`fontTableRel`/`numberingRel` are resolved by
+    /// the caller (`documentRelationshipsXML`) — PsychQuant/ooxml-swift#83/
+    /// #140/#149: these four ids are no longer hardcoded literals here, so
+    /// this function stays a pure "what does the typed model want" collector.
     private static func buildTypedRelationships(
         document: WordDocument,
-        allocator: RelationshipIdAllocator
+        allocator: RelationshipIdAllocator,
+        stylesRel: RelationshipDescriptor,
+        settingsRel: RelationshipDescriptor,
+        fontTableRel: RelationshipDescriptor,
+        numberingRel: RelationshipDescriptor?
     ) -> [RelationshipDescriptor] {
-        var rels: [RelationshipDescriptor] = [
-            RelationshipDescriptor(
-                id: "rId1",
-                type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles",
-                target: "styles.xml", targetMode: nil
-            ),
-            RelationshipDescriptor(
-                id: "rId2",
-                type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings",
-                target: "settings.xml", targetMode: nil
-            ),
-            RelationshipDescriptor(
-                id: "rId3",
-                type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable",
-                target: "fontTable.xml", targetMode: nil
-            ),
-        ]
-        if !document.numbering.abstractNums.isEmpty {
-            rels.append(RelationshipDescriptor(
-                id: "rId4",
-                type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering",
-                target: "numbering.xml", targetMode: nil
-            ))
+        var rels: [RelationshipDescriptor] = [stylesRel, settingsRel, fontTableRel]
+        if let numberingRel {
+            rels.append(numberingRel)
         }
         for header in document.headers {
             rels.append(RelationshipDescriptor(
@@ -663,18 +1284,38 @@ public struct DocxWriter {
     }
 
     private static func writeDocument(_ document: WordDocument, to baseURL: URL) throws {
+        // PsychQuant/ooxml-swift#133: when the live tree is untouched
+        // since read, rewrite only the body blocks whose typed serialization
+        // changed and keep the source bytes of everything else.
+        if let surgical = try BodySurgery.surgicalDocumentXML(document) {
+            try surgical.write(to: baseURL.appendingPathComponent("word/document.xml"), options: .atomic)
+            return
+        }
         // v0.19.0+ (PsychQuant/che-word-mcp#56): rebuild the <w:document> open
         // tag from `documentRootAttributes` so a no-op (or dirty-marked) round-trip
         // preserves every source xmlns:* + mc:Ignorable declaration. Falling back
         // to the hardcoded xmlns:w + xmlns:r pair only when the dictionary is
         // empty keeps create-from-scratch (`WordDocument()` initializer) behavior
         // unchanged.
-        let rootOpenTag = try renderDocumentRootOpenTag(document.documentRootAttributes)
-        var xml = """
-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        \(rootOpenTag)
-        <w:body>
-        """
+        // authoring-canonical-conformance (design D2): no whitespace between
+        // elements — the transcoder's `elementsOnly` treats whitespace-only
+        // text nodes as foreign forms and the whole part falls to the raw
+        // channel. The prolog keeps its `declaration + \n` shape (the
+        // extractor's no-op default).
+        // Verify #85 R1 finding 1: a captured legacy root (e.g. the old
+        // minimal w+r create-from-scratch output) lacks xmlns:w14, but the
+        // authoring chokepoints now stamp w14:paraId — emitting that without
+        // the declaration reproduces the v3.12.0 "unbound prefix" failure
+        // mode. Augment the declaration only; paragraphs are never backfilled.
+        var rootAttrs = document.documentRootAttributes
+        if !rootAttrs.isEmpty, rootAttrs["xmlns:w14"] == nil,
+           document.getAllParagraphs().contains(where: { $0.w14ParaId != nil || $0.w14TextId != nil }) {
+            rootAttrs["xmlns:w14"] = "http://schemas.microsoft.com/office/word/2010/wordml"
+        }
+        let rootOpenTag = try renderDocumentRootOpenTag(rootAttrs)
+        var xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+            + rootOpenTag
+            + "<w:body>"
 
         // 段落和表格
         for child in document.body.children {
@@ -702,11 +1343,22 @@ public struct DocxWriter {
     /// (`mc:Ignorable` etc.) in alphabetical order. Dictionaries do not preserve
     /// insertion order, so a deterministic emit order avoids spurious diffs in
     /// regression suites.
+    /// authoring-canonical-conformance (design D4): the root open tag for
+    /// create-from-scratch documents — the full Word-canonical namespace
+    /// cloud (every xmlns declaration plus `mc:Ignorable`), captured verbatim
+    /// (values AND order) from the real-Word `90_template_ja.docx` baseline.
+    /// Provenance is asserted by the env-gated fixture test; do not edit by
+    /// hand. Static literal only — never interpolate runtime values into
+    /// this tag (this fallback path bypasses per-attribute escape and
+    /// validateAttrName). Exported scripts of such documents carry one
+    /// `setDocumentRoot` op (the cloud differs from the transcoder's minimal
+    /// `w + w14` authoring default) — DSL upgrade and byte-equal are
+    /// unaffected.
+    static let wordCanonicalRootOpenTag = "<w:document xmlns:wpc=\"http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas\" xmlns:cx=\"http://schemas.microsoft.com/office/drawing/2014/chartex\" xmlns:cx1=\"http://schemas.microsoft.com/office/drawing/2015/9/8/chartex\" xmlns:cx2=\"http://schemas.microsoft.com/office/drawing/2015/10/21/chartex\" xmlns:cx3=\"http://schemas.microsoft.com/office/drawing/2016/5/9/chartex\" xmlns:cx4=\"http://schemas.microsoft.com/office/drawing/2016/5/10/chartex\" xmlns:cx5=\"http://schemas.microsoft.com/office/drawing/2016/5/11/chartex\" xmlns:cx6=\"http://schemas.microsoft.com/office/drawing/2016/5/12/chartex\" xmlns:cx7=\"http://schemas.microsoft.com/office/drawing/2016/5/13/chartex\" xmlns:cx8=\"http://schemas.microsoft.com/office/drawing/2016/5/14/chartex\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:aink=\"http://schemas.microsoft.com/office/drawing/2016/ink\" xmlns:am3d=\"http://schemas.microsoft.com/office/drawing/2017/model3d\" xmlns:o=\"urn:schemas-microsoft-com:office:office\" xmlns:oel=\"http://schemas.microsoft.com/office/2019/extlst\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\" xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:wp14=\"http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:w10=\"urn:schemas-microsoft-com:office:word\" xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" xmlns:w15=\"http://schemas.microsoft.com/office/word/2012/wordml\" xmlns:w16cex=\"http://schemas.microsoft.com/office/word/2018/wordml/cex\" xmlns:w16cid=\"http://schemas.microsoft.com/office/word/2016/wordml/cid\" xmlns:w16=\"http://schemas.microsoft.com/office/word/2018/wordml\" xmlns:w16du=\"http://schemas.microsoft.com/office/word/2023/wordml/word16du\" xmlns:w16sdtdh=\"http://schemas.microsoft.com/office/word/2020/wordml/sdtdatahash\" xmlns:w16sdtfl=\"http://schemas.microsoft.com/office/word/2024/wordml/sdtformatlock\" xmlns:w16se=\"http://schemas.microsoft.com/office/word/2015/wordml/symex\" xmlns:wpg=\"http://schemas.microsoft.com/office/word/2010/wordprocessingGroup\" xmlns:wpi=\"http://schemas.microsoft.com/office/word/2010/wordprocessingInk\" xmlns:wne=\"http://schemas.microsoft.com/office/word/2006/wordml\" xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\" mc:Ignorable=\"w14 w15 w16se w16cid w16 w16cex w16sdtdh w16sdtfl w16du wp14\">"
+
     static func renderDocumentRootOpenTag(_ attrs: [String: String]) throws -> String {
         if attrs.isEmpty {
-            return """
-            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-            """
+            return wordCanonicalRootOpenTag
         }
         var xmlnsW: String? = nil
         var xmlnsR: String? = nil
@@ -744,8 +1396,11 @@ public struct DocxWriter {
         return "<w:document " + pieces.joined(separator: " ") + ">"
     }
 
-    /// Minimal XML attribute-value escape: `&` `<` `>` `"` are the only
-    /// characters that may not appear unescaped inside a `"…"`-quoted value.
+    /// Minimal XML attribute-value escape: `&` `<` `>` `"` may not appear
+    /// unescaped inside a `"…"`-quoted value, and PsychQuant/ooxml-swift#165:
+    /// `\n`/`\r`/`\t` must be written as character references or a
+    /// conformant reader normalizes the literal character to a plain space
+    /// on the very next parse (XML 1.0 §3.3.3).
     private static func escapeAttr(_ s: String) -> String {
         var result = ""
         result.reserveCapacity(s.count)
@@ -755,6 +1410,9 @@ public struct DocxWriter {
             case "<": result += "&lt;"
             case ">": result += "&gt;"
             case "\"": result += "&quot;"
+            case "\n": result += "&#10;"
+            case "\r": result += "&#13;"
+            case "\t": result += "&#9;"
             default: result.append(c)
             }
         }
@@ -767,6 +1425,14 @@ public struct DocxWriter {
     /// block injected after `<w:docDefaults>` and before `<w:style>` entries
     /// per ECMA-376 schema order.
     private static func writeStyles(_ styles: [Style], latentStyles: [LatentStyle], to baseURL: URL) throws {
+        let xml = stylesXML(styles, latentStyles: latentStyles)
+        let url = baseURL.appendingPathComponent("word/styles.xml")
+        try xml.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    /// Shared with formatting-profile finalization so later typed latent-style
+    /// edits survive the same serialization path as ordinary style edits.
+    internal static func stylesXML(_ styles: [Style], latentStyles: [LatentStyle]) -> String {
         var xml = styles.toStylesXML()
         if !latentStyles.isEmpty {
             // Insert latentStyles block after </w:docDefaults> and before first <w:style>.
@@ -782,8 +1448,7 @@ public struct DocxWriter {
                 }
             }
         }
-        let url = baseURL.appendingPathComponent("word/styles.xml")
-        try xml.write(to: url, atomically: true, encoding: .utf8)
+        return xml
     }
 
     private static func renderLatentStylesBlock(_ entries: [LatentStyle]) -> String {
@@ -909,11 +1574,72 @@ public struct DocxWriter {
 
     // MARK: - Settings
 
-    private static func writeSettings(to baseURL: URL) throws {
+    /// CT_Settings is an xsd:sequence — a synced flag must be inserted before
+    /// the first present element that follows it in the schema order. Each set
+    /// lists the schema successors of one flag; when none is present the flag
+    /// is appended at the end of `<w:settings>` (Word tolerates trailing
+    /// position better than a wrong mid-sequence position).
+    private static let trackChangesSuccessors: Set<String> = [
+        "doNotTrackMoves", "doNotTrackFormatting", "documentProtection",
+        "autoFormatOverride", "styleLockTheme", "styleLockQFSet",
+        "defaultTabStop", "autoHyphenation", "consecutiveHyphenLimit",
+        "hyphenationZone", "doNotHyphenateCaps", "showEnvelope",
+        "summaryLength", "clickAndTypeStyle", "defaultTableStyle",
+        "evenAndOddHeaders", "bookFoldRevPrinting", "bookFoldPrinting",
+        "bookFoldPrintingSheets", "drawingGridHorizontalSpacing",
+        "drawingGridVerticalSpacing", "doNotShadeFormData",
+        "noPunctuationKerning", "characterSpacingControl", "printTwoOnOne",
+        "savePreviewPicture", "updateFields", "hdrShapeDefaults",
+        "footnotePr", "endnotePr", "compat", "rsids", "mathPr",
+        "themeFontLang", "clrSchemeMapping", "shapeDefaults",
+        "decimalSymbol", "listSeparator",
+    ]
+
+    private static let evenAndOddHeadersSuccessors: Set<String> = [
+        "bookFoldRevPrinting", "bookFoldPrinting", "bookFoldPrintingSheets",
+        "drawingGridHorizontalSpacing", "drawingGridVerticalSpacing",
+        "displayHorizontalDrawingGridEvery", "displayVerticalDrawingGridEvery",
+        "doNotShadeFormData", "noPunctuationKerning",
+        "characterSpacingControl", "printTwoOnOne", "savePreviewPicture",
+        "updateFields", "hdrShapeDefaults", "footnotePr", "endnotePr",
+        "compat", "rsids", "mathPr", "themeFontLang", "clrSchemeMapping",
+        "shapeDefaults", "decimalSymbol", "listSeparator",
+    ]
+
+    /// word-aligned-state-sync Phase 1 task 2.5 (PsychQuant/ooxml-swift#221):
+    /// settings.xml is tree-backed. When the document carries a parsed
+    /// settings tree, dirty-settings serialization starts from that tree —
+    /// preserving every child the typed model does not understand — and only
+    /// syncs the two typed flags (`<w:trackChanges/>`,
+    /// `<w:evenAndOddHeaders/>`) whose mutation APIs are the only way
+    /// settings.xml becomes dirty. Scratch mode (no source archive, hence no
+    /// tree) falls back to the minimal template plus the enabled flags.
+    private static func writeSettings(_ document: WordDocument, to baseURL: URL) throws {
+        let url = baseURL.appendingPathComponent("word/settings.xml")
+
+        if let tree = document.xmlTrees["word/settings.xml"] {
+            let copy = tree.deepCopy()
+            syncSettingsFlag(
+                on: copy.root, localName: "trackChanges",
+                enabled: document.revisions.settings.enabled,
+                successors: trackChangesSuccessors)
+            syncSettingsFlag(
+                on: copy.root, localName: "evenAndOddHeaders",
+                enabled: document.evenAndOddHeaders,
+                successors: evenAndOddHeadersSuccessors)
+            let data = try XmlTreeWriter.serialize(copy)
+            try data.write(to: url)
+            return
+        }
+
+        let trackChangesLine = document.revisions.settings.enabled
+            ? "\n    <w:trackChanges/>" : ""
+        let evenAndOddLine = document.evenAndOddHeaders
+            ? "\n    <w:evenAndOddHeaders/>" : ""
         let xml = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-            <w:defaultTabStop w:val="720"/>
+        <w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">\(trackChangesLine)
+            <w:defaultTabStop w:val="720"/>\(evenAndOddLine)
             <w:characterSpacingControl w:val="doNotCompress"/>
             <w:compat>
                 <w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/>
@@ -921,8 +1647,46 @@ public struct DocxWriter {
         </w:settings>
         """
 
-        let url = baseURL.appendingPathComponent("word/settings.xml")
         try xml.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    /// Idempotent flag sync on a `<w:settings>` root: presence-with-true ↔
+    /// `enabled`. Leaves the tree untouched when the flag already matches, so
+    /// the no-op path keeps every node clean and serialization stays
+    /// byte-equal via source-range blob copy.
+    private static func syncSettingsFlag(
+        on root: XmlNode,
+        localName: String,
+        enabled: Bool,
+        successors: Set<String>
+    ) {
+        let existingIdx = root.children.firstIndex {
+            $0.kind == .element && $0.localName == localName
+        }
+
+        if enabled {
+            if let idx = existingIdx {
+                let node = root.children[idx]
+                if !node.settingsOnOffValue {
+                    // e.g. <w:trackChanges w:val="false"/> → drop val so bare
+                    // presence means enabled.
+                    node.attributes.removeAll { $0.localName == "val" }
+                }
+                return
+            }
+            let flag = XmlNode.element(
+                prefix: "w", localName: localName,
+                namespaceURI: "http://schemas.openxmlformats.org/wordprocessingml/2006/main")
+            if let insertAt = root.children.firstIndex(where: {
+                $0.kind == .element && successors.contains($0.localName)
+            }) {
+                root.children.insert(flag, at: insertAt)
+            } else {
+                root.children.append(flag)
+            }
+        } else if let idx = existingIdx {
+            root.children.remove(at: idx)
+        }
     }
 
     // MARK: - Font Table
@@ -958,7 +1722,7 @@ public struct DocxWriter {
 
     // MARK: - Core Properties
 
-    private static func writeCoreProperties(_ props: DocumentProperties, to baseURL: URL) throws {
+    private static func writeCoreProperties(_ props: DocumentProperties, fallback: Date, to baseURL: URL) throws {
         let dateFormatter = ISO8601DateFormatter()
 
         var xml = """
@@ -995,10 +1759,15 @@ public struct DocxWriter {
             xml += "<cp:revision>1</cp:revision>"
         }
 
-        let created = props.created ?? Date()
+        // PsychQuant/ooxml-swift#151: a document that carries its own
+        // `created`/`modified` keeps them. Otherwise the caller's
+        // `timestampForUnsetProperties` decides: the current time by default
+        // (a new document's properties should say when it was made), or a
+        // fixed value when the caller needs byte-reproducible output.
+        let created = props.created ?? fallback
         xml += "<dcterms:created xsi:type=\"dcterms:W3CDTF\">\(dateFormatter.string(from: created))</dcterms:created>"
 
-        let modified = props.modified ?? Date()
+        let modified = props.modified ?? fallback
         xml += "<dcterms:modified xsi:type=\"dcterms:W3CDTF\">\(dateFormatter.string(from: modified))</dcterms:modified>"
 
         xml += "</cp:coreProperties>"
@@ -1073,12 +1842,26 @@ public struct DocxWriter {
 
     // MARK: - Helpers
 
+    /// PsychQuant/ooxml-swift#165 追蹤（R2 review finding F2）：委派給已修好
+    /// \n/\r/\t 跳脫的共用函式——本函式同時用於屬性值（`Target=` at line 1112）
+    /// 與元素文字內容（`<dc:title>` 等 docProps 節點），前者是真正的缺陷面。
     private static func escapeXML(_ string: String) -> String {
-        return string
-            .replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-            .replacingOccurrences(of: "\"", with: "&quot;")
-            .replacingOccurrences(of: "'", with: "&apos;")
+        return escapeXMLAttribute(string)
+    }
+}
+
+// MARK: - Settings flag helpers (word-aligned-state-sync Phase 1 task 2.5)
+
+extension XmlNode {
+    /// OOXML `CT_OnOff` semantics for a settings flag element: bare presence
+    /// means `true`; an explicit `val` of `"false"` / `"0"` / `"off"` means
+    /// `false`. Shared by `DocxReader` (populate typed flags from the settings
+    /// tree) and `DocxWriter.syncSettingsFlag` (flip a `val="false"` flag when
+    /// the typed state enables it).
+    var settingsOnOffValue: Bool {
+        if let val = attributes.first(where: { $0.localName == "val" })?.value {
+            return !(val == "false" || val == "0" || val == "off")
+        }
+        return true
     }
 }

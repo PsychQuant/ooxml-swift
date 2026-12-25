@@ -1,8 +1,37 @@
 import Foundation
 
+/// PsychQuant/ooxml-swift#180: reference-type box for `Paragraph
+/// .previousProperties` — see that property's doc comment for the
+/// rationale (a directly-embedded `ParagraphProperties?` costs every
+/// `Paragraph` value the full struct size even when `nil`; a class
+/// reference costs 8 bytes, nil or not).
+final class ParagraphPropertiesBox {
+    let value: ParagraphProperties
+    init(_ value: ParagraphProperties) {
+        self.value = value
+    }
+}
+
 /// 段落 (Paragraph) - Word 文件的基本結構單元
 public struct Paragraph: Equatable {
-    public var runs: [Run]
+    /// PsychQuant/ooxml-swift#133: which body block this value was read as
+    /// (stamped by `DocxReader`, carried by copies). Not part of `==`.
+    internal var bodySourceIdentity = BodySourceIdentity()
+    /// v0.31.0+ (Spectra `paragraph-tree-projection-impl`, `word-aligned-state-sync`
+    /// Phase 1 task 2.1): when non-nil, this Paragraph is a tree-backed view
+    /// over the wrapped `<w:p>` element. Getters walk `xmlNode.children` at
+    /// access time; setters mutate the tree directly (Phase 1 stub) and call
+    /// `xmlNode.markDirty()` so the writer re-serializes from typed fields.
+    /// When nil (legacy detached mode), getters/setters operate on the stored
+    /// properties below. `XmlNode` is a class, so two value-copies of the
+    /// same tree-backed Paragraph share the same underlying tree state.
+    public var xmlNode: XmlNode?
+
+    /// Legacy stored backing for `runs` used in detached mode.
+    /// In tree-backed mode the public `runs` accessor walks `xmlNode.children`
+    /// instead and this buffer is ignored. Renamed from the previous public
+    /// `runs` stored property in v0.31.0 (`paragraph-tree-projection-impl`).
+    internal var _legacyRuns: [Run] = []
     public var properties: ParagraphProperties
     public var hasPageBreak: Bool = false      // 是否為分頁符段落
     public var bookmarks: [Bookmark] = []      // 段落內的書籤
@@ -20,10 +49,39 @@ public struct Paragraph: Equatable {
     /// `<w:pPrChange>` inside this paragraph's `<w:pPr>` block.
     public var paragraphFormatChangeRevisionId: Int?
 
+    /// PsychQuant/che-word-mcp#275: id of a `Revision` (insertion or
+    /// deletion) in `revisions` that marks this paragraph's **mark** as
+    /// revised. Word records an inserted paragraph twice — `<w:ins>` around
+    /// its runs and `<w:ins/>` on the paragraph mark; this is the second half.
+    /// Emitted as the first child of the paragraph-mark `<w:rPr>`. Set by
+    /// `insertParagraphAsRevision`, and by `DocxReader` for an inserted mark
+    /// read from a file (round 2 of che-word-mcp#275); deleted / moved marks
+    /// read from a file stay raw in `properties.markRunProperties.rawChildren`.
+    public var markRevisionId: Int?
+
     /// v0.18.0+ (che-word-mcp#45): pre-mutation paragraph properties for a
     /// tracked `<w:pPrChange>` revision. Paired with
     /// `paragraphFormatChangeRevisionId`.
-    public var previousProperties: ParagraphProperties?
+    ///
+    /// PsychQuant/ooxml-swift#180: boxed (indirect, via the private
+    /// `_previousPropertiesBox` reference below) instead of a directly
+    /// embedded `ParagraphProperties?` — this field is `nil` in the
+    /// overwhelming majority of paragraphs (only set for a tracked
+    /// `<w:pPrChange>` revision), so storing it inline cost EVERY
+    /// `Paragraph` value `ParagraphProperties`'s own stride (~1944 bytes on
+    /// 64-bit) whether or not it was ever used, since Swift reserves the
+    /// full payload size for an `Optional<T>` of a struct `T` even when
+    /// the value is `nil`. Boxing collapses that to a single 8-byte
+    /// pointer (nil = no allocation at all) — this was the single largest
+    /// contributor to the ~2.2 KB-per-blank-cell footprint #180 reports
+    /// (`TableCell`'s default paragraph is exactly this shape). The public
+    /// type and every existing call site are unchanged; only the internal
+    /// storage representation moved.
+    public var previousProperties: ParagraphProperties? {
+        get { _previousPropertiesBox?.value }
+        set { _previousPropertiesBox = newValue.map(ParagraphPropertiesBox.init) }
+    }
+    private var _previousPropertiesBox: ParagraphPropertiesBox?
 
     /// v0.15.0+ (che-word-mcp#44, task 3.0): structured Content Controls
     /// (SDTs) appearing as siblings of runs inside this paragraph. Emitted
@@ -112,25 +170,227 @@ public struct Paragraph: Equatable {
     /// (Word can emit either alone). Same opaque-String preservation rules.
     public var w14TextId: String?
 
+    /// PsychQuant/ooxml-swift#185: revision-save ids carried as direct
+    /// attributes on `<w:p>` itself (`w:rsidRPr`, `w:rsidR`, `w:rsidDel`,
+    /// `w:rsidP`, `w:rsidRDefault`) — same shape and rationale as
+    /// `SectionProperties.rsidAttributes` (#112): no visual effect, but
+    /// Word's compare/merge uses them to attribute edits across sessions,
+    /// and any typed edit anywhere in the document regenerates the whole
+    /// `word/document.xml` from the typed model, dropping them from EVERY
+    /// paragraph if nothing carries them. Keyed by local name (no `w:`
+    /// prefix); emitted in a fixed canonical order, not dictionary iteration
+    /// order.
+    public var rsidAttributes: [String: String] = [:]
+
     public init(runs: [Run] = [], properties: ParagraphProperties = ParagraphProperties()) {
-        self.runs = runs
+        self._legacyRuns = runs
         self.properties = properties
     }
 
     /// 便利初始化器：直接用文字建立段落
     public init(text: String, properties: ParagraphProperties = ParagraphProperties()) {
-        self.runs = [Run(text: text)]
+        self._legacyRuns = [Run(text: text)]
         self.properties = properties
     }
 
-    /// 取得段落純文字
-    public func getText() -> String {
-        var text = runs.map { $0.text }.joined()
-        // 加入超連結文字
-        for hyperlink in hyperlinks {
-            text += hyperlink.text
+    /// v0.31.0+ Tree-backed initializer. Wraps an existing `<w:p>` xmlNode
+    /// so getters walk its children and setters mutate the tree directly.
+    ///
+    /// The legacy stored fields (`_legacyRuns`, `properties`, `bookmarks`, …)
+    /// are initialized to their empty defaults; in tree-backed mode they are
+    /// shadowed by computed accessors that read from `xmlNode.children`.
+    /// Callers MUST NOT rely on those stored fields when `xmlNode != nil`.
+    ///
+    /// Semantic validation (asserting the node is a `<w:p>` element) is left
+    /// to callers; this initializer accepts any element xmlNode so unit tests
+    /// can synthesize fixtures without paying the schema-check cost.
+    public init(xmlNode: XmlNode) {
+        self.xmlNode = xmlNode
+        self.properties = ParagraphProperties()
+    }
+
+    /// v0.31.0+ Mode-aware view of `<w:r>` runs.
+    ///
+    /// - Tree-backed: walks `xmlNode.children` at every access and returns one
+    ///   `Run` per `<w:r>` child in document order, with `text` populated by
+    ///   concatenating the `<w:t>` descendants. **Phase 1 stub:** the returned
+    ///   `Run` values are NOT themselves tree-backed — task 2.2 of
+    ///   `word-aligned-state-sync` adds `Run(xmlNode:)` and rewires this getter
+    ///   so further accessors propagate freshly. Existing tests only assert on
+    ///   `count`, so this stub is sufficient for Phase 1.
+    /// - Detached: returns the legacy stored buffer.
+    ///
+    /// Setter writes to `_legacyRuns` in both modes. In tree-backed mode the
+    /// write is a "ghost" buffer (not visible through the getter); proper
+    /// tree-mutating routing arrives with the op-log path in Phase 2.
+    public var runs: [Run] {
+        get {
+            guard let node = xmlNode else { return _legacyRuns }
+            return node.children.compactMap { child -> Run? in
+                guard child.kind == .element, child.localName == "r" else { return nil }
+                let text = Self.concatenatedText(in: child)
+                return Run(text: text)
+            }
         }
-        return text
+        set { _legacyRuns = newValue }
+    }
+
+    /// v0.31.0+ Mode-aware view of the paragraph's plain-text content.
+    ///
+    /// - Tree-backed getter: concatenates `textContent` of every `<w:t>`
+    ///   descendant inside each `<w:r>` child of the wrapped `<w:p>`, in
+    ///   document order. No caching — re-walks on every access.
+    /// - Detached getter: joins `_legacyRuns.map { $0.text }`.
+    ///
+    /// The setter is finalized in task 1.4 — see the dedicated implementation
+    /// below for the Phase 1 stub semantics (tree-mutating in tree-backed
+    /// mode, replace-runs in detached mode).
+    public var text: String {
+        get {
+            if let node = xmlNode {
+                return node.children
+                    .filter { $0.kind == .element && $0.localName == "r" }
+                    .map { Self.concatenatedText(in: $0) }
+                    .joined()
+            }
+            return _legacyRuns.map { $0.text }.joined()
+        }
+        set {
+            if let node = xmlNode {
+                let textNode = XmlNode.text(newValue)
+                let wt = XmlNode.element(prefix: "w", localName: "t", children: [textNode])
+                let wr = XmlNode.element(prefix: "w", localName: "r", children: [wt])
+                node.children = [wr]
+                node.markDirty()
+            } else {
+                _legacyRuns = [Run(text: newValue)]
+            }
+        }
+    }
+
+    /// Helper: concatenate every `<w:t>` descendant text inside a `<w:r>`
+    /// xmlNode (or any element whose subtree contains `<w:t>` text leaves).
+    /// Walks the immediate children only — `<w:r>` children are typically
+    /// `<w:t>`, `<w:rPr>`, `<w:tab>`, `<w:br>`, etc.
+    private static func concatenatedText(in runNode: XmlNode) -> String {
+        var out = ""
+        for child in runNode.children where child.kind == .element && child.localName == "t" {
+            for grand in child.children where grand.kind == .text {
+                out += grand.textContent
+            }
+        }
+        return out
+    }
+
+    /// v0.31.0+ Stable identifier for this paragraph.
+    ///
+    /// - Tree-backed: returns `xmlNode.stableID` if any OOXML stable-ID attribute
+    ///   is present (e.g. `"w14:paraId=0ABC1234"`); otherwise falls back to
+    ///   `"lib:<UUID>"` when the reader assigned a library-generated UUID;
+    ///   otherwise `nil`.
+    /// - Detached (legacy): always returns `nil`.
+    ///
+    /// Format note: `XmlNode.stableID` already prefixes with the attribute name
+    /// (e.g. `"w14:paraId=..."`), so we pass it through verbatim. Library
+    /// UUIDs get the `"lib:"` prefix here so consumers can distinguish them
+    /// from native OOXML stable IDs at the Paragraph layer.
+    public var id: String? {
+        guard let node = xmlNode else { return nil }
+        if let stable = node.stableID { return stable }
+        if let lib = node.libraryUUID { return "lib:\(lib.uuidString)" }
+        return nil
+    }
+
+    /// 取得段落純文字。
+    ///
+    /// As of v0.22.x (PsychQuant/ooxml-swift#210), this method delegates to
+    /// `flattenedDisplayText()` so the two text-extraction paths return
+    /// identical strings. Pre-#43 this was a legacy implementation that
+    /// only joined `runs.map { $0.text }` + `hyperlink.text`, missing:
+    ///
+    /// - Direct-child OMML in `unrecognizedChildren` (Pandoc display math
+    ///   `<m:oMath>` / `<m:oMathPara>` as direct child of `<w:p>`,
+    ///   per #99 / #100 / #101 / #102)
+    /// - Per-run OMath visibleText embedded in `Run.rawXML` (per #85 / #92)
+    /// - Field codes (`<w:fldSimple>`) and alternate content fallback runs
+    /// - Content controls (`<w:sdt>`)
+    ///
+    /// The pre-#43 divergence caused silent off-by-N gaps in
+    /// `che-word-mcp__search_text` because that MCP tool delegated to
+    /// `getText()` while anchor-matching paths used `flattenedDisplayText()`.
+    /// Unifying behind a single canonical implementation prevents future
+    /// callers from re-discovering the same trap.
+    ///
+    /// Callers who specifically want runs-only text (no OMath, no
+    /// hyperlinks) should call `runs.map { $0.text }.joined()` directly
+    /// rather than relying on the legacy pre-#43 behavior.
+    public func getText() -> String {
+        return flattenedDisplayText()
+    }
+}
+
+// MARK: - Equatable (mode-aware identity vs content)
+
+extension Paragraph {
+    /// v0.31.0+ Custom Equatable replacing auto-synthesized conformance per
+    /// `paragraph-tree-projection-impl` Decision 5.
+    ///
+    /// Behavior depends on the storage mode of both sides:
+    ///
+    /// 1. **Both tree-backed**: identity equality on the wrapped `xmlNode`
+    ///    reference (`===`). Op-log addresses paragraphs by id (== identity);
+    ///    content equality on different elements would silently merge log
+    ///    entries that target different paragraphs.
+    /// 2. **Both detached**: content equality across the legacy stored fields,
+    ///    preserving pre-v0.31 auto-synthesized behavior the che-word-mcp
+    ///    test suite depends on.
+    /// 3. **Mixed (one tree-backed, one detached)**: always `false`. The two
+    ///    storage modes are not interchangeable; comparing across them is
+    ///    almost certainly a caller mistake worth surfacing.
+    public static func == (lhs: Paragraph, rhs: Paragraph) -> Bool {
+        switch (lhs.xmlNode, rhs.xmlNode) {
+        case let (a?, b?):
+            return a === b
+        case (nil, nil):
+            return contentEquals(lhs, rhs)
+        default:
+            return false
+        }
+    }
+
+    /// Detached-mode content equality across all legacy stored fields.
+    /// Mirrors what auto-synthesized `Equatable` would have compared.
+    /// `commentIds` is included for behavioral parity even though it is
+    /// deprecated (the existing warning is consistent with Document.swift's
+    /// other call sites; the field is slated for removal in v0.22).
+    private static func contentEquals(_ lhs: Paragraph, _ rhs: Paragraph) -> Bool {
+        return lhs._legacyRuns == rhs._legacyRuns
+            && lhs.properties == rhs.properties
+            && lhs.hasPageBreak == rhs.hasPageBreak
+            && lhs.bookmarks == rhs.bookmarks
+            && lhs.hyperlinks == rhs.hyperlinks
+            && lhs.commentIds == rhs.commentIds
+            && lhs.footnoteIds == rhs.footnoteIds
+            && lhs.endnoteIds == rhs.endnoteIds
+            && lhs.revisions == rhs.revisions
+            && lhs.semantic == rhs.semantic
+            && lhs.paragraphFormatChangeRevisionId == rhs.paragraphFormatChangeRevisionId
+            && lhs.markRevisionId == rhs.markRevisionId
+            && lhs.previousProperties == rhs.previousProperties
+            && lhs.contentControls == rhs.contentControls
+            && lhs.bookmarkMarkers == rhs.bookmarkMarkers
+            && lhs.fieldSimples == rhs.fieldSimples
+            && lhs.alternateContents == rhs.alternateContents
+            && lhs.commentRangeMarkers == rhs.commentRangeMarkers
+            && lhs.permissionRangeMarkers == rhs.permissionRangeMarkers
+            && lhs.proofErrorMarkers == rhs.proofErrorMarkers
+            && lhs.smartTags == rhs.smartTags
+            && lhs.customXmlBlocks == rhs.customXmlBlocks
+            && lhs.bidiOverrides == rhs.bidiOverrides
+            && lhs.unrecognizedChildren == rhs.unrecognizedChildren
+            && lhs.w14ParaId == rhs.w14ParaId
+            && lhs.w14TextId == rhs.w14TextId
+            && lhs.rsidAttributes == rhs.rsidAttributes
     }
 }
 
@@ -147,8 +407,27 @@ public struct ParagraphProperties: Equatable {
     public var keepLines: Bool = false         // 段落不分頁
     public var pageBreakBefore: Bool = false   // 段落前分頁
     public var sectionBreak: SectionBreakType? // 分節符類型
-    public var border: ParagraphBorder?        // 段落邊框
-    public var shading: ParagraphShading?      // 段落底色
+    /// 段落邊框。v3.13.0+ (#176)：任何指派（setter、直接指派、`border?.top?.color
+    /// = …` 這類經由 optional chaining 的修改）都會清掉 `sourceBorder`——之後一律
+    /// typed 輸出，即使新值剛好等於讀取時的有損投影（revooxmlc MEDIUM-1）。
+    public var border: ParagraphBorder? {        // 段落邊框
+        didSet { sourceBorder = nil }
+    }
+    /// 段落底色。指派語意同 `border`（清掉 `sourceShading`）。
+    public var shading: ParagraphShading? {      // 段落底色
+        didSet { sourceShading = nil }
+    }
+
+    /// v3.13.0+ (#176)：讀取時的來源 `<w:pBdr>` / `<w:shd>` 原文。typed 模型表達
+    /// 不了來源的全部內容（`ParagraphBorderStyle` 沒有 themeColor/themeTint/
+    /// themeShade/shadow/frame，`ParagraphBorder` 沒有 `bar` 邊，
+    /// `ParagraphBorderType` / `ShadingPattern` 只涵蓋少數 `ST_Border` / `ST_Shd`
+    /// 值，`CellShading` 沒有 theme* 屬性），所以只要 `border` / `shading` 在讀取
+    /// 之後**沒有被指派過**，`toXML()` 就原樣輸出這份原文；被指派過（`didSet`
+    /// 清掉原文）就走 typed 輸出；設成 nil 就不輸出。reader 必須先指派 typed
+    /// 投影、再設原文（順序反過來原文會被自己的指派清掉）。
+    internal var sourceBorder: SourcePreservedPPrChild<ParagraphBorder>?
+    internal var sourceShading: SourcePreservedPPrChild<ParagraphShading>?
 
     /// v0.20.2+ (#217 sub-stack D): paragraph-mark RunProperties — the
     /// `<w:rPr>` direct child of `<w:pPr>` that controls pilcrow ¶ glyph
@@ -161,6 +440,44 @@ public struct ParagraphProperties: Equatable {
     /// dropped at parse time, accounting for ~50% of the residual `<w:lang>`
     /// loss in document fixture round-trip (16.66% → < 5% target).
     public var markRunProperties: RunProperties?
+
+    /// v3.12.0+ (#168): `<w:pPr>` child elements the typed model has no field
+    /// for — `<w:kinsoku>`, `<w:snapToGrid>`, `<w:widowControl>`,
+    /// `<w:wordWrap>`, and the rest of CT_PPrBase's long tail. Captured
+    /// verbatim by `DocxReader.parseParagraphProperties` (same "if not typed,
+    /// preserve as raw" principle as `Run.rawElements`, v0.14.0+/#52) and
+    /// re-emitted by `toXML()`.
+    ///
+    /// Why this exists: a typed edit through an API like `updateCell` /
+    /// `updateCellParagraph` forces the whole `word/document.xml` to be
+    /// regenerated from the typed model (`markTypedDirty`, see #168) —
+    /// including paragraphs the edit never touched. Before this field, any
+    /// pPr child outside the typed vocabulary silently vanished from EVERY
+    /// paragraph in the document, not just the edited one. This field makes
+    /// the typed model a (mostly) lossless carrier for those children so the
+    /// regeneration no longer drops them.
+    ///
+    /// v3.13.0+ (#175)：`toXML()` 依元素名稱把每個 raw 子元素排進 ECMA-376
+    /// `CT_PPr` 的 schema 位置（`canonicalPPrPosition`），與 typed 欄位交錯，
+    /// 不再一律擠在 typed 欄位之後、`<w:rPr>` 之前。只有 qualified name 是
+    /// `w:<schema 元素名>` 的才算 schema 已知；擴充命名空間（`w14:`、`w15:`…）
+    /// 與 `mc:AlternateContent` 等表外元素走「錨定」規則，見
+    /// `canonicalPPrPosition` 的說明。
+    ///
+    /// `sectPr`, `pPrChange`, `pBdr`, and `shd` are deliberately excluded from
+    /// raw capture (see `DocxReader.recognizedPPrChildNames`)：`pBdr`/`shd`
+    /// 自 v3.13.0（#176）起讀進 typed 欄位 `border`/`shading`（未被改動時原樣
+    /// 輸出來源原文，見 `sourceBorder`），raw 再捕捉一次會輸出兩份；
+    /// `sectPr`/`pPrChange` 由 `Paragraph` 的 pPr 包裝層在 `toXML()` 的輸出
+    /// 之後另外輸出。
+    public var rawChildren: [RawElement] = []
+
+    /// v3.13.0+ (#175)：讀取時為每個表外（非 `w:` schema）raw 子元素記下的來源
+    /// 錨點，依來源順序。輸出時以**元素身分**對應——XML 相等、依序取第一筆
+    /// 還沒用過的紀錄——而不是按 `rawChildren` 的索引，所以呼叫端增刪
+    /// `rawChildren` 不會讓別的元素對到錯的錨點（revooxmlc LOW-1）。沒有表外
+    /// 子元素的段落不記，讓它與呼叫端自組的段落仍然 `==`。
+    internal var rawChildSourceAnchors: [RawChildSourceAnchor] = []
 
     public init() {}
 
@@ -175,10 +492,40 @@ public struct ParagraphProperties: Equatable {
         if other.keepLines { self.keepLines = true }
         if other.pageBreakBefore { self.pageBreakBefore = true }
         if let sectionBreak = other.sectionBreak { self.sectionBreak = sectionBreak }
-        if let border = other.border { self.border = border }
-        if let shading = other.shading { self.shading = shading }
+        // #176：取用 `other` 的值是一次指派（`didSet` 清掉自己的來源原文），
+        // 來源原文跟著值走：`other` 是讀進來、沒被指派過的，就帶著它的原文；
+        // `other` 是呼叫端自組的（沒有原文），就是 typed 輸出——即使值剛好等於
+        // 自己的投影（revooxmlc MEDIUM-1）。
+        if let border = other.border {
+            self.border = border
+            self.sourceBorder = other.sourceBorder
+        }
+        if let shading = other.shading {
+            self.shading = shading
+            self.sourceShading = other.sourceShading
+        }
         if let markRunProperties = other.markRunProperties { self.markRunProperties = markRunProperties }
+        if !other.rawChildren.isEmpty {
+            self.rawChildren = other.rawChildren
+            self.rawChildSourceAnchors = other.rawChildSourceAnchors
+        }
     }
+}
+
+/// v3.13.0+ (#175)：一個 `rawChildren` 元素在來源 `<w:pPr>` 中的錨點——
+/// 它之前最近的一個 schema 已知子元素（`w:<CT_PPr 元素名>`）的 local name；
+/// `nil` 代表來源中它之前沒有任何 schema 已知子元素。
+internal struct RawChildSourceAnchor: Equatable {
+    let xml: String
+    let anchor: String?
+}
+
+/// v3.13.0+ (#176)：一個由 typed 欄位承載、但 typed 模型表達不了全部內容的
+/// pPr 子元素——來源原文（`.nodeCompactEmptyElement` 序列化）與讀取當下的
+/// typed 投影。
+internal struct SourcePreservedPPrChild<Projection: Equatable>: Equatable {
+    let xml: String
+    let projection: Projection
 }
 
 // MARK: - Supporting Types
@@ -290,6 +637,36 @@ extension Paragraph {
     /// signals routes the paragraph to `toXMLSortedByPosition`, preserving
     /// source order. API-built paragraphs leave positions at 0 and stay on
     /// the legacy path.
+    /// PsychQuant/che-word-mcp#275: content other than runs — hyperlinks,
+    /// fields, alternate content, content controls, bookmarks, comment /
+    /// permission ranges, smart tags, custom XML, bidi overrides, note
+    /// references, unrecognized children. Rejecting an inserted paragraph
+    /// mark must never delete it.
+    internal var hasNonRunContent: Bool {
+        !hyperlinks.isEmpty || !fieldSimples.isEmpty || !alternateContents.isEmpty
+            || !contentControls.isEmpty || !bookmarks.isEmpty || !bookmarkMarkers.isEmpty
+            || !commentRangeMarkers.isEmpty || !permissionRangeMarkers.isEmpty
+            || !smartTags.isEmpty || !customXmlBlocks.isEmpty || !bidiOverrides.isEmpty
+            || !footnoteIds.isEmpty || !endnoteIds.isEmpty || !unrecognizedChildren.isEmpty
+            || !commentIds.isEmpty   // written by insertComment in the session (deprecated, still emitted)
+            || hasPageBreak          // emitted as its own untracked <w:r><w:br w:type="page"/></w:r>
+    }
+
+    /// PsychQuant/che-word-mcp#275: lowest source position among this
+    /// paragraph's positioned children (nil when none is positioned). Runs
+    /// given this position sort ahead of every existing child: the
+    /// positioned list adds runs first and the sort is stable.
+    internal var minimumSourcePosition: Int? {
+        var positions: [Int?] = runs.map(\.position) + hyperlinks.map(\.position)
+        positions += fieldSimples.map(\.position) + alternateContents.map(\.position)
+        positions += bookmarkMarkers.map(\.position) + commentRangeMarkers.map(\.position)
+        positions += permissionRangeMarkers.map(\.position) + proofErrorMarkers.map(\.position)
+        positions += smartTags.map(\.position) + customXmlBlocks.map(\.position)
+        positions += bidiOverrides.map(\.position) + unrecognizedChildren.map(\.position)
+        positions += contentControls.map(\.position)
+        return positions.compactMap { $0 }.filter { $0 > 0 }.min()
+    }
+
     internal var hasSourcePositionedChildren: Bool {
         return !bookmarkMarkers.isEmpty
             || !fieldSimples.isEmpty
@@ -344,6 +721,19 @@ extension Paragraph {
     /// prevent XML injection if a caller sets an unsanitized GUID value.
     private func openingPTag() -> String {
         var attrs: [String] = []
+        // PsychQuant/ooxml-swift#185: rsid family first — matches the
+        // relative order `SectionProperties`'s `AG_SectPrAttributes`-style
+        // rsid emission uses, base schema attributes before the w14:
+        // extension-namespace ones below.
+        let canonicalOrder = ["rsidRPr", "rsidR", "rsidDel", "rsidP", "rsidRDefault"]
+        for name in canonicalOrder {
+            if let value = rsidAttributes[name] {
+                attrs.append("w:\(name)=\"\(escapeXMLAttribute(value))\"")
+            }
+        }
+        for name in rsidAttributes.keys.sorted() where !canonicalOrder.contains(name) {
+            attrs.append("w:\(name)=\"\(escapeXMLAttribute(rsidAttributes[name]!))\"")
+        }
         if let paraId = w14ParaId {
             attrs.append("w14:paraId=\"\(escapeXMLAttribute(paraId))\"")
         }
@@ -356,44 +746,72 @@ extension Paragraph {
         return "<w:p \(attrs.joined(separator: " "))>"
     }
 
+    /// The `<w:pPr>…</w:pPr>` block (or empty string when `needsPPr` is
+    /// false — "drop empty `<w:pPr>` on emit": OOXML treats absence
+    /// equivalently to `<w:pPr/>`). Shared verbatim by `toXMLLegacy()` and
+    /// `toXMLSortedByPosition()` — both paths had the exact same logic
+    /// duplicated inline (confirmed byte-identical during the
+    /// PsychQuant/ooxml-swift#195 R2 investigation). This invariant is
+    /// asserted by `Issue4PPrRegressionGuardTests
+    /// .testEmptyPPrSelfClosingProducesNoUnrecognizedAndDropsEmptyBlock`. If
+    /// you extend the `needsPPr` condition (e.g. `|| isCustomDirectFormatting`),
+    /// update this one site + the test docstring.
+    ///
+    /// `@inline(never)`: PsychQuant/ooxml-swift#195 R2 — extracted (along
+    /// with the other `toXMLSortedByPosition()` helpers below) specifically
+    /// to shrink that function's `-Onone` (debug) stack frame, which
+    /// measured large enough to overflow a 512KB thread stack (the
+    /// approximate size of Swift's cooperative-pool worker threads, where
+    /// che-word-mcp's document saves actually run) after only 3 levels of
+    /// table nesting. `-Onone` never inlines regardless, but an optimizing
+    /// (release) build's single-call-site inliner could still fold a small
+    /// `private` helper back into its one caller and undo the split;
+    /// `@inline(never)` keeps this a real, separate stack frame in both
+    /// build configurations. See `Table.maxSerializationDepth`'s doc
+    /// comment and the R2 section of the fix report for the measurements.
+    @inline(never)
+    private func pPrBlockXML() -> String {
+        // PsychQuant/che-word-mcp#275: a revised paragraph mark rides inside
+        // the paragraph-mark rPr, so ParagraphProperties emits it.
+        // Prefer the insertion: an id can also belong to a run deletion in
+        // files whose ids are not unique.
+        let markRevisionXML: String? = markRevisionId.flatMap { id in
+            (revisions.first { $0.id == id && $0.type == .insertion } ?? revisions.first { $0.id == id })?.toMarkerXML()
+        }
+        let propsXML = properties.toXML(paragraphMarkRevisionXML: markRevisionXML)
+        let formatChangeRevision: Revision? = {
+            guard let id = paragraphFormatChangeRevisionId else { return nil }
+            return revisions.first { $0.id == id }
+        }()
+        let needsPPr = !propsXML.isEmpty
+            || properties.sectionBreak != nil
+            || formatChangeRevision != nil
+        guard needsPPr else { return "" }
+
+        var xml = "<w:pPr>\(propsXML)"
+
+        // 分節符放在段落屬性中
+        if let sectionBreak = properties.sectionBreak {
+            xml += "<w:sectPr><w:type w:val=\"\(sectionBreak.rawValue)\"/></w:sectPr>"
+        }
+
+        // v0.18.0+ (che-word-mcp#45): pPrChange tracks paragraph format change
+        if let revision = formatChangeRevision, let prev = previousProperties {
+            xml += revision.toOpeningXML()
+            xml += "<w:pPr>\(prev.toXML())</w:pPr>"
+            xml += revision.toClosingXML()
+        }
+
+        xml += "</w:pPr>"
+        return xml
+    }
+
     /// Legacy emit path used by API-built paragraphs (no source-loaded markers).
     /// Mirrors v3.12.0 behavior: bookmarks / commentRanges / runs / SDTs /
     /// hyperlinks / footnoteRefs / endnoteRefs / bookmark-end in fixed order.
     fileprivate func toXMLLegacy() -> String {
         var xml = openingPTag()
-
-        // Paragraph Properties
-        let propsXML = properties.toXML()
-        let formatChangeRevision: Revision? = {
-            guard let id = paragraphFormatChangeRevisionId else { return nil }
-            return revisions.first { $0.id == id }
-        }()
-        // `needsPPr` gate implements "drop empty <w:pPr> on emit" — an
-        // all-default paragraph emits nothing for pPr (OOXML treats absence ≡
-        // <w:pPr/>). This invariant is asserted by Issue4PPrRegressionGuardTests
-        // .testEmptyPPrSelfClosingProducesNoUnrecognizedAndDropsEmptyBlock; the
-        // sorted-by-position emit path at L502 mirrors this gate. If you extend
-        // either condition, update both sites + the test docstring to match.
-        let needsPPr = !propsXML.isEmpty
-            || properties.sectionBreak != nil
-            || formatChangeRevision != nil
-        if needsPPr {
-            xml += "<w:pPr>\(propsXML)"
-
-            // 分節符放在段落屬性中
-            if let sectionBreak = properties.sectionBreak {
-                xml += "<w:sectPr><w:type w:val=\"\(sectionBreak.rawValue)\"/></w:sectPr>"
-            }
-
-            // v0.18.0+ (che-word-mcp#45): pPrChange tracks paragraph format change
-            if let revision = formatChangeRevision, let prev = previousProperties {
-                xml += revision.toOpeningXML()
-                xml += "<w:pPr>\(prev.toXML())</w:pPr>"
-                xml += revision.toClosingXML()
-            }
-
-            xml += "</w:pPr>"
-        }
+        xml += pPrBlockXML()
 
         // 分頁符
         if hasPageBreak {
@@ -498,41 +916,28 @@ extension Paragraph {
     ///   of the legacy collections) keep byte-equivalent round-trip.
     fileprivate func toXMLSortedByPosition() -> String {
         var xml = openingPTag()
+        xml += pPrBlockXML()
+        xml += sortByPositionPreContentXML()
+        xml += Self.emitSortedPositionedEntries(
+            sortByPositionEntries(), paragraphRevisions: revisions)
+        xml += sortByPositionPostContentXML()
+        xml += "</w:p>"
+        return xml
+    }
 
-        // Paragraph Properties (mirrors legacy path).
-        let propsXML = properties.toXML()
-        let formatChangeRevision: Revision? = {
-            guard let id = paragraphFormatChangeRevisionId else { return nil }
-            return revisions.first { $0.id == id }
-        }()
-        // `needsPPr` gate — sorted-by-position counterpart of L371 (legacy emit
-        // path). Same drop-empty-pPr invariant locked in by
-        // Issue4PPrRegressionGuardTests
-        // .testEmptyPPrSelfClosingProducesNoUnrecognizedAndDropsEmptyBlock. Keep
-        // both sites in sync; if you add a new condition (e.g.,
-        // `|| isCustomDirectFormatting`), update both + the test docstring.
-        let needsPPr = !propsXML.isEmpty
-            || properties.sectionBreak != nil
-            || formatChangeRevision != nil
-        if needsPPr {
-            xml += "<w:pPr>\(propsXML)"
-            if let sectionBreak = properties.sectionBreak {
-                xml += "<w:sectPr><w:type w:val=\"\(sectionBreak.rawValue)\"/></w:sectPr>"
-            }
-            if let revision = formatChangeRevision, let prev = previousProperties {
-                xml += revision.toOpeningXML()
-                xml += "<w:pPr>\(prev.toXML())</w:pPr>"
-                xml += revision.toClosingXML()
-            }
-            xml += "</w:pPr>"
-        }
-
-        // v0.19.3+ (#56 round 2 P0-5): legacy pre-content collections. Mirrors
-        // legacy `toXMLLegacy` ordering. Skipped per-collection when the
-        // positioned variant is populated to avoid double-emit — Reader keeps
-        // `bookmarks` populated for backward-compat reads while also populating
-        // `bookmarkMarkers`, so emitting both would duplicate every source
-        // bookmark on round-trip.
+    /// v0.19.3+ (#56 round 2 P0-5): legacy pre-content collections. Mirrors
+    /// legacy `toXMLLegacy` ordering. Skipped per-collection when the
+    /// positioned variant is populated to avoid double-emit — Reader keeps
+    /// `bookmarks` populated for backward-compat reads while also populating
+    /// `bookmarkMarkers`, so emitting both would duplicate every source
+    /// bookmark on round-trip.
+    ///
+    /// `@inline(never)`: PsychQuant/ooxml-swift#195 R2 frame-splitting — see
+    /// `pPrBlockXML()`'s doc comment for why this whole family of helpers is
+    /// split out of `toXMLSortedByPosition()`.
+    @inline(never)
+    private func sortByPositionPreContentXML() -> String {
+        var xml = ""
         if hasPageBreak {
             xml += "<w:r><w:br w:type=\"page\"/></w:r>"
         }
@@ -552,14 +957,28 @@ extension Paragraph {
         for commentId in commentIds where !commentIdsCoveredByMarkers.contains(commentId) {
             xml += "<w:commentRangeStart w:id=\"\(commentId)\"/>"
         }
+        return xml
+    }
 
-        // Build (position, payload) pairs from every position-indexed collection.
-        // v0.19.2+ (#56 F3): runs are kept as `.run(Run)` rather than pre-emitted
-        // strings so the post-sort pass can group consecutive same-revisionId
-        // runs and wrap them in <w:ins>/<w:del>/<w:moveFrom>/<w:moveTo>. Without
-        // this grouping, source-loaded paragraphs with revision tracking would
-        // emit individual <w:r>...</w:r> with no enclosing revision wrapper —
-        // i.e., revision history silently wiped on round-trip.
+    /// Build the (position, payload) pairs from every position-indexed
+    /// collection, then stable-sort by position.
+    ///
+    /// v0.19.2+ (#56 F3): runs are kept as `.run(Run)` rather than pre-emitted
+    /// strings so the post-sort pass can group consecutive same-revisionId
+    /// runs and wrap them in <w:ins>/<w:del>/<w:moveFrom>/<w:moveTo>. Without
+    /// this grouping, source-loaded paragraphs with revision tracking would
+    /// emit individual <w:r>...</w:r> with no enclosing revision wrapper —
+    /// i.e., revision history silently wiped on round-trip.
+    ///
+    /// `@inline(never)`: PsychQuant/ooxml-swift#195 R2 frame-splitting — see
+    /// `pPrBlockXML()`'s doc comment. This is the biggest single contributor:
+    /// 13 separate loops each declaring their own iteration variable used to
+    /// live in ONE `-Onone` stack frame; splitting them into their own frame
+    /// (freed the moment this function returns, before the caller does any
+    /// more work) is where most of the measured stack-size reduction in the
+    /// R2 investigation came from.
+    @inline(never)
+    private func sortByPositionEntries() -> [(position: Int, entry: PositionedEntry)] {
         var positioned: [(position: Int, entry: PositionedEntry)] = []
 
         // v0.19.5+ (#56 R5-CONT P0 #6): runs / hyperlinks / fieldSimples /
@@ -627,10 +1046,23 @@ extension Paragraph {
 
         // Stable sort by position. Equal positions retain insertion order.
         positioned.sort { $0.position < $1.position }
+        return positioned
+    }
 
-        // Walk the sorted list. Whenever consecutive entries are `.run(_)`
-        // sharing the same `revisionId`, emit them inside a single revision
-        // wrapper. `.xml(_)` entries flush as-is.
+    /// Walk the sorted list. Whenever consecutive entries are `.run(_)`
+    /// sharing the same `revisionId`, emit them inside a single revision
+    /// wrapper. `.xml(_)` entries flush as-is.
+    ///
+    /// `static` (no `self`): only needs the sorted entries and the
+    /// paragraph's `revisions` list, both passed in explicitly.
+    /// `@inline(never)`: PsychQuant/ooxml-swift#195 R2 frame-splitting — see
+    /// `pPrBlockXML()`'s doc comment.
+    @inline(never)
+    private static func emitSortedPositionedEntries(
+        _ positioned: [(position: Int, entry: PositionedEntry)],
+        paragraphRevisions revisions: [Revision]
+    ) -> String {
+        var xml = ""
         var i = 0
         while i < positioned.count {
             switch positioned[i].entry {
@@ -666,13 +1098,20 @@ extension Paragraph {
                 i = j
             }
         }
+        return xml
+    }
 
-        // v0.19.3+ (#56 round 2 P0-4 + P0-5): legacy post-content collections.
-        // Mirrors `toXMLLegacy` ordering so any caller that mutated the legacy
-        // single-list collections on a sort-routed paragraph still gets their
-        // children emitted. For source-loaded paragraphs these collections are
-        // empty (parser populates the positioned variants instead).
-        //
+    /// v0.19.3+ (#56 round 2 P0-4 + P0-5): legacy post-content collections.
+    /// Mirrors `toXMLLegacy` ordering so any caller that mutated the legacy
+    /// single-list collections on a sort-routed paragraph still gets their
+    /// children emitted. For source-loaded paragraphs these collections are
+    /// empty (parser populates the positioned variants instead).
+    ///
+    /// `@inline(never)`: PsychQuant/ooxml-swift#195 R2 frame-splitting — see
+    /// `pPrBlockXML()`'s doc comment.
+    @inline(never)
+    private func sortByPositionPostContentXML() -> String {
+        var xml = ""
         // v0.19.4+ (#56 R3-NEW-2): only emit position-0 contentControls here
         // (API-built). Position>0 controls were already emitted in the sorted
         // list above at their source position; emitting them again would
@@ -732,7 +1171,11 @@ extension Paragraph {
         // generated by CommentRangeMarker — so the per-id check is critical:
         // skipping a covered id avoids double-emit of end markers AND prevents
         // duplicating an inline reference run that the source-loaded paragraph
-        // already carries (parsed as a Run with rawElements).
+        // already carries (parsed as a Run with rawElements). Recomputed here
+        // (cheap — a Set built from `commentRangeMarkers`, typically tiny)
+        // rather than threaded through from `sortByPositionPreContentXML()`,
+        // so each helper stays self-contained.
+        let commentIdsCoveredByMarkers = Set(commentRangeMarkers.map { $0.id })
         for commentId in commentIds where !commentIdsCoveredByMarkers.contains(commentId) {
             xml += "<w:commentRangeEnd w:id=\"\(commentId)\"/>"
             xml += "<w:r><w:commentReference w:id=\"\(commentId)\"/></w:r>"
@@ -748,8 +1191,6 @@ extension Paragraph {
                 xml += bookmark.toBookmarkEndXML()
             }
         }
-
-        xml += "</w:p>"
         return xml
     }
 
@@ -907,26 +1348,137 @@ extension Paragraph {
 }
 
 extension ParagraphProperties {
+    /// v3.13.0+ (#175)：ECMA-376 `CT_PPr` 子元素的 schema 位置，key 是 `w:`
+    /// 命名空間下的 local name。順序抄自 ISO/IEC 29500-4:2016 transitional
+    /// `wml.xsd` 的 `CT_PPrBase` sequence（33 個）加上 `CT_PPr` extension 的
+    /// `rPr`, `sectPr`, `pPrChange`，並與 python-docx `CT_PPr._tag_seq` 核對過。
+    /// `PPrSchemaOrderTests.schemaSequence` 以字面常數獨立寫了一份，表抄錯會被
+    /// 測試抓到。
+    ///
+    /// `toXML()` 以這張表排序 typed 欄位與 `rawChildren`。表外的 raw 子元素
+    /// （qualified name 不是 `w:<表內名稱>`：擴充命名空間、`mc:AlternateContent`、
+    /// 或 `w14:jc` 這種與表內同名但不同命名空間的元素）一律依「錨定」規則放：
+    ///
+    /// 1. 讀進來的表外元素（有 `rawChildSourceAnchors` 紀錄，以元素身分對應）：
+    ///    錨點 = **來源 `<w:pPr>`** 中它之前最近的 schema 已知兄弟（typed 或 raw
+    ///    都算）。緊接在錨點的 schema 位置之後（同一位置的已知元素之後、下一個
+    ///    schema 位置之前）；來源中它之前沒有已知兄弟 → pPr 最前面。錨點是
+    ///    「位置」不是元素：錨點元素之後被 typed 編輯或從 `rawChildren` 移除，
+    ///    表外元素仍停在那個位置；在 `rawChildren` 其他地方增刪元素也不影響它。
+    /// 2. 沒有紀錄（呼叫端自組或新加入）的 `mc:AlternateContent`：放在它的
+    ///    `mc:Choice`／`mc:Fallback` 第一個 `w:` 子元素的 schema 位置——經 MCE
+    ///    處理、換成該分支內容後仍是合法順序（分支只包一種元素時）。
+    /// 3. 其他沒有紀錄的表外元素：錨定在 **`rawChildren` 陣列**中它之前最近的
+    ///    schema 已知 raw 子元素之後；前面沒有 → pPr 最前面。
+    /// 4. 同一位置的多個表外元素維持 `rawChildren` 中的先後。
+    ///
+    /// `sectPr` 與 `pPrChange` 由 `Paragraph` 的 pPr 包裝層在本函式輸出之後
+    /// 輸出（`CT_PPr` 最後兩個位置），錨定在它們之後的未知元素因此會落在
+    /// `rPr` 之後、`sectPr` 之前。
+    internal static let canonicalPPrPosition: [String: Int] = [
+        "pStyle": 1, "keepNext": 2, "keepLines": 3, "pageBreakBefore": 4,
+        "framePr": 5, "widowControl": 6, "numPr": 7, "suppressLineNumbers": 8,
+        "pBdr": 9, "shd": 10, "tabs": 11, "suppressAutoHyphens": 12,
+        "kinsoku": 13, "wordWrap": 14, "overflowPunct": 15, "topLinePunct": 16,
+        "autoSpaceDE": 17, "autoSpaceDN": 18, "bidi": 19, "adjustRightInd": 20,
+        "snapToGrid": 21, "spacing": 22, "ind": 23, "contextualSpacing": 24,
+        "mirrorIndents": 25, "suppressOverlap": 26, "jc": 27, "textDirection": 28,
+        "textAlignment": 29, "textboxTightWrap": 30, "outlineLvl": 31, "divId": 32,
+        "cnfStyle": 33, "rPr": 34, "sectPr": 35, "pPrChange": 36,
+    ]
+
+    /// 錨點不存在（規則 3）時的位置：早於所有 schema 位置。
+    private static let leadingPosition = 0
+
+    /// raw XML 開頭元素的 schema local name；qualified name 不是 `w:<表內名稱>`
+    /// 時回傳 nil（= 表外元素）。與 `DocxReader` 一致以 `w:` 前綴認定
+    /// WordprocessingML 命名空間——reader 的 typed 解析本來就只認 `w:` 前綴。
+    internal static func schemaLocalName(ofRawXML xml: String) -> String? {
+        guard let qualified = rawQualifiedName(xml),
+              qualified.hasPrefix("w:") else { return nil }
+        let local = String(qualified.dropFirst(2))
+        return canonicalPPrPosition[local] == nil ? nil : local
+    }
+
+    /// `mc:AlternateContent`（任何前綴）的 `mc:Choice`／`mc:Fallback` 第一個直接
+    /// 子元素若是 `w:<CT_PPr 元素>`，回傳其中最小的 schema 位置；否則 nil。
+    /// 只看每個分支的第一個子元素：`<w:rPr><w:snapToGrid/></w:rPr>` 這種巢狀
+    /// 內容裡的 `snapToGrid` 是 rPr 的子元素，不能拿來定位。
+    private static func wrappedSchemaPosition(ofAlternateContent xml: String) -> Int? {
+        guard let qualified = rawQualifiedName(xml),
+              qualified.split(separator: ":").last == "AlternateContent" else { return nil }
+        let pattern = #"<[A-Za-z_][\w.-]*:(?:Choice|Fallback)\b[^>]*>\s*<w:([A-Za-z]+)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let ns = xml as NSString
+        return regex.matches(in: xml, range: NSRange(location: 0, length: ns.length))
+            .compactMap { canonicalPPrPosition[ns.substring(with: $0.range(at: 1))] }
+            .min()
+    }
+
+    private static func rawQualifiedName(_ xml: String) -> String? {
+        let trimmed = xml.drop { $0.isWhitespace }
+        guard trimmed.first == "<" else { return nil }
+        let name = trimmed.dropFirst().prefix { !$0.isWhitespace && $0 != "/" && $0 != ">" }
+        guard let first = name.first, first != "!", first != "?" else { return nil }
+        return String(name)
+    }
+
     /// 轉換為 OOXML XML 字串
+    ///
+    /// v3.13.0+ (#175)：所有子元素依 `canonicalPPrPosition` 的 `CT_PPr` schema
+    /// 順序輸出——typed 欄位與 `rawChildren` 放進同一條排序管線，表外 raw 子元素
+    /// 依錨定規則放置。修正前的固定順序是 pStyle → numPr → jc → spacing → ind →
+    /// keepNext → keepLines → pageBreakBefore → pBdr → shd → rawChildren → rPr。
     public func toXML() -> String {
-        var parts: [String] = []
+        toXML(paragraphMarkRevisionXML: nil)
+    }
+
+    /// PsychQuant/che-word-mcp#275: `paragraphMarkRevisionXML` is a
+    /// self-closing `<w:ins/>` / `<w:del/>` for a revised paragraph mark
+    /// (supplied by `Paragraph`, which owns the revision). CT_ParaRPr puts
+    /// the track-change group before EG_RPrBase, so it is the first child of
+    /// the mark `<w:rPr>`; the `<w:rPr>` is created when there are no mark
+    /// properties.
+    internal func toXML(paragraphMarkRevisionXML: String?) -> String {
+        // (position, tier, sequence, xml)：tier 0 = schema 已知元素，tier 1 =
+        // 錨定在該位置之後的表外元素；sequence 保持同位置內的加入順序。
+        var slots: [(position: Int, tier: Int, sequence: Int, xml: String)] = []
+        func add(_ name: String, _ xml: String) {
+            slots.append((Self.canonicalPPrPosition[name]!, 0, slots.count, xml))
+        }
 
         // 樣式
         if let style = style {
-            parts.append("<w:pStyle w:val=\"\(escapeXMLAttribute(style))\"/>")
+            add("pStyle", "<w:pStyle w:val=\"\(escapeXMLAttribute(style))\"/>")
+        }
+
+        // 分頁控制
+        if keepNext {
+            add("keepNext", "<w:keepNext/>")
+        }
+        if keepLines {
+            add("keepLines", "<w:keepLines/>")
+        }
+        if pageBreakBefore {
+            add("pageBreakBefore", "<w:pageBreakBefore/>")
         }
 
         // 編號
         if let numbering = numbering {
-            parts.append("<w:numPr>")
-            parts.append("<w:ilvl w:val=\"\(numbering.level)\"/>")
-            parts.append("<w:numId w:val=\"\(numbering.numId)\"/>")
-            parts.append("</w:numPr>")
+            add("numPr", "<w:numPr><w:ilvl w:val=\"\(numbering.level)\"/>"
+                + "<w:numId w:val=\"\(numbering.numId)\"/></w:numPr>")
         }
 
-        // 對齊
-        if let alignment = alignment {
-            parts.append("<w:jc w:val=\"\(alignment.rawValue)\"/>")
+        // 段落邊框 / 段落底色。v3.13.0+ (#176)：讀取後沒被指派過（來源原文還在）
+        // → 原樣輸出原文（theme 色、bar 邊、enum 外的 val 一個都不少）；否則 typed。
+        // 投影相等的檢查是防呆：`didSet` 已保證有原文時值就是讀取當下的投影。
+        if let border = border {
+            add("pBdr", sourceBorder.flatMap { $0.projection == border ? $0.xml : nil }
+                ?? border.toXML())
+        }
+        if let shading = shading {
+            add("shd", sourceShading.flatMap { $0.projection == shading ? $0.xml : nil }
+                ?? shading.toXML())
         }
 
         // 間距
@@ -945,7 +1497,7 @@ extension ParagraphProperties {
                 attrs.append("w:lineRule=\"\(lineRule.rawValue)\"")
             }
             if !attrs.isEmpty {
-                parts.append("<w:spacing \(attrs.joined(separator: " "))/>" )
+                add("spacing", "<w:spacing \(attrs.joined(separator: " "))/>")
             }
         }
 
@@ -965,47 +1517,67 @@ extension ParagraphProperties {
                 attrs.append("w:hanging=\"\(hanging)\"")
             }
             if !attrs.isEmpty {
-                parts.append("<w:ind \(attrs.joined(separator: " "))/>" )
+                add("ind", "<w:ind \(attrs.joined(separator: " "))/>")
             }
         }
 
-        // 分頁控制
-        if keepNext {
-            parts.append("<w:keepNext/>")
-        }
-        if keepLines {
-            parts.append("<w:keepLines/>")
-        }
-        if pageBreakBefore {
-            parts.append("<w:pageBreakBefore/>")
+        // 對齊
+        if let alignment = alignment {
+            add("jc", "<w:jc w:val=\"\(alignment.rawValue)\"/>")
         }
 
-        // 段落邊框
-        if let border = border {
-            parts.append(border.toXML())
-        }
-
-        // 段落底色
-        if let shading = shading {
-            parts.append(shading.toXML())
-        }
-
-        // v0.20.2+ (#217 sub-stack D): paragraph-mark <w:rPr> emitted after
-        // typed pPr children (pStyle, jc, spacing, ind, numPr, keep*, border,
-        // shading) and before closing </w:pPr>. ECMA-376 §17.3.1.27 places
-        // <w:rPr> near the end of CT_PPrBase children; Word tolerates this
-        // position. RunProperties.toXML() returns the inner content (rStyle,
+        // v0.20.2+ (#217 sub-stack D): paragraph-mark <w:rPr> (CT_PPr 的 rPr
+        // 位置). RunProperties.toXML() returns the inner content (rStyle,
         // b, rFonts, lang, rawChildren, etc.) without the outer wrapper, so
         // we wrap with <w:rPr>...</w:rPr> here. Skip emission when nil OR
         // when the inner content is empty — matches the "no synthetic empty
         // <w:rPr/>" gate discipline established in sub-stack B-CONT-2.
-        if let markProps = markRunProperties {
-            let inner = markProps.toXML()
-            if !inner.isEmpty {
-                parts.append("<w:rPr>\(inner)</w:rPr>")
+        //
+        // CT_ParaRPr: the track-change group (ins, del, moveFrom, moveTo)
+        // comes before the formatting. A deleted or moved mark stays raw, so
+        // those raw children move up next to the typed insertion
+        // (che-word-mcp#275 round 4).
+        let markTrackChanges: Set<String> = ["del", "moveFrom", "moveTo"]
+        var markProperties = markRunProperties
+        let rawMarkTrackChanges = markProperties?.rawChildren?.filter { markTrackChanges.contains($0.name) } ?? []
+        markProperties?.rawChildren?.removeAll { markTrackChanges.contains($0.name) }
+        if markProperties?.rawChildren?.isEmpty == true { markProperties?.rawChildren = nil }
+        let markInner = (paragraphMarkRevisionXML ?? "") + rawMarkTrackChanges.map(\.xml).joined()
+            + (markProperties?.toXML() ?? "")
+        if !markInner.isEmpty {
+            add("rPr", "<w:rPr>\(markInner)</w:rPr>")
+        }
+
+        // v3.12.0+ (#168) / v3.13.0+ (#175): pPr children the typed model
+        // doesn't recognize (kinsoku, snapToGrid, widowControl, …), captured
+        // verbatim by `DocxReader.parseParagraphProperties`, each slotted by
+        // element name; 表外元素依 `canonicalPPrPosition` 說明的錨定規則放置。
+        var unusedRecords = rawChildSourceAnchors
+        var precedingKnown: String? = nil
+        for raw in rawChildren {
+            if let local = Self.schemaLocalName(ofRawXML: raw.xml) {
+                slots.append((Self.canonicalPPrPosition[local]!, 0, slots.count, raw.xml))
+                precedingKnown = local
+                continue
+            }
+            func position(after anchor: String?) -> Int {
+                anchor.flatMap { Self.canonicalPPrPosition[$0] } ?? Self.leadingPosition
+            }
+            if let record = unusedRecords.firstIndex(where: { $0.xml == raw.xml }) {
+                // 規則 1：讀進來的表外元素，以元素身分對應來源錨點。
+                slots.append((position(after: unusedRecords.remove(at: record).anchor), 1, slots.count, raw.xml))
+            } else if let wrapped = Self.wrappedSchemaPosition(ofAlternateContent: raw.xml) {
+                // 規則 2：沒有紀錄的 mc:AlternateContent 佔它包著的元素的位置。
+                slots.append((wrapped, 0, slots.count, raw.xml))
+            } else {
+                // 規則 3：沒有紀錄的其他表外元素，錨定在陣列中前一個已知元素。
+                slots.append((position(after: precedingKnown), 1, slots.count, raw.xml))
             }
         }
 
-        return parts.joined()
+        slots.sort {
+            ($0.position, $0.tier, $0.sequence) < ($1.position, $1.tier, $1.sequence)
+        }
+        return slots.map(\.xml).joined()
     }
 }
