@@ -10,6 +10,12 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
+- **XML 空白的判定改成逐 Unicode scalar，不再漏掉 CRLF**（#256、#257）。Swift 把 CR LF 當成一個 `Character`，它不等於 `" "`、`"\t"`、`"\n"`、`"\r"` 中的任何一個，逐 `Character` 比對這四個會漏掉它（與 #163 同一個成因）。新增內部的 `Character.isXMLWhitespace`（U+0020、U+0009、U+000A、U+000D，逐 scalar），下列三處改用它：
+  - `OperationReducer.setFragmentText`：`setRunFormatInRange` 拆開 run 之後，頭或尾是 CRLF 的片段現在也帶 `xml:space="preserve"`（#256）。頭尾改看第一個與最後一個 scalar，所以「空格加組合符號」開頭的片段也算。
+  - `WhitespaceOverlay`：`<w:t`、`<w:delText` 後面直接接 CRLF 時現在被認成標籤名稱的邊界。以前這個元素不被計數，同一個 part 裡它之後的保留空白序號都錯位一格（#257）。
+  - `BodySurgery.repairNamespaces`：開始標籤名稱後面是 CRLF 時，`xmlns:*` 宣告現在插在名稱後面。以前會越過 CRLF，插到後面第一個空格、`/` 或 `>` 的位置，那個位置可能在屬性值裡（#257）。
+  - #257 列的其餘各項都在 `RawChannelSlotSurgery.swift`，以 #163 的改動為前提，這一版沒有處理。
+
 - **追蹤修訂的設定改用 `<w:trackRevisions/>` 讀寫**（#227）。以前讀寫的是 `<w:trackChanges/>`，WordprocessingML 沒有這個元素（設定是 `w:trackRevisions`，ECMA-376 Part 1 §17.15.1.90）。結果是兩個方向都看不到對方：Word 存成審閱模式的文件讀進來是「沒有追蹤」，`enableTrackChanges()` 之後存的檔案在 Word 裡追蹤修訂是關的。
   - 讀：`<w:trackRevisions>` 存在時由它的值決定（`w:val="0"`／`false`／`off` 是關）；不存在時才看舊的 `<w:trackChanges>`，所以舊版存的檔案仍讀成有追蹤。
   - 寫：寫 `<w:trackRevisions/>`，放在 `CT_Settings` 規定的位置（`revisionView` 之後、`doNotTrackMoves` 之前）。`trackRevisions` 排序用的後繼元素表依 `wml.xsd` 補齊；以前 66 個裡少了 28 個，來源檔裡旗標之後第一個出現的元素不在表裡時會插錯位置。`evenAndOddHeaders` 的那張表這次沒有動。
