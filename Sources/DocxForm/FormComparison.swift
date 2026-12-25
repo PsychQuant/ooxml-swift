@@ -8,9 +8,7 @@
 // by cell, because the pairing would be a guess. What both copies have is
 // taken as the form itself and not reported.
 //
-// Read-only. Not compared: paragraphs outside tables, text boxes, images,
-// numbers Word generates for numbered lists, and list bullets that come from a
-// paragraph style. Text a tracked change deleted or moved away does not count.
+// Read-only. `FormComparison.compare` lists what is not compared.
 
 import Foundation
 
@@ -95,6 +93,16 @@ public enum FormComparison {
     /// Differences in document order, document properties last. Throws
     /// `XMLScanError` when a part cannot be read and `FormComparisonError`
     /// when the main part is not a Word document.
+    ///
+    /// Not compared, so an empty result does not rule them out:
+    /// - paragraphs outside tables, text boxes and images;
+    /// - numbers Word generates, and list bullets from a paragraph style;
+    /// - font colour, underline, strikethrough and other character formatting;
+    /// - shading of a whole paragraph, cell or table (`w:shd` outside `w:rPr`),
+    ///   and any highlight or shading that comes from a style;
+    /// - the highlight or shading of an empty paragraph.
+    ///
+    /// Text a tracked change deleted or moved away does not count.
     public static func compare(_ first: FormComparisonInput, _ second: FormComparisonInput) throws -> [FormDifference] {
         var a = try FormCopy(first), b = try FormCopy(second)
         // Bullets known on one side only would all look like differences.
@@ -283,6 +291,8 @@ public enum FormComparison {
             if contentA.text != contentB.text {
                 out.append(.text(position, first: contentA.text, second: contentB.text))
             }
+            nested += compareTables(a.tables(inCell: cellA.tc), in: a, b.tables(inCell: cellB.tc), in: b)
+            guard contentA.isMarked || contentB.isMarked else { continue }
             let alignment = CellContent.align(contentA, contentB)
             func marks(_ mark: KeyPath<CellContent.Unit, String?>,
                        _ make: (CellPosition, [FormattedText], [FormattedText]) -> FormDifference) {
@@ -295,7 +305,6 @@ public enum FormComparison {
             // A symbol on one side only is already a text difference.
             let fonts = CellContent.changedSymbolFonts(contentA, contentB, alignment: alignment.first)
             if !fonts.first.isEmpty { out.append(.symbolFont(position, first: fonts.first, second: fonts.second)) }
-            nested += compareTables(a.tables(inCell: cellA.tc), in: a, b.tables(inCell: cellB.tc), in: b)
         }
         // Equal cells imply equal continuation cells, so these pair up too.
         for (cellA, cellB) in zip(gridA.continuations, gridB.continuations) {
@@ -375,6 +384,7 @@ private struct CellContent {
 
     private var units: [Unit] = []
     var text: String { Self.string(units[...]) }
+    var isMarked: Bool { units.contains { $0.highlight != nil || $0.shading != nil || $0.symbolFont != nil } }
 
     init(of tc: Int, in copy: FormCopy) {
         let index = copy.index
@@ -522,8 +532,8 @@ private struct CellContent {
     // MARK: Comparing marks
 
     /// Most character pairs the middle of two different texts is aligned over.
-    /// Beyond it the middle counts as having no counterpart, so its marks are
-    /// reported rather than dropped.
+    /// Beyond it the whole middle is one stretch of differing text, whose marks
+    /// are reported unless both sides show the same ones.
     private static let maxAlignedPairs = 1_000_000
 
     /// For each character, its counterpart in the other cell: the same
@@ -565,12 +575,41 @@ private struct CellContent {
         return (first, second)
     }
 
-    /// The stretches carrying a mark that their counterparts do not carry.
+    /// The stretches carrying a mark that the other cell does not have there.
+    /// Between two aligned characters the texts differ, but a field shaded in
+    /// both copies is part of the form whatever was written in it: when both
+    /// sides show the same marks in the same order, nothing is reported.
     func spans(of mark: KeyPath<Unit, String?>, notIn other: CellContent, alignment: [Int?]) -> [FormattedText] {
-        spans { u in
-            guard let value = units[u][keyPath: mark] else { return nil }
-            if let v = alignment[u], other.units[v][keyPath: mark] == value { return nil }
-            return value
+        var isOnlyHere = [Bool](repeating: false, count: units.count)
+        var u = 0
+        while u < units.count {
+            if let v = alignment[u] {
+                isOnlyHere[u] = units[u][keyPath: mark] != other.units[v][keyPath: mark]
+                u += 1
+                continue
+            }
+            let start = u
+            while u < units.count, alignment[u] == nil { u += 1 }
+            // An aligned neighbour marked alike on both sides counts too: text
+            // added inside or at the edge of a shaded field is still that field.
+            func isAlike(_ i: Int) -> Bool {
+                guard units.indices.contains(i), let v = alignment[i] else { return false }
+                return units[i][keyPath: mark] == other.units[v][keyPath: mark]
+            }
+            let lower = isAlike(start - 1) ? 1 : 0, upper = isAlike(u) ? 1 : 0
+            let otherStart = start > 0 ? alignment[start - 1]! + 1 : 0
+            let otherEnd = u < units.count ? alignment[u]! : other.units.count
+            let isSame = sequence(of: mark, in: (start - lower)..<(u + upper))
+                == other.sequence(of: mark, in: (otherStart - lower)..<(otherEnd + upper))
+            for i in start..<u { isOnlyHere[i] = !isSame }
+        }
+        return spans { isOnlyHere[$0] ? units[$0][keyPath: mark] : nil }
+    }
+
+    /// The marks along a stretch, each listed once per run of characters.
+    private func sequence(of mark: KeyPath<Unit, String?>, in range: Range<Int>) -> [String?] {
+        units[range].reduce(into: []) { out, unit in
+            if out.isEmpty || out[out.count - 1] != unit[keyPath: mark] { out.append(unit[keyPath: mark]) }
         }
     }
 
