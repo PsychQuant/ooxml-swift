@@ -480,6 +480,7 @@ public enum ScriptExporter {
             canonicalIDs[entry.opID.uuidString] = canonicalIDByIndex[index]
         }
 
+        let references = References(entries)
         var i = 0
         while i < entries.count {
             let entry = entries[i]
@@ -520,6 +521,12 @@ public enum ScriptExporter {
                 continue
             }
 
+            if slotByEntry[i] == nil, let (block, count) = orderedParagraphBlock(
+                entries: entries, at: i, references: references) {
+                body.append(contentsOf: block)
+                i += count
+                continue
+            }
             if case .appendParagraph(let container, let payload) = entry.op,
                container == nil,
                entry.source == .swift,
@@ -575,6 +582,51 @@ public enum ScriptExporter {
         return [head,
                 "\(pad)    \(slotName ?? quote(payload.text))",
                 "\(pad)}"]
+    }
+
+    /// What the entries of a log refer to.
+    private struct References {
+        /// How often each element is addressed.
+        var elements: [ElementID: Int] = [:]
+        /// The operations that an undo or redo names.
+        var operations = Set<UUID>()
+
+        init(_ entries: [LogEntry]) {
+            for entry in entries {
+                switch entry.op {
+                case .undo(let id), .redo(let id): operations.insert(id)
+                default: for id in OperationReducer.referencedElementIDs(in: entry.op) { elements[id, default: 0] += 1 }
+                }
+            }
+        }
+    }
+
+    /// The block for a paragraph whose text has inline atoms in it, and how
+    /// many entries it stands for: an empty `appendParagraph`, the runs and the
+    /// atoms, as `OrderedInlineContent` writes them. Nil when the entries hold
+    /// anything the block would lose: formatting, other content, or an
+    /// operation elsewhere that refers to one of them.
+    private static func orderedParagraphBlock(entries: [LogEntry], at index: Int,
+                                              references: References) -> (block: [String], count: Int)? {
+        guard index + 2 < entries.count,
+              case .appendParagraph(in: nil, let payload) = entries[index].op, payload.text.isEmpty,
+              let paraId = payload.paraId, !paraId.isEmpty,
+              case .setParagraphContent(let target, let items) = entries[index + 1].op,
+              target.raw == "w14:paraId=\(paraId)",
+              let frame = paragraphBlock(payload: payload, paraId: paraId, indent: 8) else { return nil }
+        var atoms: [Operation] = []
+        for entry in entries[(index + 2)...] {
+            guard OrderedInlineContent.spelling(of: entry.op) != nil else { break }
+            atoms.append(entry.op)
+        }
+        guard let (lines, used) = OrderedInlineContent.lines(items: items, atoms: atoms), used > 0 else { return nil }
+        let range = index..<(index + 2 + used)
+        guard entries[range].allSatisfy({ $0.source == .swift }) else { return nil }
+
+        // The importer gives the runs and the operations new ids.
+        let toRuns = items.reduce(0) { $0 + ($1.runID.flatMap { references.elements[ElementID(libraryUUID: $0)] } ?? 0) }
+        guard toRuns == used, entries[range].allSatisfy({ !references.operations.contains($0.opID) }) else { return nil }
+        return ([frame[0]] + lines.map { "            " + $0 } + [frame[2]], 2 + used)
     }
 
     /// The first top-level `appendParagraph` entry carrying `paraId`.
@@ -726,14 +778,51 @@ public enum ScriptImporter {
     private struct ParagraphState {
         var paraId: String
         var styleId: String?
-        var textParts: [String] = []
-        /// Inline-atom ops collected from the body; flushed AFTER the
-        /// paragraph's own appendParagraph op so the atoms' target exists
-        /// at replay time.
-        var pendingAtoms: [Operation] = []
+        /// Strings, slot values and inline atoms, in the order written.
+        var parts: [InlinePart] = []
         /// Slots the body refers to.
         var slotReferences: [SlotMention] = []
         var line: Int
+    }
+
+    private enum InlinePart {
+        case text(String)
+        case atom((ElementID) -> Operation)
+    }
+
+    /// The operations of a paragraph block, the one that holds the text at
+    /// `textIndex`. Text and then atoms: `appendParagraph` with the joined
+    /// text, and one operation per atom on the paragraph. With text after an
+    /// atom that would move the atom to the end, so the block takes the form
+    /// WordDSLSwift gives it: every string a run of its own, every atom in the
+    /// run before it (#284).
+    private static func operations(for paragraph: ParagraphState) -> (operations: [Operation], textIndex: Int) {
+        let target = ElementID(rawString: "w14:paraId=\(paragraph.paraId)")
+        func append(_ text: String) -> Operation {
+            .appendParagraph(in: nil, paragraph: ParagraphPayload(
+                text: text, styleId: paragraph.styleId, paraId: paragraph.paraId))
+        }
+        var texts: [String] = [], atoms: [Operation] = []
+        var textAfterAtom = false
+        for part in paragraph.parts {
+            switch part {
+            case .text(let text):
+                texts.append(text)
+                if !atoms.isEmpty { textAfterAtom = true }
+            case .atom(let make):
+                atoms.append(make(target))
+            }
+        }
+        guard textAfterAtom else { return ([append(texts.joined())] + atoms, 0) }
+
+        var content = OrderedInlineContent()
+        for part in paragraph.parts {
+            switch part {
+            case .text(let text): content.append(text: text)
+            case .atom(let make): content.append(atom: make)
+            }
+        }
+        return ([append("")] + content.operations(target: target), 1)
     }
 
     /// Parses canonical `.mdocx` source back into an `OperationLog`.
@@ -975,16 +1064,13 @@ public enum ScriptImporter {
                 if paragraph != nil {
                     // close of a Paragraph body
                     let p = paragraph!
+                    let (operations, textIndex) = operations(for: p)
                     slotBodyReferences += p.slotReferences.map {
                         SlotBodyReference(slot: $0, paraId: p.paraId,
-                                          entryIndex: log.entries.count)
+                                          entryIndex: log.entries.count + textIndex)
                     }
-                    log.append(.appendParagraph(in: nil, paragraph: ParagraphPayload(
-                        text: p.textParts.joined(),
-                        styleId: p.styleId,
-                        paraId: p.paraId)), source: .swift)
-                    for atom in p.pendingAtoms {
-                        log.append(atom, source: .swift)
+                    for operation in operations {
+                        log.append(operation, source: .swift)
                     }
                     blockOpeningLine = p.line
                     paragraph = nil
@@ -1070,25 +1156,20 @@ public enum ScriptImporter {
 
             if scopeStack.last == .paragraph, paragraph != nil {
                 if let m = match(line, #"^"((?:[^"\\]|\\.)*)"$"#) {
-                    paragraph!.textParts.append(unescape(m[0]))
+                    paragraph!.parts.append(.text(unescape(m[0])))
                     continue
                 }
                 // Inline atoms as standalone children (`mdocx-grammar`
-                // "Special-character inline atoms"). The paragraph itself is
-                // the op target — the reducer synthesizes the wrapping
-                // `<w:r>` (rule pinned in `ooxml-operation-log`, §4b).
-                // NOTE: the paragraph's appendParagraph op is emitted at the
-                // closing brace, AFTER these atom ops — the atoms queue on
-                // the pending-atom list and flush after the paragraph op so
-                // replay order stays applicable.
+                // "Special-character inline atoms"). They become operations at
+                // the closing brace, after the paragraph's own: see
+                // `operations(for:)`.
                 let atomOps: [String: (ElementID) -> Operation] = [
                     "Tab()": { .insertTab(in: $0) },
                     "Break()": { .insertBreak(in: $0) },
                     "NoBreakHyphen()": { .insertNoBreakHyphen(in: $0) },
                 ]
                 if let makeOp = atomOps[line] {
-                    let target = ElementID(rawString: "w14:paraId=\(paragraph!.paraId)")
-                    paragraph!.pendingAtoms.append(makeOp(target))
+                    paragraph!.parts.append(.atom(makeOp))
                     continue
                 }
                 // Slot reference (Phase D task 4.1): a bare identifier that
@@ -1110,7 +1191,7 @@ public enum ScriptImporter {
                             line: lineNo, column: column,
                             reason: "slot `\(line)`: \(problem)")
                     }
-                    paragraph!.textParts.append(value)
+                    paragraph!.parts.append(.text(value))
                     paragraph!.slotReferences.append(
                         SlotMention(name: line, line: lineNo, column: column))
                     continue
