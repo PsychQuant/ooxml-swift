@@ -69,17 +69,20 @@ public enum FormParagraphIds {
         // Ids are looked up as `w14:paraId`, so another prefix for the
         // namespace would leave a paragraph with two.
         let opening = index.openingTagString(root)
-        if let other = prefix(boundTo: w14, in: opening), other != "w14" {
+        if let other = prefixes(boundTo: w14, in: opening).first(where: { $0 != "w14" }) {
             throw FormError.malformedPart("根元素用 \(other) 當 w14 命名空間的前綴，無法加上 w14:paraId")
         }
         try declare("w14", w14)
-        let compatibilityPrefix = prefix(boundTo: compatibility, in: opening) ?? "mc"
+        // Several prefixes may be bound to the namespace; the list is written once.
+        let candidates = prefixes(boundTo: compatibility, in: opening)
+        let compatibilityPrefix = candidates.first { index.attribute("\($0):Ignorable", of: root) != nil }
+            ?? candidates.first ?? "mc"
         try declare(compatibilityPrefix, compatibility)
         var edits: [Edit] = []
         if let range = index.attributeValueRange("\(compatibilityPrefix):Ignorable", of: root) {
-            let prefixes = XMLText.decode(index.string(range)).split { $0.isWhitespace }
-            if !prefixes.contains("w14") {
-                edits.append(.insert(prefixes.isEmpty ? "w14" : " w14", at: range.upperBound))
+            let listed = XMLText.decode(index.string(range)).split { $0.isWhitespace }
+            if !listed.contains("w14") {
+                edits.append(.insert(listed.isEmpty ? "w14" : " w14", at: range.upperBound))
             }
         } else {
             added += " \(compatibilityPrefix):Ignorable=\"w14\""
@@ -88,12 +91,12 @@ public enum FormParagraphIds {
         return edits
     }
 
-    /// The first prefix that an opening tag binds to `namespace`.
-    private static func prefix(boundTo namespace: String, in opening: String) -> String? {
+    /// The prefixes that an opening tag binds to `namespace`.
+    private static func prefixes(boundTo namespace: String, in opening: String) -> [String] {
         let pattern = "\\sxmlns:([^\\s=]+)\\s*=\\s*[\"']" + NSRegularExpression.escapedPattern(for: namespace) + "[\"']"
-        guard let regex = try? NSRegularExpression(pattern: pattern),
-              let match = regex.firstMatch(in: opening, range: NSRange(opening.startIndex..., in: opening)),
-              let range = Range(match.range(at: 1), in: opening) else { return nil }
-        return String(opening[range])
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        return regex.matches(in: opening, range: NSRange(opening.startIndex..., in: opening)).compactMap {
+            Range($0.range(at: 1), in: opening).map { String(opening[$0]) }
+        }
     }
 }

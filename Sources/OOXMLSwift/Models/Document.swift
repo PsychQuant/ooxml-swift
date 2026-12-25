@@ -5967,7 +5967,8 @@ extension WordDocument {
     ///
     /// Locates the ContentControl anywhere in the document tree (paragraph
     /// children, block-level wrappers, nested children). Replaces the
-    /// content with a single run containing `newText`. The SDT's `<w:sdtPr>`
+    /// content, nested controls included (#303), with a single run
+    /// containing `newText`. The SDT's `<w:sdtPr>`
     /// (tag, alias, type, lockType, placeholder) is preserved untouched.
     ///
     /// - Throws: `WordError.contentControlNotFound(id)` when no SDT has the
@@ -5985,6 +5986,7 @@ extension WordDocument {
                 throw WordError.unsupportedSDTType(control.sdt.type)
             case .richText, .plainText, .date, .bibliography, .citation:
                 control.content = newContent
+                control.children = []
             }
         }
         guard result else { throw WordError.contentControlNotFound(id) }
@@ -5992,7 +5994,7 @@ extension WordDocument {
     }
 
     /// Replace the entire `<w:sdtContent>` region of a ContentControl with
-    /// the supplied XML fragment. Validates the input against an element
+    /// the supplied XML fragment; controls nested in it go too. Validates the input against an element
     /// whitelist before applying.
     ///
     /// - Throws: `WordError.contentControlNotFound(id)` when not found.
@@ -6003,12 +6005,12 @@ extension WordDocument {
             throw WordError.disallowedElement(bad)
         }
         // Text and nothing are read as `ContentControl.toXML()` reads them.
-        let isXML = contentXML.unicodeScalars.first { !$0.isXMLWhitespace } == "<"
-        let block: BodyChild = isXML
+        let block: BodyChild = ContentControl.isXML(contentXML)
             ? .rawBlockElement(RawElement(name: "sdtContent", xml: SDTContentLevel.block(contentXML)))
             : .paragraph(Paragraph(text: contentXML))
         let result = try mutateContentControl(id: id, blocks: [block]) { control in
             control.content = contentXML
+            control.children = []
         }
         guard result else { throw WordError.contentControlNotFound(id) }
         markTypedDirty("word/document.xml")

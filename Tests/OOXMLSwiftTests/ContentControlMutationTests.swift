@@ -290,7 +290,7 @@ final class ContentControlMutationTests: XCTestCase {
     }
 
     func testTextAndNothingAsBlockLevelContent() throws {
-        for text in ["plain & text", ""] {
+        for text in ["plain & text", "<a@b.com>", ""] {
             var doc = makeDocWithBlockLevelSDTs()
             try doc.replaceContentControlContent(id: 2, contentXML: text)
             XCTAssertEqual(texts(try reopened(doc)).inner, [text])
@@ -407,6 +407,18 @@ final class ContentControlMutationTests: XCTestCase {
                 XCTAssertEqual(texts(in: saved), texts(in: expected), "\(content): \(find)")
             }
         }
+    }
+
+    /// #303: the whole content is replaced, as for a block-level control.
+    func testNewContentReplacesNestedControlsToo() throws {
+        let nested = #"<w:sdt><w:sdtPr><w:id w:val="2"/></w:sdtPr><w:sdtContent><w:r><w:t>IN</w:t></w:r></w:sdtContent></w:sdt>"#
+        let start = try readControl(nested + "<w:r><w:t>mid</w:t></w:r>" + nested)
+        var doc = start
+        try doc.updateContentControl(id: 1, newText: "NEW")
+        XCTAssertEqual(texts(in: try savedContent(doc)), ["NEW"])
+        doc = start
+        try doc.replaceContentControlContent(id: 1, contentXML: "<w:r><w:t>NEW</w:t></w:r>")
+        XCTAssertEqual(try savedContent(doc), "<w:r><w:t>NEW</w:t></w:r>")
     }
 
     private func texts(in xml: String) -> [String] {

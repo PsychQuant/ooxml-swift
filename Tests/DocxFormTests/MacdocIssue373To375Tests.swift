@@ -55,6 +55,9 @@ final class MacdocIssue373To375Tests: XCTestCase {
         let ve = "xmlns:ve=\"http://schemas.openxmlformats.org/markup-compatibility/2006\""
         XCTAssertEqual(try filled("<w:document \(w) \(ve) ve:Ignorable=\"q\"><w:p/></w:document>").xml,
                        "<w:document \(w) \(ve) ve:Ignorable=\"q w14\" \(w14)><w:p w14:paraId=\"10000001\"/></w:document>")
+        // Two prefixes for one namespace: the list that is there is used.
+        XCTAssertEqual(try filled("<w:document \(w) \(ve) \(mc) mc:Ignorable=\"q\"><w:p/></w:document>").xml,
+                       "<w:document \(w) \(ve) \(mc) mc:Ignorable=\"q w14\" \(w14)><w:p w14:paraId=\"10000001\"/></w:document>")
         // Listed already, and only one paragraph without an id.
         let start = "<w:document \(w) \(w14) \(mc) mc:Ignorable=\"w14\"><w:p w14:paraId=\"0000000a\"/>"
         XCTAssertEqual(try filled(start + "<w:p/></w:document>").xml, start + "<w:p w14:paraId=\"10000001\"/></w:document>")
