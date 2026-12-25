@@ -593,9 +593,9 @@ public enum ScriptImporter {
         /// 1-based line the entry came from. For a `Paragraph(…) { … }`
         /// block, the line that opens it.
         var line: Int
-        /// True when the entry's op ID is the `op_id` written on a
-        /// `// @op` line; false when the importer generated it.
-        var opIDWrittenInScript: Bool
+        /// The `op_id` of a `// @op` line, spelled as the script spells it;
+        /// nil when the line has none and the importer generated the ID.
+        var scriptOpID: String?
     }
 
     /// `parse(source:)` plus, per log entry, the script line it came from:
@@ -611,17 +611,17 @@ public enum ScriptImporter {
         var paragraph: ParagraphState?
         var origins: [OpOrigin] = []
         var originsRecorded = 0
-        var lineWroteOpID = false
+        var lineOpID: String?
         var blockOpeningLine: Int?
         // Entries appended since the last call came from `line`, or from the
         // block that `line` closed.
         func recordOrigins(line: Int) {
             for _ in log.entries[originsRecorded...] {
                 origins.append(OpOrigin(line: blockOpeningLine ?? line,
-                                        opIDWrittenInScript: lineWroteOpID))
+                                        scriptOpID: lineOpID))
             }
             originsRecorded = log.entries.count
-            lineWroteOpID = false
+            lineOpID = nil
             blockOpeningLine = nil
         }
 
@@ -656,10 +656,10 @@ public enum ScriptImporter {
             // Raw op escape — decode via the JSONL codec (canonical shapes).
             if line.hasPrefix("// @op ") {
                 let json = String(line.dropFirst("// @op ".count))
-                let (entry, wroteOpID) = try decodeRawOp(json: json, line: lineNo)
+                let (entry, scriptOpID) = try decodeRawOp(json: json, line: lineNo)
                 log.append(entry.op, source: entry.source,
                            opID: entry.opID, at: entry.timestamp)
-                lineWroteOpID = wroteOpID
+                lineOpID = scriptOpID
                 continue
             }
             // The `// @` prefix is reserved for directives (#95). One this
@@ -1142,10 +1142,10 @@ public enum ScriptImporter {
         }
     }
 
-    /// `wroteOpID` is true when the line carried its own `op_id`.
+    /// `scriptOpID` is the line's own `op_id` as written, nil without one.
     private static func decodeRawOp(
         json: String, line: Int
-    ) throws -> (entry: LogEntry, wroteOpID: Bool) {
+    ) throws -> (entry: LogEntry, scriptOpID: String?) {
         guard let data = json.data(using: .utf8),
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let opType = obj["op_type"] as? String else {
@@ -1175,7 +1175,7 @@ public enum ScriptImporter {
                 timestamp = Date()
             }
             return (LogEntry(opID: opID, op: op, source: source, timestamp: timestamp),
-                    obj["op_id"] is String)
+                    obj["op_id"] as? String)
         } catch {
             if let transcode = error as? TranscodeError { throw transcode }
             throw TranscodeError.malformedRawOp(line: line, reason: "cannot decode op '\(opType)': \(error)")
