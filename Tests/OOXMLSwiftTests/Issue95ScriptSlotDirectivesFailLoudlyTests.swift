@@ -595,6 +595,44 @@ final class Issue95ScriptSlotDirectivesFailLoudlyTests: XCTestCase {
         }
     }
 
+    /// A paragraph removed before its id was appended again no longer carries
+    /// it: the slot fills the new one, and the removed one keeps its own text.
+    func testAReusedParaIdMeansTheNewParagraph() throws {
+        let p1 = ElementID(rawString: "w14:paraId=P1")
+        for indent in [nil, 100] as [Int?] {
+            for remove in [Operation.removeParagraph(id: p1), .removeNode(target: p1)] {
+                for runs in [nil, "final"] as [String?] {
+                    var log = OperationLog()
+                    func append(_ text: String, _ paraId: String) {
+                        log.append(.appendParagraph(in: nil, paragraph: ParagraphPayload(
+                            text: text, paraId: paraId, indentFirstLineChars: indent)), source: .swift)
+                    }
+                    append("old", "P1")
+                    log.append(.setRuns(target: p1, runs: [RunPayload(text: "old runs")]), source: .swift)
+                    append("other", "P2")
+                    log.append(remove, source: .swift)
+                    append("new", "P1")
+                    if let runs { log.append(.setRuns(target: p1, runs: [RunPayload(text: runs)]), source: .swift) }
+
+                    let content = runs ?? "new"
+                    let script = try ScriptExporter.exportSwift(log: log, slots: [SlotDesignation(name: "s", paraId: "P1")])
+                    XCTAssertEqual(script.components(separatedBy: "\"old\"").count, 2, "the removed paragraph keeps its text")
+                    for value in [content, "FILLED"] {
+                        let filled = try ScriptImporter.parse(source: edit(script, "    s: \"\(content)\"", "    s: \"\(value)\""))
+                        var document = WordDocument.emptyAuthoringDocument()
+                        try document.apply(log: filled)
+                        XCTAssertEqual(document.getParagraphs().map { $0.runs.map(\.text).joined() }, ["other", value])
+                    }
+                }
+            }
+        }
+        // Removed and not appended again: there is nothing to fill.
+        var log = OperationLog()
+        log.append(.appendParagraph(in: nil, paragraph: ParagraphPayload(text: "x", paraId: "P1")), source: .swift)
+        log.append(.removeParagraph(id: p1), source: .swift)
+        assertExportRefused(log, paraId: "P1", mentions: "removeParagraph")
+    }
+
     // MARK: - Undone operations
 
     /// A slot must not be bound to a `setRuns` that an undo takes out of the
