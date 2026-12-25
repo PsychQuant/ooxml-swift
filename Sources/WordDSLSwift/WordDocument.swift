@@ -41,7 +41,9 @@ public struct WordDocument {
     /// - plain paragraph (String-only body) → `appendParagraph` carrying the
     ///   joined text; when that text needs `xml:space="preserve"` (edge
     ///   whitespace, or two whitespace characters in a row) →
-    ///   `appendParagraph(text: "")` + a one-run `setRuns` (#259)
+    ///   `appendParagraph(text: "")` + a one-run `setRuns` (#259). That op
+    ///   finds the paragraph by id, so a paragraph with an empty id, or an id
+    ///   an earlier paragraph has, keeps the joined-text form
     /// - body with formatted `Run`s → `appendParagraph(text: "")` +
     ///   `setRuns` with the full ordered run list
     /// - inline atoms → canonical run-targeted `insertTab`/`insertBreak`/
@@ -53,6 +55,7 @@ public struct WordDocument {
         var nextBookmarkID = 0
         var nextRelationshipID = 1
         var blockBookmarkIDs: [String: Int] = [:]
+        var paragraphIDs = Set<String>()
 
         for (sectionIndex, section) in sections.enumerated() {
             var lastParagraphID: String?
@@ -61,6 +64,7 @@ public struct WordDocument {
                 case .paragraph(let paragraph):
                     try emit(paragraph: paragraph, into: &log,
                              definedStyles: &definedStyles,
+                             paragraphIDs: &paragraphIDs,
                              nextBookmarkID: &nextBookmarkID,
                              nextRelationshipID: &nextRelationshipID)
                     lastParagraphID = paragraph.id
@@ -75,6 +79,7 @@ public struct WordDocument {
                     for paragraph in body {
                         try emit(paragraph: paragraph, into: &log,
                                  definedStyles: &definedStyles,
+                                 paragraphIDs: &paragraphIDs,
                                  nextBookmarkID: &nextBookmarkID,
                                  nextRelationshipID: &nextRelationshipID)
                         lastParagraphID = paragraph.id
@@ -96,6 +101,7 @@ public struct WordDocument {
                     for row in table.rows {
                         for cell in row.cells {
                             for paragraph in cell.paragraphs {
+                                paragraphIDs.insert(paragraph.id)
                                 if let style = paragraph.style,
                                    !definedStyles.contains(style.styleId) {
                                     definedStyles.insert(style.styleId)
@@ -198,6 +204,7 @@ public struct WordDocument {
     /// Emits one paragraph's ops (define-on-first-use + append + runs + atoms).
     private func emit(paragraph: Paragraph, into log: inout OperationLog,
                       definedStyles: inout Set<String>,
+                      paragraphIDs: inout Set<String>,
                       nextBookmarkID: inout Int,
                       nextRelationshipID: inout Int) throws {
                 if let style = paragraph.style, !definedStyles.contains(style.styleId) {
@@ -224,8 +231,13 @@ public struct WordDocument {
                 // cannot ride appendParagraph's text (the reducer stamps that
                 // `<w:t>` bare), so it takes the one-run setRuns spelling, the
                 // same one ReverseExtractor uses for such a run (#259).
+                // setRuns finds the paragraph by id (first match), so without
+                // an id of its own the paragraph keeps the bare spelling:
+                // the text stays where the author wrote it.
+                let hasOwnID = paragraphIDs.insert(paragraph.id).inserted
+                    && !paragraph.id.isEmpty
                 let plainText = texts.joined()
-                let plainNeedsPreserve = !hasFormattedRuns && !hasStructuredInline
+                let plainNeedsPreserve = hasOwnID && !hasFormattedRuns && !hasStructuredInline
                     && OOXMLSwift.Run.needsXMLSpacePreserve(plainText)
                 log.append(.appendParagraph(
                     in: nil,
