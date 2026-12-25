@@ -198,9 +198,10 @@ final class Issue240RewriteLimitAndStagingNameTests: XCTestCase {
         for limit in [0, -1, Int64.min] {
             XCTAssertEqual(try DocxPackage.read(from: input, limit: limit).count, 1, "\(limit)")
         }
-        try samplePackage(at: input)
+        let filled = dir.appendingPathComponent("filled.docx")
+        try samplePackage(at: filled)
         for limit in [0, -1, Int64.min] {
-            XCTAssertThrowsError(try DocxPackage.read(from: input, limit: limit)) {
+            XCTAssertThrowsError(try DocxPackage.read(from: filled, limit: limit)) {
                 XCTAssertEqual($0 as? DocxPackageError, .tooLarge(limit: limit))
             }
         }
