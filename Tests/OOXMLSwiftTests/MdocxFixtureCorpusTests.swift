@@ -1,4 +1,5 @@
 import XCTest
+import ZIPFoundation
 @testable import OOXMLSwift
 
 /// Phase-aware parameterized test runner for the `.mdocx` fixture corpus
@@ -174,6 +175,26 @@ final class MdocxFixtureCorpusTests: XCTestCase {
     }
 
     // MARK: - Top-level test entry
+
+    /// Byte-equal. On Linux, equal entry by entry (name, order, content): zlib
+    /// there compresses the same bytes differently from the golden files, which
+    /// were written on macOS (PsychQuant/ooxml-swift#289).
+    private static func samePackage(_ a: Data, _ b: Data) throws -> Bool {
+        if a == b { return true }
+#if os(Linux)
+        func entries(_ data: Data) throws -> [(String, Data)] {
+            let archive = try Archive(data: data, accessMode: .read)
+            return try archive.map { entry in
+                var content = Data()
+                _ = try archive.extract(entry) { content.append($0) }
+                return (entry.path, content)
+            }
+        }
+        return try entries(a).elementsEqual(entries(b), by: ==)
+#else
+        return false
+#endif
+    }
 
     /// Single XCTest method that runs all parameterized fixtures via
     /// `XCTContext.runActivity`. Each fixture becomes a named activity so
@@ -643,7 +664,7 @@ final class MdocxFixtureCorpusTests: XCTestCase {
                 paths: [normalizedGoldenURL.path]
             ))
         }
-        guard normalizedOutput == goldenBytes else {
+        guard try Self.samePackage(normalizedOutput, goldenBytes) else {
             throw FixtureFailure(formatFailure(
                 fixtureDir: fixtureDir.lastPathComponent,
                 phase: .phaseB,

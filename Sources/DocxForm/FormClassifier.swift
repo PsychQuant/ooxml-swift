@@ -88,7 +88,7 @@ public enum FormClassifier {
         guard let xml, (try? XMLTagIndex(xml)) != nil else { return nil }
         let parser = XMLParser(data: Data(xml))
         parser.shouldResolveExternalEntities = false
-        guard parser.parse() else { return nil }
+        guard parser.parseWholeDocument() else { return nil }
         return try? NumberingLevels(xml: xml)
     }
 

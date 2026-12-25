@@ -8,6 +8,7 @@
 //
 //     RUN_WORD_INTEGRATION=1 swift test --filter VisualDiffTests
 
+#if canImport(PDFKit)
 import XCTest
 import PDFKit
 import CoreGraphics
@@ -224,3 +225,4 @@ final class VisualDiffTests: XCTestCase {
         print("[visual-diff] layout drift caught on page(s) \(failingPages), ratios \(ratios)")
     }
 }
+#endif

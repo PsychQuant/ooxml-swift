@@ -200,7 +200,6 @@ extension WordDocument {
         let tempFile = url.appendingPathExtension("tmp.\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tempFile) }
         try data.write(to: tempFile)
-        _ = try FileManager.default.replaceItemAt(url, withItemAt: tempFile,
-                                                  backupItemName: nil, options: [])
+        try FileManager.default.replaceFile(at: url, with: tempFile)
     }
 }

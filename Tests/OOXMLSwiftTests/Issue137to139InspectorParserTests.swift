@@ -436,8 +436,11 @@ final class Issue137to139InspectorParserTests: XCTestCase {
             let report = try PackageInspector.imageConsistencyReport(of: data)
             XCTAssertEqual(report.unparsableParts, ["word/document.xml"], label)
             XCTAssertFalse(report.isConsistent, label)
+            // The DOM on Linux accepts an undeclared prefix (#289).
+#if !canImport(FoundationXML)
             XCTAssertThrowsError(try XMLDocument(data: Data(document.utf8)), "\(label): the reader's DOM refuses the same bytes")
             XCTAssertThrowsError(try readerImageCount(data), "\(label): the reader refuses the package")
+#endif
         }
         // …and a declared prefix, or `xml:`, is not refused (no over-refusal).
         let fine = head + #"<zz:x xmlns:zz="urn:zz"/><w:p xml:space="preserve"/></w:body></w:document>"#
@@ -480,7 +483,9 @@ final class Issue137to139InspectorParserTests: XCTestCase {
             ("expanded duplicate attribute",     head + #"<w:p xmlns:p1="urn:u" xmlns:p2="urn:u" p1:k="1" p2:k="2"/></w:body></w:document>"#, false),
         ]
         for (label, document, refused) in shapes {
+#if !canImport(FoundationXML)
             XCTAssertThrowsError(try XMLDocument(data: Data(document.utf8)), "\(label): the reader's DOM refuses it")
+#endif
             let report = try PackageInspector.imageConsistencyReport(of: try package(document: document, docRels: rel))
             XCTAssertEqual(report.unparsableParts, refused ? ["word/document.xml"] : [], label)
             // Leniency never hides a relationship: the report is exact.
@@ -494,7 +499,9 @@ final class Issue137to139InspectorParserTests: XCTestCase {
             ("rels: trailing colon",              #"<Relationships xmlns="\#(pkgNS)" xmlns:x="urn:x">"# + rel + "<x:/></Relationships>", false),
         ]
         for (label, relsXML, refused) in relsShapes {
+#if !canImport(FoundationXML)
             XCTAssertThrowsError(try XMLDocument(data: Data(relsXML.utf8)), "\(label): the reader's DOM refuses it")
+#endif
             let report = try PackageInspector.imageConsistencyReport(of: try zip(["word/document.xml": body(referencing: "rId4"), "word/_rels/document.xml.rels": relsXML, "word/media/image1.png": "png"]))
             XCTAssertEqual(report.unparsableParts, refused ? ["word/_rels/document.xml.rels"] : [], label)
             if !refused {
@@ -614,6 +621,9 @@ final class Issue137to139InspectorParserTests: XCTestCase {
     }
 
     func testPartNamesAreCaseInsensitive() throws {
+#if os(Linux)
+        throw XCTSkip("needs a case-insensitive volume")
+#else
         // verify R2 DA: `Word/` is `word/` to OPC and to the case-insensitive
         // file system the reader extracts onto; it must not be a mute switch
         // here. (Since R3 the inspector extracts the same way, so this holds
@@ -634,6 +644,7 @@ final class Issue137to139InspectorParserTests: XCTestCase {
         XCTAssertEqual(report.declaredImageRelationshipRefs.count, 1, "the listed `Word/document.xml` IS the document (same file), not a second part")
         XCTAssertEqual(report.mediaEntryCount, 1)
         XCTAssertFalse(report.isConsistent)
+#endif
     }
 
     func testNonUTF8PartsAreRefusedLikeTheReaderAndUTF8BOMIsFine() throws {
@@ -1537,6 +1548,7 @@ final class Issue137to139InspectorParserTests: XCTestCase {
     }
 
     func testACreationFailureNamesNoPathAndLeavesNoReport() throws {
+        #if canImport(Darwin)
         // verify R8 logic: with the namespace made immutable, `mkdirat` fails —
         // the error must not carry the temporary path, and nothing is removed
         // (nor reported) because nothing was created.
@@ -1551,6 +1563,9 @@ final class Issue137to139InspectorParserTests: XCTestCase {
             XCTAssertTrue(message.contains("could not create the extraction directory"), message)
             XCTAssertFalse(message.contains("/"), "no path in the message: \(message)")
         }
+        #else
+        throw XCTSkip("needs chflags and UF_IMMUTABLE")
+        #endif
     }
 
     func testErrorDescriptionsAreBuiltFromCodesNotText() {

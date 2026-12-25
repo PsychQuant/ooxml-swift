@@ -247,7 +247,7 @@ enum RawChannelSlotSurgery {
                 }
                 if didSubstitute {
                     let parser = XMLParser(data: Data(xml.utf8))
-                    guard parser.parse() else {
+                    guard parser.parseWholeDocument() else {
                         // PsychQuant/ooxml-swift#150: `XMLParser`'s own error
                         // text is appended verbatim by nothing else in this
                         // repo's hardening — the entry-name/relationship-id

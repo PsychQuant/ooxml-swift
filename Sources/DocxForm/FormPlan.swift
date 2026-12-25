@@ -280,7 +280,7 @@ public struct FormPlan: Equatable {
     static func checkWellFormed(_ bytes: [UInt8]) throws {
         let parser = XMLParser(data: Data(bytes))
         parser.shouldProcessNamespaces = false
-        if !parser.parse() {
+        if !parser.parseWholeDocument() {
             let detail = parser.parserError.map { String(describing: $0.localizedDescription) } ?? "unknown"
             throw FormError.malformedResult("line \(parser.lineNumber): \(detail)")
         }

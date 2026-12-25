@@ -3,6 +3,15 @@ import ZIPFoundation
 @testable import OOXMLSwift
 
 final class DocumentFormattingProfileTests: XCTestCase {
+    /// An instance for the fixtures other test classes borrow.
+    static func forFixtures() -> DocumentFormattingProfileTests {
+        #if canImport(Darwin)
+        DocumentFormattingProfileTests()
+        #else
+        DocumentFormattingProfileTests(name: "fixtures", testClosure: { _ in })
+        #endif
+    }
+
     let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
     let a = "http://schemas.openxmlformats.org/drawingml/2006/main"
     static let relNS = "http://schemas.openxmlformats.org/package/2006/relationships"

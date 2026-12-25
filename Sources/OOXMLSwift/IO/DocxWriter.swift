@@ -77,12 +77,7 @@ public struct DocxWriter {
         // POSIX `rename(2)` (same volume) or copy+delete fallback (cross-volume).
         // Atomic at the kernel level: external observers see either the original
         // bytes or the new bytes at `url`, never an intermediate state.
-        _ = try FileManager.default.replaceItemAt(
-            url,
-            withItemAt: tempURL,
-            backupItemName: nil,
-            options: []
-        )
+        try FileManager.default.replaceFile(at: url, with: tempURL)
         // Return the digest of the bytes we prepared and renamed. Re-reading
         // the live URL here would let a post-rename external replacement be
         // mistaken for this writer's generation by rollback code.
@@ -883,7 +878,7 @@ public struct DocxWriter {
         let parser = XMLParser(data: Data(("<x a=" + quote + raw + quote + "/>").utf8))
         parser.delegate = grab
         parser.shouldResolveExternalEntities = false
-        return parser.parse() ? grab.value : nil
+        return parser.parseWholeDocument() ? grab.value : nil
     }
 
     /// A raw spelling or a decoded id as it may appear in an error message —

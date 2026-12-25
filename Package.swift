@@ -1,6 +1,18 @@
 // swift-tools-version: 5.9
 import PackageDescription
 
+// CryptoKit is part of macOS. On Linux its API comes from swift-crypto, which
+// only Linux resolves: the dependencies on macOS stay as they are (#289).
+#if os(Linux)
+let linuxPackages: [Package.Dependency] = [
+    .package(url: "https://github.com/apple/swift-crypto.git", from: "3.0.0")
+]
+let crypto: [Target.Dependency] = [.product(name: "Crypto", package: "swift-crypto")]
+#else
+let linuxPackages: [Package.Dependency] = []
+let crypto: [Target.Dependency] = []
+#endif
+
 let package = Package(
     name: "OOXMLSwift",
     platforms: [.macOS(.v13)],
@@ -18,11 +30,11 @@ let package = Package(
         // DocxForm use first shipped in 0.9.17, so 0.9.0–0.9.16 never
         // compiled; 0.9.20 is the version resolved and tested (#238).
         .package(url: "https://github.com/weichsel/ZIPFoundation.git", from: "0.9.20")
-    ],
+    ] + linuxPackages,
     targets: [
         .target(
             name: "OOXMLSwift",
-            dependencies: ["ZIPFoundation"]
+            dependencies: ["ZIPFoundation"] + crypto
         ),
         .target(
             name: "WordDSLSwift",

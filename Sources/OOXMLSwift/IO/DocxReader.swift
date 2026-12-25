@@ -5225,6 +5225,11 @@ public struct DocxReader {
             attributes attributeDict: [String: String]
         ) {
             if captured == nil {
+#if canImport(FoundationXML)
+                // On Linux an element with a broken start tag is reported
+                // too, after the error (PsychQuant/ooxml-swift#289).
+                guard parser.parserError == nil else { return parser.abortParsing() }
+#endif
                 captured = attributeDict
                 parser.abortParsing()
             }

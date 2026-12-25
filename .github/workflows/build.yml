@@ -5,9 +5,10 @@ name: Build
 # type-checked (Issue175R3GraftTests.swift under Swift 6.4) reached main
 # unnoticed and blocked `swift test` for every branch rebased onto it.
 #
-# Tests are compiled, not run: the suite gates private fixtures behind
-# MACDOC_TEMPLATE_DIR and carries timing-sensitive benchmarks, so a green
-# `swift test` here would claim more than it checks.
+# On macOS the tests are compiled, not run. On Linux they run as well (#235,
+# #289): the wait for a runner is much shorter there. A green run does not cover
+# everything: tests that need private fixtures (MACDOC_TEMPLATE_DIR), PDFKit or
+# a case-insensitive volume are skipped or left out.
 
 on:
   push:
@@ -27,3 +28,17 @@ jobs:
         run: swift --version
       - name: Build library and tests
         run: swift build --build-tests
+
+  test-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: swift:6.2-noble
+      # Not root: some tests check that a file without permission is refused.
+      options: --user 1001
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build library and tests
+        run: swift build --build-tests
+      - name: Test
+        run: swift test --skip-build --parallel

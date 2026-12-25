@@ -15,6 +15,7 @@
 // VisualDiffTests scratch-path note — a fresh directory re-triggers Word's
 // blocking Grant Access sheet).
 
+#if canImport(PDFKit)
 import XCTest
 import PDFKit
 @testable import OOXMLSwift
@@ -401,3 +402,4 @@ final class RenderEffectProbeTests: XCTestCase {
               + "Δ \(baseFirst.midY - pertFirst.midY) pt (predicted \(predicted))")
     }
 }
+#endif
