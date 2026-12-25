@@ -107,6 +107,11 @@ All notable changes to ooxml-swift will be documented in this file.
     - 用 3.22.0 或更早版本，從 `source: .word` 的 log（例如 `apply(operations:source: .word)` 或同等的 sidecar）對單純段落指定 slot 匯出的腳本。
     - 用 3.22.0 或更早版本，從後面還有 op 蓋掉同一段落的 log 匯出、而且內文引用的預設值不是空字串的腳本。
     - `// @slot` 指到的 paraId 有兩個以上段落的腳本。內文引用同一個 slot 的兩個段落（`Paragraph(…) { slot }` 寫兩次）仍然可以匯入，兩段都套用同一個值。
+- **XML 空白的判定改成逐 Unicode scalar，不再漏掉 CRLF**（#256、#257）。Swift 把 CR LF 當成一個 `Character`，它不等於 `" "`、`"\t"`、`"\n"`、`"\r"` 中的任何一個，逐 `Character` 比對這四個會漏掉它（與 #163 同一個成因）。新增內部的 `Character.isXMLWhitespace`（U+0020、U+0009、U+000A、U+000D，逐 scalar），下列三處改用它：
+  - `OperationReducer.setFragmentText`：`setRunFormatInRange` 拆開 run 之後，頭或尾是 CRLF 的片段現在也帶 `xml:space="preserve"`（#256）。頭尾改看第一個與最後一個 scalar，所以「空格加組合符號」開頭的片段也算。
+  - `WhitespaceOverlay`：`<w:t`、`<w:delText` 後面直接接 CRLF 時現在被認成標籤名稱的邊界。以前這個元素不被計數，同一個 part 裡它之後的保留空白序號都錯位一格（#257）。
+  - `BodySurgery.repairNamespaces`：開始標籤名稱後面是 CRLF 時，`xmlns:*` 宣告現在插在名稱後面。以前會越過 CRLF，插到後面第一個空格、`/` 或 `>` 的位置，那個位置可能在屬性值裡（#257）。
+  - #257 列的其餘各項都在 `RawChannelSlotSurgery.swift`，以 #163 的改動為前提，這一版沒有處理。
 
 ## [3.22.0] - 2026-11-10
 
