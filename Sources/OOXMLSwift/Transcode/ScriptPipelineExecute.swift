@@ -66,13 +66,12 @@ func describingScriptOperations(
     for (index, replayID) in replayOpIDs.enumerated() where index < log.entries.count {
         let token = replayID.uuidString
         guard result.contains(token) else { continue }
-        let scriptID = log.entries[index].opID
         let reference: String
         switch originsLineUp ? origins[index] : nil {
-        case let origin? where origin.opIDWrittenInScript:
-            reference = "\(scriptID.uuidString) (script line \(origin.line))"
         case let origin?:
-            reference = "at script line \(origin.line)"
+            // Spelled as in the script, so searching the script finds it.
+            reference = origin.scriptOpID.map { "\($0) (script line \(origin.line))" }
+                ?? "at script line \(origin.line)"
         case nil:
             reference = "#\(index + 1) of \(log.entries.count) in the script"
         }
