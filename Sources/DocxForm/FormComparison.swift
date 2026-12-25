@@ -2,11 +2,11 @@
 // (macdoc#333).
 //
 // Meant for making a blank template out of filled copies: whatever only one
-// copy has was put there by whoever filled it in. Tables are paired by
-// document order, nested ones within their paired cells, and cells by their
-// place on the grid; tables whose grids do not line up are reported once and
-// never compared cell by cell, because the pairing would be a guess. What both
-// copies have is taken as the form itself and not reported.
+// copy has was put there by whoever filled it in. Sibling tables are paired in
+// order by their equal cells and layout, and cells by their place on the grid;
+// a pair whose grids do not line up is reported once and never compared cell
+// by cell, because the pairing would be a guess. What both copies have is
+// taken as the form itself and not reported.
 //
 // Read-only. Not compared: paragraphs outside tables, text boxes, images,
 // numbers Word generates for numbered lists, and list bullets that come from a
@@ -20,7 +20,7 @@ public struct FormComparisonInput {
     /// `docProps/core.xml`; nil when the package has none, which counts as
     /// both properties being empty.
     public let corePropertiesXML: [UInt8]?
-    /// `word/numbering.xml`. Without it, or when it cannot be read, list
+    /// `word/numbering.xml`. When either copy has none that can be read, list
     /// bullets are not compared.
     public let numberingXML: [UInt8]?
 
@@ -96,7 +96,12 @@ public enum FormComparison {
     /// `XMLScanError` when a part cannot be read and `FormComparisonError`
     /// when the main part is not a Word document.
     public static func compare(_ first: FormComparisonInput, _ second: FormComparisonInput) throws -> [FormDifference] {
-        let a = try FormCopy(first), b = try FormCopy(second)
+        var a = try FormCopy(first), b = try FormCopy(second)
+        // Bullets known on one side only would all look like differences.
+        if a.numbering == nil || b.numbering == nil {
+            a.numbering = nil
+            b.numbering = nil
+        }
         var out = compareTables(a.topLevelTables, in: a, b.topLevelTables, in: b)
 
         let propertiesA = try CoreProperties(first.corePropertiesXML)
@@ -112,57 +117,105 @@ public enum FormComparison {
 
     // MARK: Pairing tables
 
-    /// Compares two lists of sibling tables. Equal counts pair in order. With
-    /// different counts, order alone would shift every table after the extra
-    /// one, so a pair needs the same grid and at least one cell with the same
-    /// text; what finds no counterpart is reported.
+    /// Most table pairs the counterparts are searched over; beyond it sibling
+    /// tables pair in order.
+    private static let maxTablePairs = 1_000_000
+
+    /// Compares two lists of sibling tables. Order alone would shift every
+    /// table after an extra one, so tables with equal cells pair first, then
+    /// tables with the same layout, always keeping both orders. What is left
+    /// between two pairs is paired in order when both sides have equally many,
+    /// and is otherwise reported as having no counterpart.
     private static func compareTables(_ tablesA: [Int], in a: FormCopy, _ tablesB: [Int], in b: FormCopy) -> [FormDifference] {
-        guard tablesA.count != tablesB.count else {
-            return zip(tablesA, tablesB).flatMap { compareTable($0, in: a, $1, in: b) }
-        }
-        let outlinesA = tablesA.map { Outline($0, in: a) }, outlinesB = tablesB.map { Outline($0, in: b) }
-        // best[i][j]: most equal cells when pairing tables i... with j... in order.
-        var best = [[Int]](repeating: [Int](repeating: 0, count: tablesB.count + 1), count: tablesA.count + 1)
-        var score = best
-        for i in tablesA.indices.reversed() {
-            for j in tablesB.indices.reversed() {
-                score[i][j] = outlinesA[i].equalCells(outlinesB[j])
-                best[i][j] = max(best[i + 1][j], best[i][j + 1], score[i][j] + best[i + 1][j + 1])
-            }
-        }
         var out: [FormDifference] = []
         var i = 0, j = 0
-        while i < tablesA.count || j < tablesB.count {
-            if i < tablesA.count, j < tablesB.count, score[i][j] > 0, best[i][j] == score[i][j] + best[i + 1][j + 1] {
-                out += compareTable(tablesA[i], in: a, tablesB[j], in: b)
-                i += 1
-                j += 1
-            } else if i < tablesA.count, j == tablesB.count || best[i][j] == best[i + 1][j] {
-                out.append(.table(a.number(of: tablesA[i]), .onlyInFirst))
-                i += 1
+        func closeGap(before nextA: Int, _ nextB: Int) {
+            let gapA = tablesA[i..<nextA], gapB = tablesB[j..<nextB]
+            if gapA.count == gapB.count {
+                for (x, y) in zip(gapA, gapB) { out += compareTable(x, in: a, y, in: b) }
             } else {
-                out.append(.table(b.number(of: tablesB[j]), .onlyInSecond))
-                j += 1
+                out += gapA.map { .table(a.number(of: $0), .onlyInFirst) }
+                out += gapB.map { .table(b.number(of: $0), .onlyInSecond) }
             }
         }
+        for (x, y) in counterparts(tablesA, in: a, tablesB, in: b) {
+            closeGap(before: x, y)
+            out += compareTable(tablesA[x], in: a, tablesB[y], in: b)
+            (i, j) = (x + 1, y + 1)
+        }
+        closeGap(before: tablesA.count, tablesB.count)
         return out
     }
 
-    /// A table's grid and cell texts, for finding its counterpart.
+    private static func counterparts(_ tablesA: [Int], in a: FormCopy, _ tablesB: [Int], in b: FormCopy) -> [(Int, Int)] {
+        guard !tablesA.isEmpty, !tablesB.isEmpty, tablesA.count + tablesB.count > 2 else { return [] }
+        guard tablesA.count <= maxTablePairs / tablesB.count else {
+            return (0..<min(tablesA.count, tablesB.count)).map { ($0, $0) }
+        }
+        let outlinesA = tablesA.map { Outline($0, in: a) }, outlinesB = tablesB.map { Outline($0, in: b) }
+        // One equal cell outweighs any number of tables that only look alike.
+        let equalCell = min(tablesA.count, tablesB.count) + 1
+        // best[i][j]: the highest score when pairing tables i... with j... in order.
+        var best = [[Int]](repeating: [Int](repeating: 0, count: tablesB.count + 1), count: tablesA.count + 1)
+        var score = best
+        for i in tablesA.indices.reversed() {
+            for j in tablesB.indices.reversed() where outlinesA[i].layout == outlinesB[j].layout {
+                score[i][j] = outlinesA[i].equalCells(outlinesB[j]) * equalCell + 1
+            }
+            for j in tablesB.indices.reversed() {
+                best[i][j] = max(best[i + 1][j], best[i][j + 1], score[i][j] + best[i + 1][j + 1])
+            }
+        }
+        var pairs: [(Int, Int)] = []
+        var i = 0, j = 0
+        while i < tablesA.count, j < tablesB.count {
+            if score[i][j] > 0, best[i][j] == score[i][j] + best[i + 1][j + 1] {
+                pairs.append((i, j))
+                (i, j) = (i + 1, j + 1)
+            } else if best[i][j] == best[i + 1][j] {
+                i += 1
+            } else {
+                j += 1
+            }
+        }
+        return pairs
+    }
+
+    /// A table's layout and cell texts, for finding its counterpart.
     private struct Outline {
-        let labels: [String]
-        let texts: [String]
+        /// The cells' grid positions, or why the grid cannot be read.
+        let layout: [String]
+        private let texts: [String]
+        /// Texts of the cells of nested tables: a layout table has no others.
+        private let nested: [String: Int]
 
         init(_ table: Int, in copy: FormCopy) {
-            let cells = (try? readGrid(table, in: copy.index).get())?.cells ?? []
-            labels = cells.map(\.label)
-            texts = cells.map { CellContent(of: $0.tc, in: copy).text }
+            var nested: [String: Int] = [:]
+            var pending = copy.tables(nestedIn: table)
+            while let inner = pending.popLast() {
+                pending += copy.tables(nestedIn: inner)
+                for cell in (try? readGrid(inner, in: copy.index).get())?.cells ?? [] {
+                    nested[CellContent(of: cell.tc, in: copy).text, default: 0] += 1
+                }
+            }
+            self.nested = nested.filter { !Self.isBlank($0.key) }
+            switch readGrid(table, in: copy.index) {
+            case .success(let grid):
+                layout = grid.cells.map(\.label)
+                texts = grid.cells.map { CellContent(of: $0.tc, in: copy).text }
+            case .failure(let error):
+                layout = [error.detail]
+                texts = []
+            }
         }
 
+        /// Only meaningful between tables with the same layout.
         func equalCells(_ other: Outline) -> Int {
-            guard labels == other.labels else { return 0 }
-            return zip(texts, other.texts).filter { $0 == $1 && $0.contains { !$0.isWhitespace } }.count
+            zip(texts, other.texts).filter { $0 == $1 && !Self.isBlank($0) }.count
+                + nested.reduce(0) { $0 + min($1.value, other.nested[$1.key] ?? 0) }
         }
+
+        private static func isBlank(_ text: String) -> Bool { text.allSatisfy(\.isWhitespace) }
     }
 
     // MARK: Comparing two tables
@@ -245,7 +298,7 @@ private extension Result where Failure == TableGrid.Unreadable {
 /// One copy's parsed parts and its tables, grouped by what they sit in.
 private struct FormCopy {
     let index: XMLTagIndex
-    let numbering: NumberingLevels?
+    var numbering: NumberingLevels?
     private(set) var topLevelTables: [Int] = []
     private var numbers: [Int: Int] = [:]
     private var byCell: [Int: [Int]] = [:]
@@ -259,6 +312,8 @@ private struct FormCopy {
         numbering = FormClassifier.numberingLevels(input.numberingXML)
         for (k, table) in index.elements(named: "w:tbl").enumerated() {
             numbers[table] = k + 1
+            // Counted, so numbers agree with the classifier, but not compared.
+            if index.ancestor(of: table, named: "w:txbxContent") != nil { continue }
             if let outer = index.ancestor(of: table, named: "w:tbl") {
                 byTable[outer, default: []].append(table)
                 if let cell = index.ancestor(of: table, named: "w:tc") { byCell[cell, default: []].append(table) }
@@ -293,25 +348,44 @@ private struct CellContent {
         let index = copy.index
         let paragraphs = FormOperations.flattenBlocks(index.children(of: tc), in: index)
             .filter { index.tags[$0].name == "w:p" }
-        for (k, p) in paragraphs.enumerated() {
-            if k > 0 { append("\n") }
+        var separator = ""
+        for p in paragraphs {
+            let paragraphStart = units.count
+            append(separator)
+            let mark = index.child(of: p, named: "w:pPr").flatMap { index.child(of: $0, named: "w:rPr") }
             // A box is often the list bullet; a `%1` level is a generated number.
             if let reference = FormLocator.ownNumbering(of: p, in: index),
                let bullet = copy.numbering?.levelText(numId: reference.numId, ilvl: reference.ilvl),
                !bullet.contains("%") {
+                let start = units.count
                 append(bullet)
+                // A bullet is drawn like its paragraph mark.
+                if let mark { format(from: start, as: mark, in: index) }
             }
+            let runStart = units.count
             for run in index.descendants(of: p)
             where ["w:r", "m:r"].contains(index.tags[run].name) && Self.isCurrent(run, in: p, index) {
                 let start = units.count
                 appendText(of: run, in: index)
-                guard units.count > start, let rPr = index.child(of: run, named: "w:rPr") else { continue }
-                let highlight = Self.highlight(in: rPr, index), shading = Self.shading(in: rPr, index)
-                for u in start..<units.count {
-                    units[u].highlight = highlight
-                    units[u].shading = shading
-                }
+                if let rPr = index.child(of: run, named: "w:rPr") { format(from: start, as: rPr, in: index) }
             }
+            // A paragraph whose mark is deleted or moved away joins the next
+            // one, and is gone altogether when nothing of it is left.
+            let isMarkGone = mark.map { index.child(of: $0, named: "w:del") ?? index.child(of: $0, named: "w:moveFrom") } ?? nil != nil
+            if isMarkGone, units.count == runStart {
+                units.removeSubrange(paragraphStart...)
+            } else {
+                separator = isMarkGone ? "" : "\n"
+            }
+        }
+    }
+
+    private mutating func format(from start: Int, as rPr: Int, in index: XMLTagIndex) {
+        guard start < units.count else { return }
+        let highlight = Self.highlight(in: rPr, index), shading = Self.shading(in: rPr, index)
+        for u in start..<units.count {
+            units[u].highlight = highlight
+            units[u].shading = shading
         }
     }
 

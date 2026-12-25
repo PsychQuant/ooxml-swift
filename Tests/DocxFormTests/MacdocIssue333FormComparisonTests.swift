@@ -169,6 +169,9 @@ final class MacdocIssue333FormComparisonTests: XCTestCase {
         XCTAssertEqual(try compareCells(p(deleted, text("a")), p(text("a"))), [])
         XCTAssertEqual(try compareCells(p("<w:moveFrom w:id=\"1\">\(text("a"))</w:moveFrom>", "<w:moveTo w:id=\"2\">\(text("a"))</w:moveTo>"),
                                         p(text("a"))), [])
+        func gone(_ content: String) -> String { TestXML.paragraph(nil, pPr: "<w:pPr><w:rPr><w:del w:id=\"3\"/></w:rPr></w:pPr>", content) }
+        XCTAssertEqual(try compareCells(p(text("a")) + gone(deleted), p(text("a"))), [])
+        XCTAssertEqual(try compareCells(gone(text("a")) + p(text("b")), p(text("ab"))), [])
     }
 
     func testListBullets() throws {
@@ -177,6 +180,11 @@ final class MacdocIssue333FormComparisonTests: XCTestCase {
         }
         XCTAssertEqual(try FormComparison.compare(copy("□"), copy("■")), [.text(r1c1, first: "□A", second: "■A")])
         XCTAssertEqual(try FormComparison.compare(copy("%1."), copy("%1)")), [])
+        let body = tbl([tc(TestXML.paragraph(nil, pPr: TestXML.numbered, text("A")))])
+        XCTAssertEqual(try FormComparison.compare(copy("□"), form(body)), [])
+        let marked = TestXML.numbered.replacingOccurrences(of: "</w:pPr>", with: "<w:rPr>\(black)</w:rPr></w:pPr>")
+        XCTAssertEqual(try FormComparison.compare(form(tbl([tc(TestXML.paragraph(nil, pPr: marked, text("A")))]), numbering: TestXML.numbering()), copy("□")),
+                       [.highlight(r1c1, first: [FormattedText(value: "black", text: "□")], second: [])])
     }
 
     func testShading() throws {
@@ -216,6 +224,32 @@ final class MacdocIssue333FormComparisonTests: XCTestCase {
         // A table added inside a cell stays inside that cell.
         func outer(_ inner: String) -> String { tbl([tc(p(text("Outer")) + inner + p())]) + p() + shared }
         XCTAssertEqual(try compare(outer(field("Note", "x")), outer("")), [.table(2, .onlyInFirst)])
+    }
+
+    func testEachCopyWithItsOwnExtraTable() throws {
+        func field(_ label: String) -> String { tbl([tc(p(text(label))), tc(p())]) + p() }
+        XCTAssertEqual(try compare(field("Note") + field("Name") + field("Unit"), field("Name") + field("Unit") + field("Remark")),
+                       [.table(1, .onlyInFirst), .table(3, .onlyInSecond)])
+    }
+
+    func testLayoutAndUnreadableTablesFindTheirCounterpart() throws {
+        let note = tbl([tc(p(text("Note"))), tc(p()), tc(p())]) + p()
+        func layout(_ value: String) -> String { tbl([tc(tbl([tc(p(text("Name"))), tc(p(text(value)))]) + p())]) + p() }
+        XCTAssertEqual(try compare(note + layout("a"), layout("")),
+                       [.table(1, .onlyInFirst), .text(.cell(table: 3, rows: 1...1, columns: 2...2), first: "a", second: "")])
+        let unreadable = tbl([tc(p(text("x")), vMerge: "")]) + p()
+        let found = try compare(unreadable, unreadable + note)
+        guard found.count == 2, case .table(1, .unreadable) = found[0] else { return XCTFail("\(found)") }
+        XCTAssertEqual(found[1], .table(2, .onlyInSecond))
+    }
+
+    func testTablesInTextBoxesAreNotCompared() throws {
+        func box(_ value: String) -> String {
+            let content = "<w:txbxContent>\(tbl([tc(p(text(value)))]))</w:txbxContent>"
+            return p("<w:r><mc:AlternateContent><mc:Choice Requires=\"wps\">\(content)</mc:Choice><mc:Fallback>\(content)</mc:Fallback></mc:AlternateContent></w:r>")
+        }
+        XCTAssertEqual(try compare(box("x") + tbl([tc(p(text("a")))]), box("y") + tbl([tc(p(text("b")))])),
+                       [.text(.cell(table: 3, rows: 1...1, columns: 1...1), first: "a", second: "b")])
     }
 
     func testTablesNestedInTablesThatDoNotLineUpAreStillCompared() throws {
