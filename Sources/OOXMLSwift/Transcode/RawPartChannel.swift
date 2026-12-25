@@ -28,7 +28,16 @@ public enum RawPartChannel {
     /// decompresses to is stopped within one read-chunk of the limit, not
     /// after the fact). The running total across all entries is bounded too.
     public static func readAllParts(from docxURL: URL, limits: ZipHelper.Limits = ZipHelper.defaultLimits) throws -> [String: Data] {
-        let archive = try Archive(url: docxURL, accessMode: .read)
+        try readAllParts(of: Archive(url: docxURL, accessMode: .read), limits: limits)
+    }
+
+    /// `readAllParts(from:)` for a package that is already in memory, so what
+    /// is read is exactly what the caller holds (and hashed, for one).
+    public static func readAllParts(from docx: Data, limits: ZipHelper.Limits = ZipHelper.defaultLimits) throws -> [String: Data] {
+        try readAllParts(of: Archive(data: docx, accessMode: .read), limits: limits)
+    }
+
+    private static func readAllParts(of archive: Archive, limits: ZipHelper.Limits) throws -> [String: Data] {
         var parts: [String: Data] = [:]
         var entryCount = 0
         var declaredTotal: Int64 = 0

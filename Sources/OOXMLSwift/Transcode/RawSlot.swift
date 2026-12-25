@@ -1,0 +1,264 @@
+// RawSlot.swift
+// The two raw-channel slots that are not "the whole paragraph": the text after
+// a label (macdoc#326), and a list that becomes one paragraph per element
+// (macdoc#327).
+
+import Foundation
+
+/// A slot on a paragraph of the carried `word/document.xml`.
+struct RawSlot: Equatable {
+    /// What the slot's value replaces.
+    enum Extent: Equatable {
+        /// All of the paragraph's text (`// @slot-raw`).
+        case paragraph
+        /// What follows this text in the paragraph (`// @slot-raw-after`).
+        case after(String)
+        /// The paragraph, and new ones after it (`// @slot-raw-list`).
+        case list
+    }
+
+    var name: String
+    var paraId: String
+    var extent: Extent
+}
+
+// MARK: - The text after a label
+
+extension RawChannelSlotSurgery {
+
+    /// A paragraph divided where a label ends.
+    struct LabelCut {
+        /// The paragraph's content up to the end of the label. The run the
+        /// label ends in is closed there if it goes on.
+        let kept: String
+        /// The text that follows the label.
+        let text: String
+        /// The format for whatever replaces that text.
+        let format: RunFormat
+        /// The range markers and comment references that follow the label,
+        /// verbatim: their other half may be in what is kept.
+        let markers: String
+    }
+
+    enum LabelSearch {
+        case found(LabelCut)
+        /// Why the label does not say where to cut.
+        case refused(String)
+    }
+
+    /// Finds where `label` ends in a paragraph. It may span several runs, but
+    /// must occur exactly once, and end in a run that is a direct child of the
+    /// paragraph and outside any field: cutting a hyperlink, a content control,
+    /// a tracked insertion or a field in two would break it.
+    static func cut(_ content: String, after label: String) -> LabelSearch {
+        let wanted = Array(label.unicodeScalars)
+        guard !wanted.isEmpty else { return .refused("the label is empty") }
+        var text: [(scalar: Unicode.Scalar, end: String.Index, element: TextElement)] = []
+        for element in textElements(in: content) {
+            text += decoded(content[element.content]).map { ($0.scalar, $0.end, element) }
+        }
+        let quoted = "\"\(ZipHelper.displayName(label))\""
+        let matches = text.count < wanted.count ? [] : (0...(text.count - wanted.count)).filter { start in
+            wanted.indices.allSatisfy { text[start + $0].scalar == wanted[$0] }
+        }
+        guard let match = matches.first else { return .refused("the paragraph has no text \(quoted)") }
+        guard matches.count == 1 else {
+            return .refused("the text \(quoted) occurs \(matches.count) times in the paragraph — refusing to guess")
+        }
+
+        let last = text[match + wanted.count - 1]
+        let element = last.element
+        guard let run = siblingElements(in: content, from: content.startIndex)
+                .first(where: { $0.range.contains(element.range.lowerBound) }),
+              run.name == "w:r", let runTag = scanTag(in: content, from: run.range.lowerBound) else {
+            return .refused("the text \(quoted) ends inside a hyperlink, content control, field or tracked change, which cannot be cut in two")
+        }
+        let children = siblingElements(in: content, from: runTag.end)
+        guard let own = children.firstIndex(where: { $0.range.lowerBound == element.range.lowerBound }) else {
+            return .refused("the text \(quoted) ends inside a drawing or text box, which cannot be cut in two")
+        }
+        guard openFields(in: content[..<last.end]) == 0 else {
+            return .refused("the text \(quoted) ends inside a field, which cannot be cut in two")
+        }
+
+        let rest = text[(match + wanted.count)...]
+        let rPr = children.first.flatMap { $0.name == "w:rPr" ? String(content[$0.range]) : nil } ?? ""
+        let endsElement = last.end == element.content.upperBound
+        var kept = String(content[..<run.range.upperBound])
+        var replaced: [TextRun] = []
+        if !endsElement || own != children.index(before: children.endIndex) {
+            // The run goes on after the label: divide it.
+            kept = endsElement
+                ? String(content[..<element.range.upperBound])
+                : String(content[..<last.end]) + "</w:t>"
+            if !endsElement, last.scalar.properties.isWhitespace,
+               let tag = scanTag(in: content, from: element.range.lowerBound),
+               attributeValue(named: "xml:space", inTag: content[tag.attrStart..<tag.gtIndex]) == nil {
+                // The space was inside the text and is now at its end, where
+                // Word drops it without this attribute.
+                kept.insert(contentsOf: " xml:space=\"preserve\"", at: kept.index(
+                    kept.startIndex, offsetBy: content.distance(from: content.startIndex, to: tag.gtIndex)))
+            }
+            kept += "</w:r>"
+            var own = String.UnicodeScalarView()
+            own.append(contentsOf: rest.prefix { $0.end <= run.range.upperBound }.map(\.scalar))
+            replaced.append(TextRun(range: last.end..<run.range.upperBound, text: String(own),
+                                    rPr: removingChildren(of: rPr, named: ["w:rPrChange"])))
+        }
+        let after = String(content[run.range.upperBound...])
+        replaced += textRuns(in: after).filter { !isCommentReference(after[$0.range]) }
+        var following = String.UnicodeScalarView()
+        following.append(contentsOf: rest.map(\.scalar))
+        return .found(LabelCut(
+            kept: kept, text: String(following),
+            format: RunFormat(replaced)
+                ?? RunFormat(text: removingChildren(of: rPr, named: ["w:rPrChange"]), blank: nil),
+            markers: markers(in: after)))
+    }
+
+    /// Rebuilds the paragraph with what follows `label` replaced, or returns
+    /// nil when `value` is what already follows it. Everything up to the end
+    /// of the label keeps its bytes.
+    static func substituted(span: ParagraphSpan, xml: String, after label: String,
+                            value: String, slotName: String) throws -> String? {
+        let (openingTag, content) = parts(of: span, in: xml)
+        switch cut(content, after: label) {
+        case .refused(let reason):
+            throw TranscodeError.rawSlotExecutionFailure(name: slotName, reason: reason)
+        case .found(let cut):
+            if cut.text == value { return nil }
+            try requireWritable(value, slotName: slotName)
+            return openingTag + cut.kept + runs(for: value, format: cut.format) + cut.markers + "</w:p>"
+        }
+    }
+
+    /// How many complex fields are open at the end of `content`.
+    private static func openFields(in content: Substring) -> Int {
+        let content = String(content)
+        var depth = 0
+        var i = content.startIndex
+        while let open = content.range(of: "<w:fldChar", options: .literal, range: i..<content.endIndex),
+              let tag = scanTag(in: content, from: open.lowerBound) {
+            switch attributeValue(named: "w:fldCharType", inTag: content[tag.attrStart..<tag.gtIndex]) {
+            case "begin": depth += 1
+            case "end": depth -= 1
+            default: break
+            }
+            i = tag.end
+        }
+        return depth
+    }
+
+    private static func isCommentReference(_ run: Substring) -> Bool {
+        run.contains("<w:commentReference") && textElements(in: String(run)).isEmpty
+    }
+
+    /// The range markers in `content`, at any depth, and the runs that hold a
+    /// comment reference, in document order.
+    private static func markers(in content: String) -> String {
+        var out = ""
+        var i = content.startIndex
+        while i < content.endIndex, let lt = content[i...].firstIndex(of: "<") {
+            guard let tag = scanTag(in: content, from: lt) else { break }
+            i = tag.end
+            let name = tagName(in: content, from: content.index(after: lt))
+            guard name == "w:r" || isRangeMarker(name),
+                  let span = elementSpan(name: String(name), openingAt: lt, in: content) else { continue }
+            if name == "w:r", !isCommentReference(content[span]) { continue }
+            out += content[span]
+            i = span.upperBound
+        }
+        return out
+    }
+
+    /// `bookmarkStart`, `commentRangeEnd`, `moveFromRangeStart` and the like:
+    /// empty elements that mark one end of a range by id.
+    private static func isRangeMarker(_ name: Substring) -> Bool {
+        ["w:bookmarkStart", "w:bookmarkEnd", "w:permStart", "w:permEnd"].contains(name)
+            || (name.hasPrefix("w:") && (name.hasSuffix("RangeStart") || name.hasSuffix("RangeEnd")))
+    }
+}
+
+// MARK: - One paragraph per element
+
+extension RawChannelSlotSurgery {
+
+    /// The designated paragraph with the first element filled in, followed by
+    /// one new paragraph per further element; nil when there is only one
+    /// element and the paragraph already says it.
+    ///
+    /// A new paragraph looks like the designated one and copies none of its
+    /// one-off structure, as with `word form apply --insert-after`: no
+    /// numbering, section break, page break before, or revision marks. A
+    /// section break moves to the last paragraph, so the new text stays in its
+    /// section.
+    static func expanded(span: ParagraphSpan, xml: String, slot: RawSlot, texts: [String],
+                         paraIds: inout GeneratedParaIds) throws -> String? {
+        let first = texts.first ?? ""
+        let sameText = paragraphText(in: span, xml: xml) == first
+        if sameText, texts.count <= 1 { return nil }
+        var paragraph = sameText
+            ? String(xml[span.range])
+            : try substituted(span: span, xml: xml, value: first, slotName: slot.name)
+        guard texts.count > 1 else { return paragraph }
+
+        let content = parts(of: span, in: xml).content
+        let pPr = leadingPropertiesBlock(name: "w:pPr", in: content)
+        let sectPr = childElements(of: pPr).first { $0.name == "w:sectPr" }.map { String(pPr[$0.range]) }
+        if sectPr != nil, let old = paragraph.range(of: pPr, options: .literal) {
+            paragraph.replaceSubrange(old, with: removingChildren(of: pPr, named: ["w:sectPr"]))
+        }
+
+        var copied = removingChildren(
+            of: pPr, named: ["w:numPr", "w:sectPr", "w:pPrChange", "w:pageBreakBefore"])
+        if let mark = childElements(of: copied).first(where: { $0.name == "w:rPr" }) {
+            copied.replaceSubrange(mark.range, with: removingChildren(
+                of: String(copied[mark.range]), named: markRevisions))
+        }
+        let own = runFormat(of: content)
+        let format = RunFormat(text: removingChildren(of: own.text, named: ["w:rPrChange"]), blank: own.blank)
+        for (offset, text) in texts.enumerated().dropFirst() {
+            try requireWritable(text, slotName: slot.name)
+            var properties = copied
+            if offset == texts.count - 1, let sectPr {
+                // After the mark's rPr, and before the pPrChange that a copy
+                // does not have.
+                properties.insert(contentsOf: sectPr, at: properties.index(
+                    properties.endIndex, offsetBy: -"</w:pPr>".count))
+            }
+            paragraph += "<w:p w14:paraId=\"\(paraIds.next(after: slot.paraId, offset: offset))\">"
+                + properties + (text.isEmpty ? "" : runs(for: text, format: format)) + "</w:p>"
+        }
+        return paragraph
+    }
+
+    /// Hands out `w14:paraId`s for new paragraphs: the same ones each time the
+    /// script runs, and none that any carried part already has.
+    struct GeneratedParaIds {
+        private var used: Set<String> = []
+
+        init(log: OperationLog) {
+            for entry in log.entries {
+                guard case .carryPart(_, let xml) = entry.op else { continue }
+                var i = xml.startIndex
+                while let name = xml.range(of: "w14:paraId", options: .literal, range: i..<xml.endIndex) {
+                    let value = xml[name.upperBound...].drop { $0 == "=" || $0.isWhitespace }
+                    i = name.upperBound
+                    guard let quote = value.first, quote == "\"" || quote == "'" else { continue }
+                    used.insert(value.dropFirst().prefix { $0 != quote }.uppercased())
+                }
+            }
+        }
+
+        mutating func next(after anchor: String, offset: Int) -> String {
+            let digest = SidecarStore.sha256Hex(of: Data("\(anchor)/\(offset)".utf8))
+            var number = (UInt32(digest.prefix(8), radix: 16) ?? 0) & 0x7FFF_FFFF
+            while true {
+                // Word requires a value above 0 and below 0x80000000.
+                let id = String(format: "%08X", number)
+                if number != 0, used.insert(id).inserted { return id }
+                number = (number + 1) & 0x7FFF_FFFF
+            }
+        }
+    }
+}

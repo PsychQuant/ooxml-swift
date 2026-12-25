@@ -47,7 +47,7 @@ final class MacdocSlotScriptTests: XCTestCase {
 
     /// Runs `script` as `word render` does; returns the document's text and
     /// checks that a failing run wrote nothing.
-    private func execute(_ script: String, slotValues: [String: String] = [:]) throws -> [String] {
+    private func execute(_ script: String, slotValues: [String: SlotValue] = [:]) throws -> [String] {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("slot-script-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

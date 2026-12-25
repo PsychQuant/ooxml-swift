@@ -538,13 +538,13 @@ final class Issue95ScriptSlotDirectivesFailLoudlyTests: XCTestCase {
     }
 
     func testSlotDirectiveWithABreakInTheNameOrParaIdDoesNotReadBack() {
-        for isRaw in [false, true] {
-            XCTAssertTrue(ScriptImporter.slotDirectiveReadsBack(name: "a", paraId: "P1", isRawChannel: isRaw))
+        for form in [ScriptImporter.SlotForm.opLevel, .raw(.paragraph), .raw(.after("標籤")), .raw(.list)] {
+            XCTAssertTrue(ScriptImporter.slotDirectiveReadsBack(form: form, name: "a", paraId: "P1"))
             for mark in breaks {
                 for (name, paraId) in [("a\(mark)b", "P1"), ("a\(mark)", "P1"),
                                        ("a", "P\(mark)1"), ("a", "P1\(mark)")] {
                     XCTAssertFalse(ScriptImporter.slotDirectiveReadsBack(
-                        name: name, paraId: paraId, isRawChannel: isRaw),
+                        form: form, name: name, paraId: paraId),
                         "\(name.debugDescription) \(paraId.debugDescription)")
                 }
             }
