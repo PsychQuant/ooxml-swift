@@ -470,6 +470,22 @@ public struct RunPayload: Equatable, Sendable, Codable {
     public var italicCs: Bool?
     /// ↔ `<w:szCs w:val>` (complex-script size, half-points).
     public var sizeCsHalfPoints: Int?
+    // #260 — the complex-script font axis, and the source attribute order.
+    /// ↔ `<w:rFonts w:cs>` (complex-script font).
+    public var fontCs: String?
+    /// ↔ `<w:rFonts w:cstheme>` (lower-case `t`, per the schema).
+    public var fontCsTheme: String?
+    /// Local names of the `<w:rFonts>` attributes in source order
+    /// (`"ascii"`, `"hAnsi"`, `"eastAsia"`, `"cs"`, …). The reverse extractor
+    /// records it ONLY when the source order differs from the canonical one
+    /// (ascii, eastAsia, hAnsi, cs, hint, asciiTheme, eastAsiaTheme,
+    /// hAnsiTheme, cstheme), e.g. for the typed serializer's
+    /// `w:ascii w:hAnsi w:eastAsia w:cs`; nil means canonical order, so
+    /// payloads for canonical documents are unchanged. It orders and nothing
+    /// else: the reducer stamps the listed attributes that have a value
+    /// first, in this order, then any remaining set attribute in canonical
+    /// order. A name without a value, an unknown name or a repeat is ignored.
+    public var fontAttributeOrder: [String]?
 
     public init(text: String, bold: Bool? = nil, italic: Bool? = nil,
                 strikethrough: Bool? = nil, noProof: Bool? = nil,
@@ -481,7 +497,9 @@ public struct RunPayload: Equatable, Sendable, Codable {
                 fontHAnsi: String? = nil, fontHint: String? = nil,
                 fontAsciiTheme: String? = nil, fontEastAsiaTheme: String? = nil,
                 fontHAnsiTheme: String? = nil,
-                boldCs: Bool? = nil, italicCs: Bool? = nil, sizeCsHalfPoints: Int? = nil) {
+                boldCs: Bool? = nil, italicCs: Bool? = nil, sizeCsHalfPoints: Int? = nil,
+                fontCs: String? = nil, fontCsTheme: String? = nil,
+                fontAttributeOrder: [String]? = nil) {
         self.text = text
         self.bold = bold
         self.italic = italic
@@ -504,6 +522,54 @@ public struct RunPayload: Equatable, Sendable, Codable {
         self.boldCs = boldCs
         self.italicCs = italicCs
         self.sizeCsHalfPoints = sizeCsHalfPoints
+        self.fontCs = fontCs
+        self.fontCsTheme = fontCsTheme
+        self.fontAttributeOrder = fontAttributeOrder
+    }
+}
+
+extension RunPayload {
+    /// The `<w:rFonts>` attribute order the reducer stamps when
+    /// `fontAttributeOrder` is nil. The seven attributes modelled before #260
+    /// keep their relative order (so every existing document and script
+    /// rebuilds to the same bytes); `cs` sits after `hAnsi`, where Word
+    /// writes it, and `cstheme` after `hAnsiTheme`. The reverse extractor
+    /// compares a source `<w:rFonts>` against this same list.
+    static let rFontsCanonicalAttributeOrder: [String] = [
+        "ascii", "eastAsia", "hAnsi", "cs", "hint",
+        "asciiTheme", "eastAsiaTheme", "hAnsiTheme", "cstheme",
+    ]
+
+    /// The value this payload carries for a `<w:rFonts>` attribute, by the
+    /// attribute's local name; nil for an unset or unknown attribute.
+    func rFontsValue(forAttribute localName: String) -> String? {
+        switch localName {
+        case "ascii": return fontAscii
+        case "eastAsia": return fontEastAsia
+        case "hAnsi": return fontHAnsi
+        case "cs": return fontCs
+        case "hint": return fontHint
+        case "asciiTheme": return fontAsciiTheme
+        case "eastAsiaTheme": return fontEastAsiaTheme
+        case "hAnsiTheme": return fontHAnsiTheme
+        case "cstheme": return fontCsTheme
+        default: return nil
+        }
+    }
+
+    /// The `<w:rFonts>` attributes to stamp, in stamp order: the names in
+    /// `fontAttributeOrder` first (when recorded), then the canonical order.
+    /// Each set attribute appears exactly once; empty when no font is set.
+    var rFontsAttributesInStampOrder: [(localName: String, value: String)] {
+        var result: [(localName: String, value: String)] = []
+        var stamped: Set<String> = []
+        for localName in (fontAttributeOrder ?? []) + Self.rFontsCanonicalAttributeOrder {
+            guard !stamped.contains(localName),
+                  let value = rFontsValue(forAttribute: localName) else { continue }
+            stamped.insert(localName)
+            result.append((localName, value))
+        }
+        return result
     }
 }
 

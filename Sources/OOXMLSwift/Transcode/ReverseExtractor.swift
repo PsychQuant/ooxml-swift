@@ -634,26 +634,41 @@ public enum ReverseExtractor {
 
     /// rPr vocabulary and order must be exactly what setRuns stamps:
     /// rFonts, b, bCs, i, iCs, strike, noProof, color, sz, szCs, u, vertAlign.
+    /// The one order that is recorded instead of required is the attribute
+    /// order inside `<w:rFonts>` (#260, `RunPayload.fontAttributeOrder`).
     private static func extractRPr(_ rPr: XmlNode, into run: inout RunPayload, path: String) throws {
         guard rPr.attributes.isEmpty else { throw Unsupported("rPr-attrs", "\(path)/@attrs") }
         for child in try elementsOnly(rPr, path: path) {
             let cpath = "\(path)/w:\(child.localName)"
             switch child.localName {
             case "rFonts":
+                var sourceOrder: [String] = []
                 for attr in child.attributes {
                     guard attr.prefix == "w" else { throw Unsupported("rFonts-attr", "\(cpath)/\(attrToken(attr))") }
                     switch attr.localName {
                     case "ascii": run.fontAscii = attr.value
                     case "eastAsia": run.fontEastAsia = attr.value
                     case "hAnsi": run.fontHAnsi = attr.value
+                    case "cs": run.fontCs = attr.value
                     case "hint": run.fontHint = attr.value
                     case "asciiTheme": run.fontAsciiTheme = attr.value
                     case "eastAsiaTheme": run.fontEastAsiaTheme = attr.value
                     case "hAnsiTheme": run.fontHAnsiTheme = attr.value
+                    case "cstheme": run.fontCsTheme = attr.value
                     default: throw Unsupported("rFonts-attr", "\(cpath)/\(attrToken(attr))")
                     }
+                    sourceOrder.append(attr.localName)
                 }
                 guard child.children.isEmpty else { throw Unsupported("rFonts-children", cpath) }
+                // #260: the typed serializer (and other writers) emit the
+                // attributes in an order the reducer does not stamp by
+                // default, e.g. `ascii hAnsi eastAsia cs`. Record the source
+                // order only when it differs from the canonical one, so the
+                // trial rebuild reproduces the bytes and canonical documents
+                // keep the payload they always had.
+                let canonicalOrder = RunPayload.rFontsCanonicalAttributeOrder
+                    .filter { sourceOrder.contains($0) }
+                run.fontAttributeOrder = sourceOrder == canonicalOrder ? nil : sourceOrder
             case "b":
                 run.bold = try extractOnOff(child, path: cpath)
             case "bCs":
