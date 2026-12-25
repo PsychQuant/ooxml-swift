@@ -93,6 +93,26 @@ final class Issue220RawCaptureCompactEmptyElementsTests: XCTestCase {
         XCTAssertTrue(raw.contains(Self.mathRunProperties), raw)
     }
 
+    // MARK: - Text of the captured math
+
+    /// The library reads the text of a formula from the captured XML, so an
+    /// empty slot must read as empty in the self-closing form too: once for
+    /// math beside the runs, once for math inside a run.
+    func testDisplayTextOfMathWithEmptySlots() throws {
+        let sum = #"<m:oMath><m:nary><m:naryPr><m:chr m:val="∑"/><m:subHide m:val="1"/><m:supHide m:val="1"/></m:naryPr><m:sub/><m:sup/>"#
+            + "<m:e><m:sSub><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sub><m:r><m:t>i</m:t></m:r></m:sub></m:sSub></m:e></m:nary></m:oMath>"
+        let cubeRoot = "<m:oMath><m:rad><m:deg><m:r><m:t>3</m:t></m:r></m:deg><m:e>"
+            + #"<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg/><m:e><m:r><m:t>x</m:t></m:r></m:e></m:rad></m:e></m:rad></m:oMath>"#
+        let url = try buildDocx(documentXML: document(
+            body: "<w:p><w:r><w:t>和</w:t></w:r>\(sum)</w:p><w:p><w:r><w:t>根</w:t></w:r><w:r>\(cubeRoot)</w:r></w:p>"))
+        let doc = try DocxReader.read(from: url)
+        let texts = doc.body.children.compactMap { child -> String? in
+            guard case .paragraph(let paragraph) = child else { return nil }
+            return paragraph.flattenedDisplayText()
+        }
+        XCTAssertEqual(texts, ["和∑xi", "根3x"])
+    }
+
     // MARK: - Written document
 
     /// The reported symptom: a paragraph holding OMath is re-serialized (here
@@ -116,18 +136,20 @@ final class Issue220RawCaptureCompactEmptyElementsTests: XCTestCase {
     }
 
     /// Other raw carriers on the same code path: a smart tag, a tracked
-    /// insertion wrapper whose child is not a plain run, and a block-level
-    /// content control's content.
+    /// insertion wrapper whose child is not a plain run, an inline content
+    /// control's content, and a block-level content control's content.
     func testOtherRawCarriersKeepEmptyElementsSelfClosing() throws {
         let body = "<w:p><w:r><w:t>甲</w:t></w:r>"
             + #"<w:smartTag w:uri="urn:x" w:element="e"><w:r><w:rPr><w:b/><w:rFonts w:ascii="Arial"/></w:rPr><w:t>乙</w:t></w:r></w:smartTag>"#
             + #"<w:ins w:id="1" w:author="a"><w:smartTag w:uri="urn:x" w:element="f"><w:r><w:rPr><w:u w:val="single"/><w:strike/></w:rPr><w:t>丁</w:t></w:r></w:smartTag></w:ins>"#
+            + #"<w:sdt><w:sdtPr><w:id w:val="8"/></w:sdtPr><w:sdtContent><w:r><w:rPr><w:caps/><w:vanish/></w:rPr><w:t>戊</w:t></w:r></w:sdtContent></w:sdt>"#
             + "</w:p>"
             + #"<w:sdt><w:sdtPr><w:id w:val="7"/></w:sdtPr><w:sdtContent><w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:rPr><w:i/></w:rPr><w:t>丙</w:t></w:r></w:p></w:sdtContent></w:sdt>"#
         let url = try buildDocx(documentXML: document(body: body))
         var doc = try DocxReader.read(from: url)
         guard case .paragraph(var paragraph) = doc.body.children[0] else { return XCTFail("expected paragraph") }
         try assertNoExpandedEmptyElements(try XCTUnwrap(paragraph.smartTags.first).rawXML)
+        try assertNoExpandedEmptyElements(try XCTUnwrap(paragraph.contentControls.first).content)
         paragraph.runs[0].text = "甲甲"
         doc.body.children[0] = .paragraph(paragraph)
         doc.modifiedParts.insert("word/document.xml")
@@ -137,6 +159,7 @@ final class Issue220RawCaptureCompactEmptyElementsTests: XCTestCase {
         XCTAssertTrue(xml.contains(#"<w:rPr><w:b/><w:rFonts w:ascii="Arial"/></w:rPr>"#), xml)
         XCTAssertTrue(xml.contains(#"<w:rPr><w:u w:val="single"/><w:strike/></w:rPr>"#), xml)
         XCTAssertTrue(xml.contains("丁"), xml)
+        XCTAssertTrue(xml.contains(#"<w:rPr><w:caps/><w:vanish/></w:rPr>"#), xml)
         try assertNoExpandedEmptyElements(xml)
     }
 

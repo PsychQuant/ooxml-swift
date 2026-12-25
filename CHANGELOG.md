@@ -11,6 +11,8 @@ All notable changes to ooxml-swift will be documented in this file.
 ### Fixed
 
 - **讀進來的原樣 XML（OMath 等）重新輸出時，空元素不再被展開成長形式**（#220）：reader 用 `XMLElement.xmlString` 擷取原樣保留的子樹，Foundation 會把 `<w:rFonts …/>`、`<w:i/>` 這類空元素寫成 `<w:rFonts …></w:rFonts>`。含 OMath 的段落只要被重新序列化，數學式裡的每個空元素都變成長形式，檔案變大，也和 Word 的輸出不一致。現在所有原樣擷取（OMath、smartTag、customXml、內容控制項內容、未辨識的子元素等）都以 `.nodeCompactEmptyElement` 輸出，空元素維持自閉合。有內容的元素不受影響。反過來，來源裡寫成 `<a></a>` 的空元素，在段落被重新序列化時會變成 `<a/>`（以前是 `<a/>` 變成 `<a></a>`）；沒有被改動的段落走位元組保留的路徑，不受影響。
+  - 讀公式文字的 `OMMLParser` 一併調整，`<m:sub/>` 與 `<m:sub></m:sub>` 都讀成空欄位。它以前只認得長形式，遇到自閉合的空欄位會拿到內層公式的同名欄位：隱藏上下限的 `∑xᵢ` 會讀成 `∑ixi`，全文擷取、文字定位與取代都受影響。現在每個欄位只取自己的直接子元素，根號也只看自己的 `m:radPr` 有沒有標 `m:degHide`。
+  - 順帶的行為改變：巢狀下標 `(xᵢ)ⱼ` 的文字從 `xii` 變成 `xij`；檔案裡標了 `<m:degHide m:val="1"/>` 但仍留著內容的根次，不再出現在公式文字裡。
 
 ## [3.22.0] - 2026-11-10
 
