@@ -78,7 +78,7 @@ internal enum SDTParser {
                         from: childEl, parentSdtId: sdt.id, position: childPosition, depth: depth + 1))
                     childPosition += 1
                 } else {
-                    contentXML += childEl.xmlString
+                    contentXML += childEl.xmlString(options: .nodeCompactEmptyElement)
                 }
             }
         }
