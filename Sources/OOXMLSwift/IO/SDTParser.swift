@@ -61,6 +61,8 @@ internal enum SDTParser {
         // and feed children via the BodyChild.contentControl carrier instead.
         var contentXML = ""
         var children: [ContentControl] = []
+        // PsychQuant/ooxml-swift#290: `contentXML`, cut at each nested SDT.
+        var pieces = [""]
 
         if let sdtContent = element.elements(forName: "w:sdtContent").first {
             // v0.19.5+ (#56 R5 P1 #4): nested SDTs SHALL receive a positive
@@ -77,19 +79,24 @@ internal enum SDTParser {
                     children.append(try parseSDT(
                         from: childEl, parentSdtId: sdt.id, position: childPosition, depth: depth + 1))
                     childPosition += 1
+                    pieces.append("")
                 } else {
-                    contentXML += childEl.xmlString
+                    let xml = childEl.xmlString
+                    contentXML += xml
+                    pieces[pieces.count - 1] += xml
                 }
             }
         }
 
-        return ContentControl(
+        var control = ContentControl(
             sdt: sdt,
             content: contentXML,
             children: children,
             parentSdtId: parentSdtId,
             position: position
         )
+        if !children.isEmpty { control.contentOrder = ContentControlOrder(pieces: pieces) }
+        return control
     }
 
     /// Parse only the `<w:sdtPr>` metadata of a `<w:sdt>` element.

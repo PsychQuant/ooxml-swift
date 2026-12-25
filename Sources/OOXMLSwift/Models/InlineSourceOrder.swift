@@ -1,0 +1,98 @@
+import Foundation
+
+// Source order that the typed model has no room for, recorded by
+// `DocxReader` for `Paragraph.inlineFragments()` (PsychQuant/ooxml-swift#290).
+//
+// None of it takes part in `==`, and no writer reads it. Each record keeps a
+// copy of the values it describes and is used only while the model still
+// holds those values, so an edit makes it void instead of wrong.
+
+/// Order of a run's children. `Run` joins every `w:t` into `text` and keeps
+/// the other elements in `rawElements`, so `a<w:br/>bc` and `ab<w:br/>c` look
+/// alike. Recorded only when the children are not in the order in which `Run`
+/// is written.
+final class RunContentOrder {
+    enum Item: Equatable {
+        case text(String)
+        /// The run's `drawing`.
+        case drawing
+        /// Index into the run's `rawElements`.
+        case rawElement(Int)
+        /// A `w:delText` whose whitespace-only text its raw copy has lost.
+        case deletedText(String)
+        /// An element that `Run` does not hold as such.
+        case xml(name: String, String)
+    }
+
+    let items: [Item]
+    private let text: String
+    private let rawElements: [RawElement]?
+    private let rawXML: String?
+    private let hasDrawing: Bool
+
+    init(items: [Item], run: Run) {
+        self.items = items
+        text = run.text
+        rawElements = run.rawElements
+        rawXML = run.rawXML
+        hasDrawing = run.drawing != nil
+    }
+
+    func describes(_ run: Run) -> Bool {
+        text == run.text && rawElements == run.rawElements
+            && rawXML == run.rawXML && hasDrawing == (run.drawing != nil)
+    }
+
+    /// The order in which `run` is written.
+    static func written(_ run: Run) -> [Item] {
+        if let rawXML = run.rawXML ?? run.properties.rawXML { return [.xml(name: "r", rawXML)] }
+        var items: [Item] = []
+        if run.drawing != nil { items.append(.drawing) }
+        if !run.text.isEmpty { items.append(.text(run.text)) }
+        items += (run.rawElements ?? []).indices.map { .rawElement($0) }
+        return items
+    }
+}
+
+/// All children of a `w:fldSimple` that has more than runs: `FieldSimple`
+/// keeps only the runs.
+final class FieldSimpleContent {
+    let children: [HyperlinkChild]
+
+    init(children: [HyperlinkChild]) { self.children = children }
+
+    func describes(_ field: FieldSimple) -> Bool {
+        field.runs == children.compactMap { child in
+            if case .run(let run) = child { return run }
+            return nil
+        }
+    }
+}
+
+/// Where the nested controls of a content control sit in its `content`.
+final class ContentControlOrder {
+    /// `content`, cut at each nested control: one piece more than there are
+    /// children.
+    let pieces: [String]
+
+    init(pieces: [String]) { self.pieces = pieces }
+
+    func describes(_ control: ContentControl) -> Bool {
+        control.children.count == pieces.count - 1 && control.content == pieces.joined()
+    }
+}
+
+/// What the raw XML parts of a paragraph do not say themselves.
+final class RawInlineNotes {
+    /// Raw fragment → the same fragment with its whitespace-only texts, which
+    /// Foundation dropped when the fragment was captured. Fragments that
+    /// differ only in that whitespace share the first entry.
+    let restoredXML: [String: String]
+    /// Relationship id → target, for hyperlinks inside raw fragments.
+    let hyperlinkTargets: [String: String]
+
+    init(restoredXML: [String: String], hyperlinkTargets: [String: String]) {
+        self.restoredXML = restoredXML
+        self.hyperlinkTargets = hyperlinkTargets
+    }
+}

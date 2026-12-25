@@ -102,6 +102,10 @@ public struct DocxReader {
         /// `<w:delText>` elements (DOM walks them via separate `forName: "w:delText"`
         /// query, not interleaved with `<w:t>`).
         var delTextCounter: Int = 0
+        /// PsychQuant/ooxml-swift#290: raw fragments of the paragraph being
+        /// parsed that lost whitespace-only text when they were captured, with
+        /// that text put back. See `RawInlineNotes.restoredXML`.
+        var restoredXML: [String: String] = [:]
         init(overlay: WhitespaceOverlay) { self.overlay = overlay }
     }
 
@@ -162,6 +166,7 @@ public struct DocxReader {
     ///   - `parseParagraph` unrecognized-child catch-all (line ~1200)
     internal static func advanceWhitespaceCounter(forSkippedXML xml: String, includeDelText: Bool = true) {
         guard let ctx = currentWhitespaceContext else { return }
+        if includeDelText { noteLostWhitespace(in: xml) }
         ctx.counter += WhitespaceOverlay.countWtElements(in: xml)
         // v0.19.11+ (#59 B-CONT P1): also advance delText counter — raw-captured
         // wrappers can contain `<w:delText>` elements (e.g., `<w:del>` with
@@ -174,6 +179,52 @@ public struct DocxReader {
         if includeDelText {
             ctx.delTextCounter += WhitespaceOverlay.countDelTextElements(in: xml)
         }
+    }
+
+    /// Records `xml`, a raw fragment starting at the current counters, in
+    /// `restoredXML` if it lost whitespace. The raw copy itself stays as
+    /// captured, because the writer emits it (PsychQuant/ooxml-swift#249).
+    private static func noteLostWhitespace(in xml: String) {
+        guard let ctx = currentWhitespaceContext,
+              let restored = ctx.overlay.restoringWhitespace(
+                in: xml, textIndex: ctx.counter, deletedTextIndex: ctx.delTextCounter),
+              ctx.restoredXML[xml] == nil else { return }
+        ctx.restoredXML[xml] = restored
+    }
+
+    private static let relationshipIdPattern = try! NSRegularExpression(
+        pattern: #"<w:hyperlink\b[^>]*?\br:id="([^"]+)""#)
+
+    /// See `Paragraph.rawInlineNotes`; nil when there is nothing to note.
+    @inline(never)
+    private static func rawInlineNotes(
+        for paragraph: Paragraph, relationships: RelationshipsCollection
+    ) -> RawInlineNotes? {
+        func contents(_ control: ContentControl) -> [String] {
+            [control.content] + control.children.flatMap(contents)
+        }
+        var raw = paragraph.unrecognizedChildren.map(\.rawXML)
+        raw += paragraph.smartTags.map(\.rawXML)
+        raw += paragraph.customXmlBlocks.map(\.rawXML)
+        raw += paragraph.bidiOverrides.map(\.rawXML)
+        raw += paragraph.alternateContents.map(\.rawXML)
+        raw += paragraph.contentControls.flatMap(contents)
+        for child in paragraph.fieldSimples.flatMap({ $0.content?.children ?? [] }) {
+            if case .rawXML(let xml) = child { raw.append(xml) }
+        }
+        var targets: [String: String] = [:]
+        for xml in raw where xml.contains("<w:hyperlink") {
+            let source = xml as NSString
+            for match in relationshipIdPattern.matches(
+                in: xml, range: NSRange(location: 0, length: source.length)) {
+                let id = source.substring(with: match.range(at: 1))
+                targets[id] = relationships.relationships
+                    .first { $0.id == id && $0.type == .hyperlink }?.target
+            }
+        }
+        let restored = currentWhitespaceContext?.restoredXML ?? [:]
+        guard !targets.isEmpty || !restored.isEmpty else { return nil }
+        return RawInlineNotes(restoredXML: restored, hyperlinkTargets: targets)
     }
 
     /// 讀取 .docx 檔案並解析為 WordDocument
@@ -1751,6 +1802,7 @@ public struct DocxReader {
     ) throws -> Paragraph {
         var paragraph = Paragraph()
         let isoFormatter = ISO8601DateFormatter()
+        currentWhitespaceContext?.restoredXML = [:]
 
         // v0.20.3+ (#218 sub-stack E): extract w14:paraId / w14:textId on the
         // <w:p> opening tag — Word's revision-tracking GUIDs (8-char hex,
@@ -2002,6 +2054,8 @@ public struct DocxReader {
 
                 var deletedText = ""
                 for delRun in childElement.elements(forName: "w:r") {
+                    var runDeletedTexts: [String] = []
+                    defer { deletedText += runDeletedTexts.joined() }
                     for delText in delRun.elements(forName: "w:delText") {
                         // v0.19.11+ (#59 B-CONT P1, R5 finding): consult
                         // WhitespaceOverlay for `<w:delText>` whitespace
@@ -2010,20 +2064,21 @@ public struct DocxReader {
                         if let ctx = Self.currentWhitespaceContext {
                             if observed.isEmpty,
                                let recovered = ctx.overlay.delText(forElementSequenceIndex: ctx.delTextCounter) {
-                                deletedText += recovered
+                                runDeletedTexts.append(recovered)
                             } else {
-                                deletedText += observed
+                                runDeletedTexts.append(observed)
                             }
                             ctx.delTextCounter += 1
                         } else {
-                            deletedText += observed
+                            runDeletedTexts.append(observed)
                         }
                     }
                     // v0.19.2+ (#56 F3): persist run with position + revisionId
                     // so sort-by-position emit can re-wrap with <w:del>. Without
                     // this, the deletion wrapper is silently dropped on round-trip
                     // and the deletion looks accepted in Word post-save.
-                    var parsedRun = try parseRun(from: delRun, relationships: relationships)
+                    var parsedRun = try parseRun(
+                        from: delRun, relationships: relationships, deletedTexts: runDeletedTexts)
                     parsedRun.position = childPosition
                     parsedRun.revisionId = revId
                     paragraph.runs.append(parsedRun)
@@ -2236,9 +2291,9 @@ public struct DocxReader {
                 // round-trips at its source position via
                 // `Paragraph.toXMLSortedByPosition` (otherwise the post-content
                 // legacy emit forces it to end-of-paragraph).
-                paragraph.contentControls.append(
-                    try SDTParser.parseSDT(from: childElement, position: childPosition)
-                )
+                let control = try SDTParser.parseSDT(from: childElement, position: childPosition)
+                if control.children.isEmpty { Self.noteLostWhitespace(in: control.content) }
+                paragraph.contentControls.append(control)
 
             case "hyperlink":
                 // v0.19.0+ (PsychQuant/che-word-mcp#56) Phase 3: parse
@@ -2335,6 +2390,7 @@ public struct DocxReader {
             styles: styles,
             numbering: numbering
         )
+        paragraph.rawInlineNotes = rawInlineNotes(for: paragraph, relationships: relationships)
 
         return paragraph
     }
@@ -2920,11 +2976,15 @@ public struct DocxReader {
         }
 
         var runs: [Run] = []
+        var children: [HyperlinkChild] = []
         for child in element.children ?? [] {
             guard let childElement = child as? XMLElement else { continue }
             if childElement.localName == "r" {
-                runs.append(try parseRun(from: childElement, relationships: relationships))
+                let run = try parseRun(from: childElement, relationships: relationships)
+                runs.append(run)
+                children.append(.run(run))
             } else {
+                children.append(.rawXML(childElement.xmlString))
                 // v0.19.12+ (#59 B-CONT-2 P0, R2 finding): non-`<w:r>` children
                 // (e.g., nested `<mc:AlternateContent>`, `<w:fldSimple>`) are
                 // silently skipped here. This is an independent content-loss
@@ -2934,12 +2994,14 @@ public struct DocxReader {
             }
         }
 
-        return FieldSimple(
+        var field = FieldSimple(
             instr: instr,
             runs: runs,
             rawAttributes: rawAttributes,
             position: position
         )
+        if children.count > runs.count { field.content = FieldSimpleContent(children: children) }
+        return field
     }
 
     /// v0.19.0+ (PsychQuant/che-word-mcp#56) Phase 3: parse an
@@ -2994,7 +3056,14 @@ public struct DocxReader {
 
     /// Parse a `<w:r>` element into a `Run`. Internal access (was private)
     /// so `@testable import OOXMLSwift` consumers can drive parser directly.
-    internal static func parseRun(from element: XMLElement, relationships: RelationshipsCollection) throws -> Run {
+    ///
+    /// `deletedTexts` are the texts of the run's `w:delText` children when the
+    /// caller has read them through the whitespace overlay.
+    internal static func parseRun(
+        from element: XMLElement,
+        relationships: RelationshipsCollection,
+        deletedTexts: [String] = []
+    ) throws -> Run {
         var run = Run(text: "")
 
         // PsychQuant/ooxml-swift#185: `<w:r>`'s own rsid attributes
@@ -3011,7 +3080,8 @@ public struct DocxReader {
         // Matched by namespace URI, not the literal `w:` QName: the raw-capture
         // loop below skips `rPr` / `t` by local name, so a QName-only lookup
         // silently dropped both for any other prefix bound to WordprocessingML.
-        if let rPr = wordChild(element, localName: "rPr") {
+        let rPr = wordChild(element, localName: "rPr")
+        if let rPr {
             run.properties = parseRunProperties(from: rPr)
         }
 
@@ -3026,20 +3096,22 @@ public struct DocxReader {
         let textElements = (element.children ?? []).compactMap { $0 as? XMLElement }.filter {
             $0.localName == "t" && isWordprocessingMLElement($0)
         }
+        var texts: [String] = []
         for t in textElements {
             let observed = t.stringValue ?? ""
             if let ctx = Self.currentWhitespaceContext {
                 if observed.isEmpty,
                    let recovered = ctx.overlay.text(forElementSequenceIndex: ctx.counter) {
-                    run.text += recovered
+                    texts.append(recovered)
                 } else {
-                    run.text += observed
+                    texts.append(observed)
                 }
                 ctx.counter += 1
             } else {
-                run.text += observed
+                texts.append(observed)
             }
         }
+        run.text = texts.joined()
 
         // 解析圖片 (w:drawing)
         if let drawingElement = element.elements(forName: "w:drawing").first {
@@ -3127,14 +3199,60 @@ public struct DocxReader {
         if !collectedRawElements.isEmpty {
             run.rawElements = collectedRawElements
         }
+        // Most runs hold only `w:t`, besides `w:rPr`: nothing to order.
+        let formattingCount = rPr == nil ? 0 : 1
+        if element.childCount > textElements.count + formattingCount {
+            run.contentOrder = contentOrder(
+                of: element, in: run, texts: texts, deletedTexts: deletedTexts,
+                isRaw: { !recognizedRunChildren.contains($0) })
+        }
 
         return run
+    }
+
+    /// The order of the children of `element`, just read into `run`; nil when
+    /// it is the order in which `run` is written (PsychQuant/ooxml-swift#290).
+    @inline(never)
+    private static func contentOrder(
+        of element: XMLElement, in run: Run, texts: [String], deletedTexts: [String],
+        isRaw: (String) -> Bool
+    ) -> RunContentOrder? {
+        var texts = texts[...]
+        var deletedTexts = deletedTexts[...]
+        var rawIndex = 0
+        var hasDrawing = false
+        var items: [RunContentOrder.Item] = []
+        for case let child as XMLElement in element.children ?? [] {
+            guard let name = child.localName else { continue }
+            if name == "t", isWordprocessingMLElement(child) {
+                let text = texts.popFirst() ?? ""
+                if case .text(let previous)? = items.last {
+                    items[items.count - 1] = .text(previous + text)
+                } else if !text.isEmpty {
+                    items.append(.text(text))
+                }
+            } else if isRaw(name) {
+                let deletedText = child.name == "w:delText" ? deletedTexts.popFirst() : nil
+                if let deletedText, deletedText != child.stringValue ?? "" {
+                    items.append(.deletedText(deletedText))
+                } else {
+                    items.append(.rawElement(rawIndex))
+                }
+                rawIndex += 1
+            } else if name == "drawing", run.drawing != nil, !hasDrawing, child.name == "w:drawing" {
+                items.append(.drawing)
+                hasDrawing = true
+            } else if name != "rPr" {
+                items.append(.xml(name: name, child.xmlString))
+            }
+        }
+        return items == RunContentOrder.written(run) ? nil : RunContentOrder(items: items, run: run)
     }
 
     // MARK: - Drawing Parsing
 
     /// 解析 <w:drawing> 元素
-    private static func parseDrawing(from element: XMLElement, relationships: RelationshipsCollection) throws -> Drawing? {
+    static func parseDrawing(from element: XMLElement, relationships: RelationshipsCollection) throws -> Drawing? {
         // 尋找 inline 或 anchor 元素（使用 children 遍歷取代 XPath）
         if let inlineElement = findFirstDescendant(of: element, localNames: ["inline"]) {
             return try parseInlineDrawing(from: inlineElement, relationships: relationships)
@@ -3427,7 +3545,7 @@ public struct DocxReader {
     // (DA C4 — promised "single walker = no walker asymmetry" per
     // R5 design).
 
-    private static func parseRunProperties(from element: XMLElement) -> RunProperties {
+    static func parseRunProperties(from element: XMLElement) -> RunProperties {
         var props = RunProperties()
 
         // v0.19.3+ (#56 round 2 P0-1): rStyle reference (e.g., "Hyperlink"

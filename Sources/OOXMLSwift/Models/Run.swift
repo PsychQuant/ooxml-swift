@@ -91,6 +91,10 @@ public struct Run {
     /// emitted in a fixed canonical order, not dictionary iteration order.
     public var rsidAttributes: [String: String] = [:]
 
+    /// PsychQuant/ooxml-swift#290: source order of the run's children, for
+    /// `Paragraph.inlineFragments()`. Not part of `==`, not written.
+    internal var contentOrder: RunContentOrder?
+
     public init(text: String, properties: RunProperties = RunProperties()) {
         self._legacyText = text
         self._legacyProperties = properties

@@ -1485,6 +1485,10 @@ public struct ContentControl: Equatable {
     /// `nil` = "append at emit time" per F6 (PsychQuant/ooxml-swift#5).
     public var position: Int?
 
+    /// PsychQuant/ooxml-swift#290: where `children` sit in `content`. For
+    /// `Paragraph.inlineFragments()`; not written.
+    @EqualityIgnored internal var contentOrder: ContentControlOrder?
+
     public init(
         sdt: StructuredDocumentTag,
         content: String,
