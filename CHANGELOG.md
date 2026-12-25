@@ -58,6 +58,12 @@ All notable changes to ooxml-swift will be documented in this file.
   - `BodySurgery.repairNamespaces`：開始標籤名稱後面是 CRLF 時，`xmlns:*` 宣告現在插在名稱後面。以前會越過 CRLF，插到後面第一個空格、`/` 或 `>` 的位置，那個位置可能在屬性值裡（#257）。
   - #257 列的其餘各項都在 `RawChannelSlotSurgery.swift`，以 #163 的改動為前提，這一版沒有處理。
 
+- **`getImages()` 回報表格、區塊層內容控制項、超連結、簡單功能變數裡圖片的實際尺寸**（#136）。尺寸查找原本只看頂層 body 段落的 run，表格儲存格（含巢狀表格）、區塊層內容控制項、超連結、`<w:fldSimple>` 裡的圖片一律是 `0x0`，和 body 沒有引用的圖片分不出來。現在先走訪一次 `word/document.xml` 的所有段落建索引再查表。
+  - header／footer／註腳不在走訪範圍：它們有各自的 rels，同一個 rId 指的是別的東西。
+  - 同一張圖被引用多次時的取法不變（段落內取第一個，段落之間取文件順序最後一個）。
+  - 還沒有涵蓋的：段落層內容控制項與 `<mc:AlternateContent>` 裡的圖片（內容是原始 XML 字串，沒有 `Drawing`），以及 tree-backed 讀法（`wireTreeBackedViews: true`）下段落的 `runs` 不帶 `drawing`，這幾種尺寸仍是 `0x0`。
+  - `updateImage`、`setImageStyle`、`deleteImage` 找圖片的範圍這次沒有動。
+
 ## [3.22.0] - 2026-11-10
 
 ### Fixed
