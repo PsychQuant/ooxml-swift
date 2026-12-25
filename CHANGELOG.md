@@ -58,6 +58,9 @@ All notable changes to ooxml-swift will be documented in this file.
   - `BodySurgery.repairNamespaces`：開始標籤名稱後面是 CRLF 時，`xmlns:*` 宣告現在插在名稱後面。以前會越過 CRLF，插到後面第一個空格、`/` 或 `>` 的位置，那個位置可能在屬性值裡（#257）。
   - #257 列的其餘各項都在 `RawChannelSlotSurgery.swift`，以 #163 的改動為前提，這一版沒有處理。
 
+- **tree／op-log 路徑改顏色時，一併移除 `<w:color>` 上的 theme 色**（#225）。`.setRunFormat` 的顏色原本只改既有 `<w:color>` 的 `w:val`，節點上的 `w:themeColor`／`w:themeTint`／`w:themeShade` 留著；Word 以 theme 色優先，所以原本帶 theme 色的 run 改色後畫面上沒有變化。現在設 `w:val` 時移除這三個屬性，與 typed 路徑 `RunProperties.color` 的規則（#223）一致。
+  - `<w:u>` 上底線自己的 theme 色不受影響；不改顏色的 `.setRunFormat` 也不動 theme 色。
+
 ## [3.22.0] - 2026-11-10
 
 ### Fixed
