@@ -60,6 +60,16 @@ final class Issue261ScriptOpIDInErrorsTests: XCTestCase {
         XCTAssertTrue(message.contains(missingTarget), "the reducer's reason is kept: \(message)")
     }
 
+    /// The ID is spelled as the script spells it, so a case-sensitive search
+    /// of the script finds it.
+    func testLowerCaseOpIDIsReportedAsWritten() throws {
+        let opID = "6f1c2a10-0000-4000-8000-00000000000a"
+        let message = try failureMessage(script([
+            "// @op {\"op_id\":\"\(opID)\",\"op_type\":\"removeParagraph\",\"id\":\"\(missingTarget)\"}",
+        ]))
+        XCTAssertTrue(message.contains("op \(opID) (script line 8)"), message)
+    }
+
     func testFailureMessageIsTheSameOnEveryRun() throws {
         let source = script([
             "// @op {\"op_id\":\"00000000-0000-4000-8000-000000000002\",\"op_type\":\"removeParagraph\",\"id\":\"\(missingTarget)\"}",
@@ -111,7 +121,7 @@ final class Issue261ScriptOpIDInErrorsTests: XCTestCase {
         XCTAssertEqual(
             describingScriptOperations(
                 in: text, replayOpIDs: replay, log: log,
-                origins: [ScriptImporter.OpOrigin(line: 3, opIDWrittenInScript: true)]),
+                origins: [ScriptImporter.OpOrigin(line: 3, scriptOpID: replay[0].uuidString)]),
             "op #2 of 2 in the script: failed")
     }
 
@@ -126,12 +136,12 @@ final class Issue261ScriptOpIDInErrorsTests: XCTestCase {
         XCTAssertEqual(origins.count, 3)
         // The DSL paragraph: reported at the line that opens the block.
         XCTAssertEqual(origins[0],
-                       ScriptImporter.OpOrigin(line: 5, opIDWrittenInScript: false))
+                       ScriptImporter.OpOrigin(line: 5, scriptOpID: nil))
         XCTAssertEqual(log.entries[1].opID, UUID(uuidString: opID))
         XCTAssertEqual(origins[1],
-                       ScriptImporter.OpOrigin(line: 8, opIDWrittenInScript: true))
+                       ScriptImporter.OpOrigin(line: 8, scriptOpID: opID))
         XCTAssertEqual(origins[2],
-                       ScriptImporter.OpOrigin(line: 9, opIDWrittenInScript: false))
+                       ScriptImporter.OpOrigin(line: 9, scriptOpID: nil))
         // parse(source:) is the same log.
         XCTAssertEqual(try ScriptImporter.parse(source: source).entries.map(\.op),
                        log.entries.map(\.op))

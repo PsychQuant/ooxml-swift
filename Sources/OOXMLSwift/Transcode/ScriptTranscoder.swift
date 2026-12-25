@@ -86,7 +86,8 @@ public enum WordStyleMap {
     }()
 
     private static let identifierPattern = try! NSRegularExpression(
-        pattern: "^[A-Za-z_][A-Za-z0-9_]*$")
+        // `\z`, not `$`: `$` also matches before a final line break.
+        pattern: #"^[A-Za-z_][A-Za-z0-9_]*\z"#)
 
     public static func isIdentifier(_ s: String) -> Bool {
         identifierPattern.firstMatch(
@@ -136,6 +137,7 @@ public enum ScriptExporter {
         var slotByParaId: [String: SlotDesignation] = [:]
         var seenNames: Set<String> = []
         var rawChannelParaIds: Set<String> = []
+        let overwrites = SlotTextOverwrites(log: log)
         for slot in slots {
             guard WordStyleMap.isIdentifier(slot.name),
                   slot.name.first.map({ $0.isLowercase || $0 == "_" }) == true else {
@@ -146,18 +148,26 @@ public enum ScriptExporter {
                 throw TranscodeError.slotDesignationFailure(
                     name: slot.name, reason: "duplicate slot name")
             }
+            // An empty paraId names no paragraph, and is never written in the
+            // DSL form (#95).
+            guard !slot.paraId.isEmpty else {
+                throw TranscodeError.slotDesignationFailure(
+                    name: slot.name, reason: "paragraph id must not be empty")
+            }
             guard slotByParaId.updateValue(slot, forKey: slot.paraId) == nil else {
                 throw TranscodeError.slotDesignationFailure(
                     name: slot.name, reason: "paragraph \(slot.paraId) designated twice")
             }
             // The designated paragraph must exist.
-            let target = log.entries.first { entry in
-                if case .appendParagraph(let c, let payload) = entry.op, c == nil,
-                   payload.paraId == slot.paraId { return true }
-                return false
+            let appendIndices = overwrites.appendIndices(paraId: slot.paraId)
+            // A paraId on several paragraphs names none of them: the slot
+            // would put one paragraph's text into all of them (#95).
+            guard appendIndices.count <= 1 else {
+                throw TranscodeError.slotDesignationFailure(
+                    name: slot.name,
+                    reason: "paragraph id \(slot.paraId) is carried by \(appendIndices.count) paragraphs — refusing to guess")
             }
-            guard let targetEntry = target,
-                  case .appendParagraph(_, let payload) = targetEntry.op else {
+            guard let targetEntry = appendIndices.first.map({ log.entries[$0] }) else {
                 // Raw-channel fallback (raw-channel-slot-support, #171): a
                 // document whose word/document.xml failed the DSL upgrade has
                 // no paragraph-level ops — the paragraph may still live inside
@@ -167,6 +177,7 @@ public enum ScriptExporter {
                 if let xml = RawChannelSlotSurgery.documentCarryXML(log: log) {
                     switch RawChannelSlotSurgery.locate(paraId: slot.paraId, in: xml) {
                     case .unique:
+                        try requireReadableDirective(slot, isRawChannel: true)
                         rawChannelParaIds.insert(slot.paraId)
                         continue
                     case .duplicate(let count):
@@ -194,15 +205,17 @@ public enum ScriptExporter {
             // appendParagraph itself (op-level substitution). Multi-run text
             // uses a deterministic carrier run when a new binding is supplied;
             // the default binding keeps the original run partition unchanged.
-            // A DSL-spellable paragraph whose content a later op replaces is
-            // not a script-text parameter: that op would overwrite the value.
-            let isDSL = isScriptTextSlot(log: log, payload: payload, paraId: slot.paraId)
-            if !isDSL {
-                guard opLevelSlotDefault(log: log, paraId: slot.paraId) != nil else {
+            try requireNotOverwritten(
+                slot, after: overwrites.lastSetRuns(paraId: slot.paraId) ?? appendIndices.first,
+                overwrites: overwrites)
+            if !isScriptTextSlot(targetEntry, paraId: slot.paraId, overwrites: overwrites) {
+                guard opLevelSlotDefault(log: log, paraId: slot.paraId,
+                                         overwrites: overwrites) != nil else {
                     throw TranscodeError.slotDesignationFailure(
                         name: slot.name,
-                        reason: "paragraph \(slot.paraId) has no substitutable text (needs non-empty setRuns or appendParagraph text, not replaced by a later setParagraphContent)")
+                        reason: "paragraph \(slot.paraId) has no substitutable text (needs non-empty setRuns or appendParagraph text)")
                 }
+                try requireReadableDirective(slot, isRawChannel: false)
             }
         }
 
@@ -213,10 +226,8 @@ public enum ScriptExporter {
         let rawSlots = slotByParaId.filter { rawChannelParaIds.contains($0.key) }
         let dslSlots = slotByParaId.filter {
             guard rawChannelParaIds.contains($0.key) == false else { return false }
-            if case .appendParagraph(_, let p)? = firstAppendParagraph(log: log, paraId: $0.key)?.op {
-                return isScriptTextSlot(log: log, payload: p, paraId: $0.key)
-            }
-            return false
+            guard let index = overwrites.appendIndices(paraId: $0.key).first else { return false }
+            return isScriptTextSlot(log.entries[index], paraId: $0.key, overwrites: overwrites)
         }
         let opLevelSlots = slotByParaId.filter {
             dslSlots[$0.key] == nil && rawChannelParaIds.contains($0.key) == false
@@ -228,12 +239,14 @@ public enum ScriptExporter {
         // rebuild; callers substitute new values for new content).
         var defaults: [String: String] = [:]
         for (paraId, slot) in dslSlots {
-            if case .appendParagraph(_, let payload)? = firstAppendParagraph(log: log, paraId: paraId)?.op {
+            if let index = overwrites.appendIndices(paraId: paraId).first,
+               case .appendParagraph(_, let payload) = log.entries[index].op {
                 defaults[slot.name] = payload.text
             }
         }
         for (paraId, slot) in opLevelSlots {
-            defaults[slot.name] = opLevelSlotDefault(log: log, paraId: paraId) ?? ""
+            defaults[slot.name] = opLevelSlotDefault(
+                log: log, paraId: paraId, overwrites: overwrites) ?? ""
         }
         for (paraId, slot) in rawSlots {
             // Raw-channel default: the designated paragraph's concatenated
@@ -259,7 +272,8 @@ public enum ScriptExporter {
         // the paragraph's text-bearing op with the call-site value. Emitted in
         // paraId order for deterministic output.
         for paraId in opLevelSlots.keys.sorted() {
-            out.append("// @slot \(opLevelSlots[paraId]!.name) \(paraId)")
+            out.append(ScriptImporter.slotDirectiveLine(
+                name: opLevelSlots[paraId]!.name, paraId: paraId, isRawChannel: false))
         }
         // Raw-channel slot directives (raw-channel-slot-support, #171): the
         // paragraph lives inside a carried document.xml part, so its text has
@@ -267,7 +281,8 @@ public enum ScriptExporter {
         // `// @slot-raw <name> <paraId>` directive tells the importer to
         // substitute the paragraph's text inside the carried XML.
         for paraId in rawSlots.keys.sorted() {
-            out.append("// @slot-raw \(rawSlots[paraId]!.name) \(paraId)")
+            out.append(ScriptImporter.slotDirectiveLine(
+                name: rawSlots[paraId]!.name, paraId: paraId, isRawChannel: true))
         }
         if !opLevelSlots.isEmpty || !rawSlots.isEmpty { out.append("") }
         out.append("func makeDocument(")
@@ -291,6 +306,48 @@ public enum ScriptExporter {
         out.append(")")
         out.append("")
         return out.joined(separator: "\n")
+    }
+
+    /// Whether a slot on this paragraph is a parameter reference inside a
+    /// `Paragraph(…)` block. That needs emitBody to write the block at all,
+    /// which it does only for a swift-sourced entry with a lossless DSL
+    /// spelling, and the block's text to be what the paragraph ends up with: a
+    /// later `setRuns` replaces it, so the slot has to go there instead
+    /// (#95). The DSL itself writes that pair for text that needs
+    /// `xml:space="preserve"` (#259). Everything else uses a `// @slot`
+    /// directive.
+    private static func isScriptTextSlot(_ entry: LogEntry, paraId: String,
+                                         overwrites: SlotTextOverwrites) -> Bool {
+        guard entry.source == .swift, !paraId.isEmpty,
+              case .appendParagraph(_, let payload) = entry.op,
+              paragraphBlock(payload: payload, paraId: paraId, indent: 8) != nil
+        else { return false }
+        return overwrites.lastSetRuns(paraId: paraId) == nil
+    }
+
+    /// Refuses a slot whose text a later operation replaces or removes (#95):
+    /// whatever the caller filled in would never reach the document.
+    private static func requireNotOverwritten(_ slot: SlotDesignation, after index: Int?,
+                                              overwrites: SlotTextOverwrites) throws {
+        guard let index,
+              let later = overwrites.first(after: index, paraId: slot.paraId) else { return }
+        throw TranscodeError.slotDesignationFailure(
+            name: slot.name,
+            reason: "paragraph \(slot.paraId) gets its final content from a later `\(later.opType)` operation, which a slot cannot fill")
+    }
+
+    /// Refuses a name or paraId the directive line cannot carry: with
+    /// surrounding spaces the importer would read another id back, and a line
+    /// break or control character could end the comment and leave the rest as
+    /// code in the script (#95).
+    private static func requireReadableDirective(_ slot: SlotDesignation,
+                                                 isRawChannel: Bool) throws {
+        guard ScriptImporter.slotDirectiveReadsBack(
+            name: slot.name, paraId: slot.paraId, isRawChannel: isRawChannel) else {
+            throw TranscodeError.slotDesignationFailure(
+                name: slot.name,
+                reason: "slot name \(quote(slot.name)) and paragraph id \(quote(slot.paraId)) cannot be written on a slot directive line")
+        }
     }
 
     public static func exportSwift(log: OperationLog) -> String {
@@ -434,50 +491,28 @@ public enum ScriptExporter {
         }
     }
 
-    /// The last op that replaces the inline content `appendParagraph` gave
-    /// the paragraph (`setRuns` or `setParagraphContent`), or nil when the
-    /// `appendParagraph` text is what the paragraph shows.
-    private static func finalContentReplacement(log: OperationLog, paraId: String) -> Operation? {
-        let target = "w14:paraId=\(paraId)"
-        return log.entries.last { entry in
-            switch entry.op {
-            case .setRuns(let t, _), .setParagraphContent(let t, _): return t.raw == target
-            default: return false
-            }
-        }?.op
-    }
-
-    /// Whether a slot on this paragraph can be a script-text parameter: the
-    /// paragraph has a DSL spelling, and no later op replaces its text. The
-    /// DSL itself writes `appendParagraph(text: "")` + `setRuns` for text that
-    /// needs `xml:space="preserve"` (#259); a parameter bound to that empty
-    /// text would drop the caller's value.
-    private static func isScriptTextSlot(log: OperationLog, payload: ParagraphPayload,
-                                         paraId: String) -> Bool {
-        paragraphBlock(payload: payload, paraId: paraId, indent: 8) != nil
-            && finalContentReplacement(log: log, paraId: paraId) == nil
-    }
-
     /// The substitutable text for an op-level slot, or nil when the paragraph
-    /// has no text target (including one whose final content comes from
-    /// `setParagraphContent`). `setRuns` is preferred and
-    /// its default is the visible text joined in run order; otherwise a
-    /// non-empty `appendParagraph` text is used. Import preserves the exact run
-    /// partition for this default and uses a deterministic carrier only when a
-    /// caller supplies different text.
+    /// has no text target, or a later operation replaces that text. The last
+    /// `setRuns` is preferred and its default is the visible text joined in
+    /// run order; otherwise a non-empty `appendParagraph` text is used. Import
+    /// preserves the exact run partition for this default and uses a
+    /// deterministic carrier only when a caller supplies different text.
     static func opLevelSlotDefault(log: OperationLog, paraId: String) -> String? {
-        // setRuns is a sequential overwrite operation, so only the final
-        // occurrence represents the paragraph's visible state.
-        if let replacement = finalContentReplacement(log: log, paraId: paraId) {
-            guard case .setRuns(_, let runs) = replacement else { return nil }
-            let text = runs.map(\.text).joined()
-            return text.isEmpty ? nil : text
+        opLevelSlotDefault(log: log, paraId: paraId, overwrites: SlotTextOverwrites(log: log))
+    }
+
+    private static func opLevelSlotDefault(log: OperationLog, paraId: String,
+                                           overwrites: SlotTextOverwrites) -> String? {
+        guard let index = overwrites.lastSetRuns(paraId: paraId)
+                ?? overwrites.appendIndices(paraId: paraId).first,
+              overwrites.first(after: index, paraId: paraId) == nil else { return nil }
+        let text: String
+        switch log.entries[index].op {
+        case .setRuns(_, let runs): text = runs.map(\.text).joined()
+        case .appendParagraph(_, let payload): text = payload.text
+        default: return nil
         }
-        if case .appendParagraph(_, let payload)? = firstAppendParagraph(log: log, paraId: paraId)?.op,
-           !payload.text.isEmpty {
-            return payload.text
-        }
-        return nil
+        return text.isEmpty ? nil : text
     }
 
     /// `// @op {"op_id":...,"ts":...,"op_type":...,"source":...,<op fields>}` — canonical raw
@@ -593,6 +628,8 @@ public enum ScriptImporter {
         /// paragraph's own appendParagraph op so the atoms' target exists
         /// at replay time.
         var pendingAtoms: [Operation] = []
+        /// Slots the body refers to.
+        var slotReferences: [SlotMention] = []
         var line: Int
     }
 
@@ -611,9 +648,9 @@ public enum ScriptImporter {
         /// 1-based line the entry came from. For a `Paragraph(…) { … }`
         /// block, the line that opens it.
         var line: Int
-        /// True when the entry's op ID is the `op_id` written on a
-        /// `// @op` line; false when the importer generated it.
-        var opIDWrittenInScript: Bool
+        /// The `op_id` of a `// @op` line, spelled as the script spells it;
+        /// nil when the line has none and the importer generated the ID.
+        var scriptOpID: String?
     }
 
     /// `parse(source:)` plus, per log entry, the script line it came from:
@@ -629,17 +666,17 @@ public enum ScriptImporter {
         var paragraph: ParagraphState?
         var origins: [OpOrigin] = []
         var originsRecorded = 0
-        var lineWroteOpID = false
+        var lineOpID: String?
         var blockOpeningLine: Int?
         // Entries appended since the last call came from `line`, or from the
         // block that `line` closed.
         func recordOrigins(line: Int) {
             for _ in log.entries[originsRecorded...] {
                 origins.append(OpOrigin(line: blockOpeningLine ?? line,
-                                        opIDWrittenInScript: lineWroteOpID))
+                                        scriptOpID: lineOpID))
             }
             originsRecorded = log.entries.count
-            lineWroteOpID = false
+            lineOpID = nil
             blockOpeningLine = nil
         }
 
@@ -647,13 +684,18 @@ public enum ScriptImporter {
         // by `func makeDocument(…)` and their call-site argument values.
         var slotNames: Set<String> = []
         let slotBindings = collectSlotBindings(source: source)
-        // Op-level slots (task 3.2b): `// @slot <name> <paraId>` directives map
-        // a paraId to its slot name; the text-bearing op is substituted after
-        // the log is built.
-        let opLevelSlots = collectOpLevelSlots(source: source)  // paraId -> name
-        // Raw-channel slots (raw-channel-slot-support, #171): `// @slot-raw`
-        // directives target paragraphs inside a carried document.xml part.
-        let rawChannelSlots = try collectRawChannelSlots(source: source)  // paraId -> name
+        // Slot directives. Op-level slots (task 3.2b): `// @slot <name>
+        // <paraId>` names the paragraph whose text-bearing op is substituted
+        // after the log is built. Raw-channel slots (raw-channel-slot-support,
+        // #171): `// @slot-raw` targets a paragraph inside a carried
+        // document.xml part.
+        let slotDirectives = try collectSlotDirectives(source: source)
+        // What the signature declares, the call site supplies and the
+        // paragraph bodies refer to, with where each was written (#95):
+        // checked against the directives once the whole script is read.
+        var slotParameters: [SlotMention] = []
+        var callSiteArguments: [SlotMention] = []
+        var slotBodyReferences: [SlotBodyReference] = []
 
         let lines = source.components(separatedBy: "\n")
         for (idx, rawLine) in lines.enumerated() {
@@ -669,11 +711,34 @@ public enum ScriptImporter {
             // Raw op escape — decode via the JSONL codec (canonical shapes).
             if line.hasPrefix("// @op ") {
                 let json = String(line.dropFirst("// @op ".count))
-                let (entry, wroteOpID) = try decodeRawOp(json: json, line: lineNo)
+                let (entry, scriptOpID) = try decodeRawOp(json: json, line: lineNo)
                 log.append(entry.op, source: entry.source,
                            opID: entry.opID, at: entry.timestamp)
-                lineWroteOpID = wroteOpID
+                lineOpID = scriptOpID
                 continue
+            }
+            // The `// @` prefix is reserved for directives (#95). One this
+            // reader does not know is refused, never skipped as a comment:
+            // skipping it leaves whatever it was meant to do undone while
+            // the import still succeeds.
+            if let directive = directive(in: line) {
+                switch directive.keyword {
+                case "slot", "slot-raw":
+                    continue                                   // read by collectSlotDirectives
+                case "op":
+                    throw TranscodeError.malformedRawOp(
+                        line: lineNo,
+                        reason: "expected `// @op {…}`: one space, then the JSON object")
+                default:
+                    throw TranscodeError.unsupportedSyntax(
+                        line: lineNo, column: column,
+                        reason: "unknown directive `// @\(directive.keyword)` — the `// @` prefix is reserved for `// @op`, `// @slot` and `// @slot-raw`")
+                }
+            }
+            if let keyword = misspelledDirectiveKeyword(in: line) {
+                throw TranscodeError.unsupportedSyntax(
+                    line: lineNo, column: column,
+                    reason: "write `// @\(keyword)` with exactly one space after the slashes — spelled this way the directive would be skipped as a comment")
             }
             if line.hasPrefix("//") { continue }               // ordinary comment
             if line == "import WordDSLSwift" { continue }
@@ -694,7 +759,12 @@ public enum ScriptImporter {
                     continue
                 }
                 if let m = match(line, #"^([a-z_][A-Za-z0-9_]*): String,?$"#) {
-                    slotNames.insert(m[0])
+                    guard slotNames.insert(m[0]).inserted else {
+                        throw TranscodeError.unsupportedSyntax(
+                            line: lineNo, column: column,
+                            reason: "makeDocument declares parameter `\(m[0])` twice")
+                    }
+                    slotParameters.append(SlotMention(name: m[0], line: lineNo, column: column))
                     continue
                 }
                 throw TranscodeError.unsupportedSyntax(
@@ -714,8 +784,14 @@ public enum ScriptImporter {
                     scopeStack.removeLast()
                     continue
                 }
-                if match(line, #"^[a-z_][A-Za-z0-9_]*: "(?:[^"\\]|\\.)*",?$"#) != nil {
-                    continue  // bindings pre-collected by collectSlotBindings
+                if let m = match(line, #"^([a-z_][A-Za-z0-9_]*): "(?:[^"\\]|\\.)*",?$"#) {
+                    guard !callSiteArguments.contains(where: { $0.name == m[0] }) else {
+                        throw TranscodeError.unsupportedSyntax(
+                            line: lineNo, column: column,
+                            reason: "call site passes argument `\(m[0])` twice")
+                    }
+                    callSiteArguments.append(SlotMention(name: m[0], line: lineNo, column: column))
+                    continue  // values pre-collected by collectSlotBindings
                 }
                 throw TranscodeError.unsupportedSyntax(
                     line: lineNo, column: column,
@@ -734,6 +810,10 @@ public enum ScriptImporter {
                 if paragraph != nil {
                     // close of a Paragraph body
                     let p = paragraph!
+                    slotBodyReferences += p.slotReferences.map {
+                        SlotBodyReference(slot: $0, paraId: p.paraId,
+                                          entryIndex: log.entries.count)
+                    }
                     log.append(.appendParagraph(in: nil, paragraph: ParagraphPayload(
                         text: p.textParts.joined(),
                         styleId: p.styleId,
@@ -844,6 +924,8 @@ public enum ScriptImporter {
                             reason: "slot `\(line)` has no call-site argument value")
                     }
                     paragraph!.textParts.append(value)
+                    paragraph!.slotReferences.append(
+                        SlotMention(name: line, line: lineNo, column: column))
                     continue
                 }
                 throw TranscodeError.unsupportedSyntax(
@@ -863,10 +945,22 @@ public enum ScriptImporter {
                 line: lines.count, column: 1, reason: "unterminated block at end of source")
         }
 
+        // Directives, signature and call site must name the same slots
+        // (#95) before anything is substituted.
+        try checkSlotCorrespondence(parameters: slotParameters,
+                                    arguments: callSiteArguments,
+                                    directives: slotDirectives,
+                                    bodyReferences: slotBodyReferences)
+        let overwrites = SlotTextOverwrites(log: log)
+        try checkBodySlotsSurvive(slotBodyReferences, bindings: slotBindings,
+                                  overwrites: overwrites)
+
         // Op-level slot substitution (task 3.2b): rewrite each slotted
         // paragraph's text-bearing op with its call-site value.
+        let opLevelSlots = slotDirectives.filter { !$0.isRawChannel }
         if !opLevelSlots.isEmpty {
-            log = applyOpLevelSlots(log, opSlots: opLevelSlots, bindings: slotBindings)
+            log = try applyOpLevelSlots(log, directives: opLevelSlots,
+                                        bindings: slotBindings, overwrites: overwrites)
         }
         // Raw-channel slot substitution (raw-channel-slot-support, #171):
         // run-level surgery on the carried document.xml. A value equal to the
@@ -874,6 +968,8 @@ public enum ScriptImporter {
         // shortcut), so an all-default execution stays byte-equal. Guards
         // re-apply at import time and post-surgery well-formedness is
         // verified — failures throw, never silently skip.
+        let rawChannelSlots = slotDirectives.filter(\.isRawChannel)
+            .reduce(into: [String: String]()) { $0[$1.paraId] = $1.name }  // paraId -> name
         if !rawChannelSlots.isEmpty {
             log = try RawChannelSlotSurgery.apply(
                 log, rawSlots: rawChannelSlots, bindings: slotBindings)
@@ -907,43 +1003,186 @@ public enum ScriptImporter {
         return bindings
     }
 
-    /// Pre-pass collecting `// @slot <name> <paraId>` directives (task 3.2b).
-    /// Returns paraId → slot name. Empty for scripts without op-level slots.
-    private static func collectOpLevelSlots(source: String) -> [String: String] {
-        var slots: [String: String] = [:]
-        for rawLine in source.components(separatedBy: "\n") {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            guard line.hasPrefix("// @slot ") else { continue }
-            let parts = line.dropFirst("// @slot ".count)
-                .split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
-            guard parts.count == 2 else { continue }
-            slots[String(parts[1])] = String(parts[0])
-        }
-        return slots
+    /// A name written in the `makeDocument` signature or at the call site.
+    private struct SlotMention {
+        var name: String
+        var line: Int
+        var column: Int
     }
 
-    /// Pre-pass collecting `// @slot-raw <name> <paraId>` directives
-    /// (raw-channel-slot-support, #171). Returns paraId → slot name. Unlike
-    /// the `// @slot` pre-pass, a malformed `// @slot-raw` line THROWS: a
-    /// mangled directive would otherwise leave its makeDocument parameter
-    /// unconsumed and render an unfilled form byte-equal to a correct
-    /// all-default run — the fail-silent class this feature refuses
-    /// (verify round 2, N1).
-    private static func collectRawChannelSlots(source: String) throws -> [String: String] {
-        var slots: [String: String] = [:]
+    /// A `Paragraph` body line that refers to a slot, and the log entry that
+    /// carries the paragraph's text.
+    private struct SlotBodyReference {
+        var slot: SlotMention
+        var paraId: String
+        var entryIndex: Int
+    }
+
+    /// One `// @slot <name> <paraId>` (task 3.2b) or `// @slot-raw <name>
+    /// <paraId>` (raw-channel-slot-support, #171) line.
+    private struct SlotDirective {
+        var isRawChannel: Bool
+        var name: String
+        var paraId: String
+        /// 1-based script line.
+        var line: Int
+
+        var spelling: String { isRawChannel ? "// @slot-raw" : "// @slot" }
+    }
+
+    /// Splits a trimmed `// @<keyword> <rest>` line; nil for any other line.
+    /// The keyword runs to the first space or tab.
+    private static func directive(in line: String) -> (keyword: Substring, rest: Substring)? {
+        guard line.hasPrefix("// @") else { return nil }
+        let body = line.dropFirst("// @".count)
+        let keyword = body.prefix { $0 != " " && $0 != "\t" }
+        return (keyword, body.dropFirst(keyword.count))
+    }
+
+    /// `op`, `slot` or `slot-raw` when a `//` comment starts with that
+    /// directive but not behind the exact `// @` prefix (`//@op`, `//  @op`);
+    /// nil for any other line. Such a line is a mistyped directive, not prose
+    /// (#95). `///` documentation comments are left alone.
+    private static func misspelledDirectiveKeyword(in line: String) -> String? {
+        guard line.hasPrefix("//"), let m = match(line, #"^//[ \t]*@([A-Za-z0-9_-]+)"#),
+              ["op", "slot", "slot-raw"].contains(m[0]) else { return nil }
+        return m[0]
+    }
+
+    /// The name and paraId of a slot directive's text after its keyword, or
+    /// nil when either is missing. `// @slot` keeps everything after the name
+    /// as the paraId, as it always has; `// @slot-raw` takes exactly two
+    /// tokens.
+    private static func slotNameAndParaId(
+        in rest: Substring, isRawChannel: Bool
+    ) -> (name: String, paraId: String)? {
+        let parts = isRawChannel
+            ? rest.split(separator: " ", omittingEmptySubsequences: true)
+            : rest.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+        guard parts.count == 2 else { return nil }
+        return (String(parts[0]), String(parts[1]))
+    }
+
+    /// The directive line binding slot `name` to paragraph `paraId`.
+    static func slotDirectiveLine(name: String, paraId: String, isRawChannel: Bool) -> String {
+        "// @\(isRawChannel ? "slot-raw" : "slot") \(name) \(paraId)"
+    }
+
+    /// Whether the importer reads `slotDirectiveLine` back as the same name
+    /// and paraId, and the line stays one comment line. Swift ends a `//`
+    /// comment at a carriage return as well as at a line feed, so what
+    /// follows either would be code when the script is compiled. Every line
+    /// break (U+2028 and U+2029 too) and control character is refused.
+    static func slotDirectiveReadsBack(name: String, paraId: String, isRawChannel: Bool) -> Bool {
+        let written = slotDirectiveLine(name: name, paraId: paraId, isRawChannel: isRawChannel)
+        guard !written.unicodeScalars.contains(where: {
+                  CharacterSet.newlines.contains($0) || $0.properties.generalCategory == .control
+              }),
+              let (_, rest) = directive(in: written.trimmingCharacters(in: .whitespaces)),
+              let read = slotNameAndParaId(in: rest, isRawChannel: isRawChannel)
+        else { return false }
+        return read.name == name && read.paraId == paraId
+    }
+
+    /// Pre-pass collecting the `// @slot` and `// @slot-raw` directives, in
+    /// source order. A directive that cannot be read THROWS, as does a second
+    /// directive for the same paragraph (#95; for `// @slot-raw`, verify round
+    /// 2, N1): a mangled or shadowed directive would otherwise leave its
+    /// makeDocument parameter unconsumed and render an unfilled document
+    /// byte-equal to a correct all-default run. One slot name on several
+    /// directives is fine: every paragraph named takes the same value.
+    private static func collectSlotDirectives(source: String) throws -> [SlotDirective] {
+        var directives: [SlotDirective] = []
         for (idx, rawLine) in source.components(separatedBy: "\n").enumerated() {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
-            guard line.hasPrefix("// @slot-raw") else { continue }
-            let parts = line.dropFirst("// @slot-raw".count)
-                .split(separator: " ", omittingEmptySubsequences: true)
-            guard parts.count == 2 else {
+            guard let (keyword, rest) = directive(in: line),
+                  keyword == "slot" || keyword == "slot-raw" else { continue }
+            let isRawChannel = keyword == "slot-raw"
+            guard let (name, paraId) = slotNameAndParaId(in: rest, isRawChannel: isRawChannel) else {
                 throw TranscodeError.unsupportedSyntax(
                     line: idx + 1, column: 1,
-                    reason: "malformed // @slot-raw directive (expected `// @slot-raw <name> <paraId>`): \(line.prefix(60))")
+                    reason: "malformed // @\(keyword) directive (expected `// @\(keyword) <name> <paraId>`): \(line.prefix(60))")
             }
-            slots[String(parts[1])] = String(parts[0])
+            let found = SlotDirective(isRawChannel: isRawChannel, name: name,
+                                      paraId: paraId, line: idx + 1)
+            if let earlier = directives.first(where: { $0.paraId == found.paraId }) {
+                throw TranscodeError.unsupportedSyntax(
+                    line: found.line, column: 1,
+                    reason: "paragraph \(found.paraId) is already bound to slot `\(earlier.name)` by the \(earlier.spelling) directive on line \(earlier.line)")
+            }
+            // One slot name on several directives is allowed: each names its
+            // own paragraph and all of them take the same call-site value, as
+            // they did before #95.
+            directives.append(found)
         }
-        return slots
+        return directives
+    }
+
+    /// The slot names of a slotted script must agree in all three places
+    /// they are written (#95): every directive names a `makeDocument`
+    /// parameter, every call-site argument names one, and every parameter has
+    /// a call-site argument and something that consumes it — a `// @slot` or
+    /// `// @slot-raw` directive, or a `Paragraph` body that refers to it.
+    /// Anything else used to import "successfully" with the slot not applied.
+    /// For the same reason a paragraph takes its slot from its body or from a
+    /// directive, never both: the directive would replace the body's value.
+    private static func checkSlotCorrespondence(
+        parameters: [SlotMention],
+        arguments: [SlotMention],
+        directives: [SlotDirective],
+        bodyReferences: [SlotBodyReference]
+    ) throws {
+        let declared = Set(parameters.map(\.name))
+        for directive in directives where !declared.contains(directive.name) {
+            throw TranscodeError.unsupportedSyntax(
+                line: directive.line, column: 1,
+                reason: "\(directive.spelling) directive names slot `\(directive.name)`, which is not a makeDocument parameter")
+        }
+        for directive in directives {
+            if let reference = bodyReferences.first(where: { $0.paraId == directive.paraId }) {
+                throw TranscodeError.unsupportedSyntax(
+                    line: directive.line, column: 1,
+                    reason: "paragraph \(directive.paraId) already takes slot `\(reference.slot.name)` in its body on line \(reference.slot.line); a \(directive.spelling) directive would replace that value")
+            }
+        }
+        for argument in arguments where !declared.contains(argument.name) {
+            throw TranscodeError.unsupportedSyntax(
+                line: argument.line, column: argument.column,
+                reason: "call-site argument `\(argument.name)` matches no makeDocument parameter")
+        }
+        let supplied = Set(arguments.map(\.name))
+        let consumed = Set(bodyReferences.map(\.slot.name)).union(directives.map(\.name))
+        for parameter in parameters {
+            guard supplied.contains(parameter.name) else {
+                throw TranscodeError.unsupportedSyntax(
+                    line: parameter.line, column: parameter.column,
+                    reason: "makeDocument parameter `\(parameter.name)` has no call-site argument")
+            }
+            guard consumed.contains(parameter.name) else {
+                throw TranscodeError.unsupportedSyntax(
+                    line: parameter.line, column: parameter.column,
+                    reason: "makeDocument parameter `\(parameter.name)` is not bound: no `// @slot` or `// @slot-raw` directive names it and no Paragraph body refers to it")
+            }
+        }
+    }
+
+    /// A slot value written in a `Paragraph` body must still be there at the
+    /// end of the script (#95). An empty value loses nothing, and is what
+    /// exporters up to 3.22.0 wrote for a paragraph whose text is in a later
+    /// `setRuns`; those scripts keep importing as long as the slot is left
+    /// alone.
+    private static func checkBodySlotsSurvive(
+        _ references: [SlotBodyReference],
+        bindings: [String: String],
+        overwrites: SlotTextOverwrites
+    ) throws {
+        for reference in references where bindings[reference.slot.name]?.isEmpty == false {
+            guard let later = overwrites.first(after: reference.entryIndex,
+                                               paraId: reference.paraId) else { continue }
+            throw TranscodeError.unsupportedSyntax(
+                line: reference.slot.line, column: reference.slot.column,
+                reason: "the value of slot `\(reference.slot.name)` would be lost: a later `\(later.opType)` operation replaces the content of paragraph \(reference.paraId). Bind a paragraph whose text is in `setRuns` with `// @slot \(reference.slot.name) \(reference.paraId)`, or export the script again")
+        }
     }
 
     /// Rewrites each op-level-slotted paragraph's text-bearing op with its
@@ -953,20 +1192,41 @@ public enum ScriptImporter {
     /// A default binding leaves setRuns byte-for-byte unchanged. A changed
     /// binding keeps every run and formatting field, puts the new text into the
     /// first non-whitespace run, and clears text from the remaining runs.
+    ///
+    /// A directive whose paragraph has no such op in the script THROWS (#95):
+    /// it used to leave the log as it was, so the slot was silently not
+    /// applied. So does a changed value that a later op would replace.
     private static func applyOpLevelSlots(
         _ log: OperationLog,
-        opSlots: [String: String],
-        bindings: [String: String]
-    ) -> OperationLog {
-        // setRuns is a sequential overwrite operation. Remember only the
-        // final occurrence for each designated paragraph; earlier history is
-        // replayed verbatim and must never be rewritten by a slot binding.
-        var finalSetRunsIndex: [String: Int] = [:]
-        for (index, entry) in log.entries.enumerated() {
-            if case .setRuns(let target, _) = entry.op,
-               let pid = paraId(fromTarget: target), opSlots[pid] != nil {
-                finalSetRunsIndex[pid] = index
+        directives: [SlotDirective],
+        bindings: [String: String],
+        overwrites: SlotTextOverwrites
+    ) throws -> OperationLog {
+        let opSlots = directives.reduce(into: [String: String]()) { $0[$1.paraId] = $1.name }
+        func requireNotOverwritten(_ paraId: String, after index: Int) throws {
+            guard let later = overwrites.first(after: index, paraId: paraId),
+                  let directive = directives.first(where: { $0.paraId == paraId }) else { return }
+            throw TranscodeError.unsupportedSyntax(
+                line: directive.line, column: 1,
+                reason: "the value of slot `\(directive.name)` would be lost: a later `\(later.opType)` operation replaces the content of paragraph \(paraId)")
+        }
+        // A paraId on several paragraphs would take the value in all of them.
+        for directive in directives {
+            let count = overwrites.appendIndices(paraId: directive.paraId).count
+            guard count <= 1 else {
+                throw TranscodeError.unsupportedSyntax(
+                    line: directive.line, column: 1,
+                    reason: "// @slot directive binds slot `\(directive.name)` to paragraph id \(directive.paraId), which \(count) paragraphs carry — refusing to guess")
             }
+        }
+        // paraIds whose text-bearing op took its binding.
+        var applied: Set<String> = []
+        // The one entry that takes each designated paragraph's value: setRuns
+        // is a sequential overwrite operation, so its last occurrence, else
+        // the appendParagraph. Earlier and undone history is replayed verbatim
+        // and must never be rewritten by a slot binding.
+        let targetIndex = opSlots.keys.reduce(into: [String: Int]()) {
+            $0[$1] = overwrites.lastSetRuns(paraId: $1) ?? overwrites.appendIndices(paraId: $1).first
         }
         var rebuilt = OperationLog()
         for (index, entry) in log.entries.enumerated() {
@@ -974,10 +1234,12 @@ public enum ScriptImporter {
             switch op {
             case .setRuns(let target, let runs):
                 if let pid = paraId(fromTarget: target), let name = opSlots[pid],
-                   finalSetRunsIndex[pid] == index, !runs.isEmpty,
+                   targetIndex[pid] == index, !runs.isEmpty,
                    let value = bindings[name] {
+                    applied.insert(pid)
                     let original = runs.map(\.text).joined()
                     if value != original {
+                        try requireNotOverwritten(pid, after: index)
                         // Carrier-run heuristic: the new text goes into the
                         // first run whose text is not all (Unicode) whitespace,
                         // falling back to the first non-empty run, then the
@@ -1000,7 +1262,11 @@ public enum ScriptImporter {
                 }
             case .appendParagraph(let container, let payload):
                 if container == nil, let pid = payload.paraId, let name = opSlots[pid],
-                   finalSetRunsIndex[pid] == nil, let value = bindings[name] {
+                   targetIndex[pid] == index, let value = bindings[name] {
+                    applied.insert(pid)
+                    if value != payload.text {
+                        try requireNotOverwritten(pid, after: index)
+                    }
                     var p = payload
                     p.text = value
                     op = .appendParagraph(in: nil, paragraph: p)
@@ -1010,6 +1276,11 @@ public enum ScriptImporter {
             }
             rebuilt.append(op, source: entry.source,
                            opID: entry.opID, at: entry.timestamp)
+        }
+        for directive in directives where !applied.contains(directive.paraId) {
+            throw TranscodeError.unsupportedSyntax(
+                line: directive.line, column: 1,
+                reason: "// @slot directive binds slot `\(directive.name)` to paragraph \(directive.paraId), but the script has no text to substitute for it (needs a top-level appendParagraph with that paraId, or a setRuns on it that has runs)")
         }
         return rebuilt
     }
@@ -1034,10 +1305,10 @@ public enum ScriptImporter {
         }
     }
 
-    /// `wroteOpID` is true when the line carried its own `op_id`.
+    /// `scriptOpID` is the line's own `op_id` as written, nil without one.
     private static func decodeRawOp(
         json: String, line: Int
-    ) throws -> (entry: LogEntry, wroteOpID: Bool) {
+    ) throws -> (entry: LogEntry, scriptOpID: String?) {
         guard let data = json.data(using: .utf8),
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let opType = obj["op_type"] as? String else {
@@ -1067,7 +1338,7 @@ public enum ScriptImporter {
                 timestamp = Date()
             }
             return (LogEntry(opID: opID, op: op, source: source, timestamp: timestamp),
-                    obj["op_id"] is String)
+                    obj["op_id"] as? String)
         } catch {
             if let transcode = error as? TranscodeError { throw transcode }
             throw TranscodeError.malformedRawOp(line: line, reason: "cannot decode op '\(opType)': \(error)")
