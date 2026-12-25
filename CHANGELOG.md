@@ -126,6 +126,7 @@ All notable changes to ooxml-swift will be documented in this file.
   - `WhitespaceOverlay`：`<w:t`、`<w:delText` 後面直接接 CRLF 時現在被認成標籤名稱的邊界。以前這個元素不被計數，同一個 part 裡它之後的保留空白序號都錯位一格（#257）。
   - `BodySurgery.repairNamespaces`：開始標籤名稱後面是 CRLF 時，`xmlns:*` 宣告現在插在名稱後面。以前會越過 CRLF，插到後面第一個空格、`/` 或 `>` 的位置，那個位置可能在屬性值裡（#257）。
   - #257 列的其餘各項都在 `RawChannelSlotSurgery.swift`，以 #163 的改動為前提，這一版沒有處理。
+- **`insertNode` 與 `insertSiblingAfter` 插入的 XML 寫出時可能變成別的內容**（#288）— 節點記著它在暫存字串裡的位置，寫檔時卻拿去讀文件的位元組。這類操作是整批的最後一個時才會發生：丟出 `sourceRangeOutOfBounds`，或寫入錯誤的文字而不報錯。
 
 ## [3.22.0] - 2026-11-10
 
