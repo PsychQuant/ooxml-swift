@@ -77,6 +77,38 @@ final class MacdocIssue333FormComparisonTests: XCTestCase {
 
     // MARK: highlight and shading
 
+    func testMarksOnAFieldBothCopiesHaveAreNotReported() throws {
+        let marks = [black, "<w:highlight w:val=\"yellow\"/>", "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"D9D9D9\"/>"]
+        // Different, blank, longer, shorter and partly equal values.
+        let values = [("AB", "CD"), ("____", "CD"), ("A", "XYZ"), ("AC", "ABC"), ("AB", "ABC"), ("BC", "ABC"), ("AXC", "AYZC")]
+        for mark in marks {
+            for (first, second) in values {
+                func field(_ value: String, _ after: String) -> String { p(text("Name: "), text(value, mark), text(after)) }
+                for after in [("", ""), (" end", " end"), ("mr", "ms"), ("1", "2")] {
+                    let a = field(first, after.0), b = field(second, after.1)
+                    XCTAssertEqual(try compareCells(a, b).count, 1, "\(first) \(second) \(after)")
+                    XCTAssertEqual(try compareCells(b, a).count, 1, "\(second) \(first) \(after)")
+                }
+            }
+        }
+    }
+
+    func testMarksOnlyOneCopyHasAreReportedWhereTheTextDiffers() throws {
+        let box = [FormattedText(value: "black", text: "□")]
+        // On other text than the shared mark, in another colour, or added beside an unmarked neighbour.
+        XCTAssertEqual(try compareCells(p(text("A"), text("□", black), text("x")), p(text("B□y"))).last,
+                       .highlight(r1c1, first: box, second: []))
+        XCTAssertEqual(try compareCells(p(text("A", black)), p(text("B", "<w:highlight w:val=\"yellow\"/>"))).last,
+                       .highlight(r1c1, first: [FormattedText(value: "black", text: "A")],
+                                  second: [FormattedText(value: "yellow", text: "B")]))
+        XCTAssertEqual(try compareCells(p(text("A")), p(text("A"), text("□", black))).last,
+                       .highlight(r1c1, first: [], second: box))
+        XCTAssertEqual(try compareCells(p(), p(text("□", black))).last, .highlight(r1c1, first: [], second: box))
+        XCTAssertEqual(try compareCells(p(text("ab"), text("c", black)), p(text("x", black), text("yz"))).last,
+                       .highlight(r1c1, first: [FormattedText(value: "black", text: "c")],
+                                  second: [FormattedText(value: "black", text: "x")]))
+    }
+
     func testHighlightOnOneSide() throws {
         XCTAssertEqual(try compareCells(p(text("□", black), text("yes")), p(text("□yes"))),
                        [.highlight(r1c1, first: [FormattedText(value: "black", text: "□")], second: [])])
@@ -116,9 +148,9 @@ final class MacdocIssue333FormComparisonTests: XCTestCase {
 
     func testMarksInVeryLongDifferentTextsAreReportedNotDropped() throws {
         let long = String(repeating: "甲", count: 1500), other = String(repeating: "乙", count: 1500)
-        let found = try compareCells(p(text(long + "□", black), text("1")), p(text(other + "□", black), text("2")))
-        XCTAssertEqual(found.last, .highlight(r1c1, first: [FormattedText(value: "black", text: long + "□")],
-                                              second: [FormattedText(value: "black", text: other + "□")]))
+        XCTAssertEqual(try compareCells(p(text(long), text("□", black), text("1")), p(text(other + "□2"))).last,
+                       .highlight(r1c1, first: [FormattedText(value: "black", text: "□")], second: []))
+        XCTAssertEqual(try compareCells(p(text(long, black), text("1")), p(text(other, black), text("2"))).count, 1)
     }
 
     func testShadingThatDrawsWithThePatternColour() throws {
@@ -235,6 +267,16 @@ final class MacdocIssue333FormComparisonTests: XCTestCase {
         func field(_ label: String) -> String { tbl([tc(p(text(label))), tc(p())]) + p() }
         XCTAssertEqual(try compare(field("Note") + field("Name") + field("Unit"), field("Name") + field("Unit") + field("Remark")),
                        [.table(1, .onlyInFirst), .table(3, .onlyInSecond)])
+    }
+
+    func testBlocksKeepTheirOrderWhenPairingAcrossGainsNoTable() throws {
+        func block(_ a: String, _ b: String) -> String { tbl([tc(p(text(a))), tc(p(text(b)))]) + p() }
+        func cell(_ table: Int, _ column: Int) -> CellPosition { .cell(table: table, rows: 1...1, columns: column...column) }
+        // The first copy's second block equals the second copy's first, but
+        // either way only one pair of tables has anything in common.
+        XCTAssertEqual(try compare(block("K", "1") + block("L", "2"), block("L", "2") + block("L", "3")),
+                       [.text(cell(1, 1), first: "K", second: "L"), .text(cell(1, 2), first: "1", second: "2"),
+                        .text(cell(2, 2), first: "2", second: "3")])
     }
 
     func testRepeatedBlocksKeepTheirOrder() throws {
