@@ -193,9 +193,8 @@ struct XMLEditor {
         }
     }
 
-    /// Applies non-overlapping edits. Ties at the same offset apply the
-    /// replacement first and the zero-length insert after it, so an insert
-    /// lands before the replaced element.
+    /// Applies non-overlapping edits. An insert at the start of a replaced
+    /// range lands before the replacement.
     mutating func apply(_ edits: [Edit]) throws {
         guard !edits.isEmpty else { return }
         CostProbe.counts?.editBatches += 1
@@ -207,10 +206,15 @@ struct XMLEditor {
         for (a, b) in zip(ascending, ascending.dropFirst()) where a.range.upperBound > b.range.lowerBound {
             throw FormError.malformedResult("overlapping edits \(a.range) and \(b.range)")
         }
-        var out = index.bytes
-        for edit in ascending.reversed() {
-            out.replaceSubrange(edit.range, with: Array(edit.replacement.utf8))
+        var out: [UInt8] = []
+        out.reserveCapacity(index.bytes.count)
+        var copied = 0
+        for edit in ascending {
+            out += index.bytes[copied..<edit.range.lowerBound]
+            out += edit.replacement.utf8
+            copied = edit.range.upperBound
         }
+        out += index.bytes[copied...]
         do {
             index = try XMLTagIndex(out)
         } catch let error as XMLScanError {

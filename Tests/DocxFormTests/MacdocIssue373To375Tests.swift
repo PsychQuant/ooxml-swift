@@ -43,8 +43,29 @@ final class MacdocIssue373To375Tests: XCTestCase {
     }
 
     func testAPrefixWithAnotherMeaningIsRefused() {
-        let xml = "<w:document \(w) xmlns:w14=\"urn:other\"><w:body><w:p/></w:body></w:document>"
-        XCTAssertThrowsError(try filled(xml)) { XCTAssertTrue("\($0)".contains("urn:other"), "\($0)") }
+        for xml in ["<w:document \(w) xmlns:w14=\"urn:other\"><w:body><w:p/></w:body></w:document>",
+                    "<w:document \(w)><w:body xmlns:w14=\"urn:other\"><w:p/></w:body></w:document>"] {
+            XCTAssertThrowsError(try filled(xml)) { XCTAssertTrue("\($0)".contains("urn:other"), "\($0)") }
+        }
+        let otherPrefix = "<w:document \(w) xmlns:x=\"http://schemas.microsoft.com/office/word/2010/wordml\"><w:body><w:p x:paraId=\"00000001\"/></w:body></w:document>"
+        XCTAssertThrowsError(try filled(otherPrefix)) { XCTAssertTrue("\($0)".contains(" x "), "\($0)") }
+    }
+
+    func testTheRootKeepsOneListOfIgnorablePrefixes() throws {
+        let ve = "xmlns:ve=\"http://schemas.openxmlformats.org/markup-compatibility/2006\""
+        XCTAssertEqual(try filled("<w:document \(w) \(ve) ve:Ignorable=\"q\"><w:p/></w:document>").xml,
+                       "<w:document \(w) \(ve) ve:Ignorable=\"q w14\" \(w14)><w:p w14:paraId=\"10000001\"/></w:document>")
+        // Listed already, and only one paragraph without an id.
+        let start = "<w:document \(w) \(w14) \(mc) mc:Ignorable=\"w14\"><w:p w14:paraId=\"0000000a\"/>"
+        XCTAssertEqual(try filled(start + "<w:p/></w:document>").xml, start + "<w:p w14:paraId=\"10000001\"/></w:document>")
+    }
+
+    func testUsedIdsAreComparedWithoutCase() throws {
+        // The eleventh id would be 1000000B.
+        let xml = "<w:document \(w)>" + String(repeating: "<w:p/>", count: 11) + "</w:document>"
+        let result = try filled(xml, avoiding: ["1000000b"])
+        XCTAssertTrue(result.xml.contains("\"1000000A\"") && result.xml.contains("\"1000000C\""))
+        XCTAssertFalse(result.xml.contains("1000000B"))
     }
 
     // MARK: - Derived size (macdoc#374)
@@ -105,6 +126,13 @@ final class MacdocIssue373To375Tests: XCTestCase {
         XCTAssertEqual(try size("Bigger", "Small", empty: true), 16)
         XCTAssertEqual(try size("Bigger", nil, empty: true), 40)
         XCTAssertEqual(try size(nil, nil, styles: styles("")), 20)
+        // The default paragraph style counts where none, or an unknown one, is named.
+        let normal = styles(docDefaults24 + style("paragraph", "Normal", size: 22, isDefault: true)
+            + style("paragraph", "Zero", size: 0, basedOn: "Normal"))
+        XCTAssertEqual(try size(nil, nil, styles: normal), 22)
+        XCTAssertEqual(try size("Missing", nil, styles: normal), 22)
+        XCTAssertEqual(try size(nil, nil, styles: normal, empty: true), 22)
+        XCTAssertEqual(try size("Zero", nil, styles: normal), 22)
     }
 
     func testAGivenSizeHasNoSources() throws {
@@ -128,5 +156,13 @@ final class MacdocIssue373To375Tests: XCTestCase {
         XCTAssertEqual(result.tidiedCells.map(\.position.description), ["t2:r1c2", "t2:r2c2", "t2:r2c1"])
         XCTAssertEqual(result.tidiedCells.map(\.text), ["Ann", "a\nb", "Age"])
         XCTAssertEqual(result.tableDefaultsReports.map(\.fillCells), [2, 2])
+
+        // A cell that was skipped is not among them.
+        let skipping = "<w:tbl><w:tblPr/><w:tblGrid/><w:tr>" + cell("00000001", "Name")
+            + TestXML.cell(TestXML.paragraph(nil)) + "</w:tr></w:tbl>"
+        let skipped = try FormPlan(fieldSize: FieldSize(halfPoints: 24), tableDefaults: [try .parse("00000001=row:1")])
+            .apply(toDocumentXML: TestXML.document(skipping + TestXML.bodySection))
+        XCTAssertEqual(skipped.tableDefaultsReports.map(\.skippedCells), [["r1c2"]])
+        XCTAssertEqual(skipped.tidiedCells.map(\.text), ["Name"])
     }
 }

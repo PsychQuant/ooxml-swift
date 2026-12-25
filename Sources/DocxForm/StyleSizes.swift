@@ -18,17 +18,23 @@ struct StyleSizes {
     init?(xml: [UInt8]) {
         guard let index = try? XMLTagIndex(xml), (try? FormPlan.checkWellFormed(xml)) != nil else { return nil }
         documentDefault = index.elements(named: "w:rPrDefault").first
-            .flatMap { FormOperations.explicitSize(of: FormOperations.ownRPr(of: $0, in: index), in: index) }
+            .flatMap { Self.size(of: $0, in: index) }
         for style in index.elements(named: "w:style") {
             let type = index.attribute("w:type", of: style) ?? "paragraph"
             guard let id = index.attribute("w:styleId", of: style), styles[type]?[id] == nil else { continue }
             styles[type, default: [:]][id] = Style(
-                halfPoints: FormOperations.explicitSize(of: FormOperations.ownRPr(of: style, in: index), in: index),
+                halfPoints: Self.size(of: style, in: index),
                 basedOn: index.child(of: style, named: "w:basedOn").flatMap { index.attribute("w:val", of: $0) })
             if defaults[type] == nil, let flag = index.attribute("w:default", of: style), ["1", "true", "on"].contains(flag) {
                 defaults[type] = id
             }
         }
+    }
+
+    /// A size outside the range a field may get counts as none.
+    private static func size(of element: Int, in index: XMLTagIndex) -> Int? {
+        FormOperations.explicitSize(of: FormOperations.ownRPr(of: element, in: index), in: index)
+            .flatMap { (2...3276).contains($0) ? $0 : nil }
     }
 
     /// The size, in half-points, of text in these styles: the character style

@@ -30,6 +30,8 @@ public enum FormParagraphIds {
         var used = Set(avoiding.map { $0.uppercased() })
         for i in index.tags.indices where index.tags[i].kind != .close {
             if let id = index.attribute("w14:paraId", of: i) { used.insert(id.uppercased()) }
+            guard let namespace = index.attribute("xmlns:w14", of: i), namespace != w14 else { continue }
+            throw FormError.malformedPart("<\(index.tags[i].name)> 把 w14 宣告成別的命名空間（\(namespace)），無法加上 w14:paraId")
         }
         var edits = try rootEdits(in: index)
         // Word requires a value above 0 and below 80000000.
@@ -64,18 +66,34 @@ public enum FormParagraphIds {
                 throw FormError.malformedPart("根元素把 \(prefix) 宣告成別的命名空間（\(other)），無法加上 w14:paraId")
             }
         }
+        // Ids are looked up as `w14:paraId`, so another prefix for the
+        // namespace would leave a paragraph with two.
+        let opening = index.openingTagString(root)
+        if let other = prefix(boundTo: w14, in: opening), other != "w14" {
+            throw FormError.malformedPart("根元素用 \(other) 當 w14 命名空間的前綴，無法加上 w14:paraId")
+        }
         try declare("w14", w14)
-        try declare("mc", compatibility)
+        let compatibilityPrefix = prefix(boundTo: compatibility, in: opening) ?? "mc"
+        try declare(compatibilityPrefix, compatibility)
         var edits: [Edit] = []
-        if let range = index.attributeValueRange("mc:Ignorable", of: root) {
+        if let range = index.attributeValueRange("\(compatibilityPrefix):Ignorable", of: root) {
             let prefixes = XMLText.decode(index.string(range)).split { $0.isWhitespace }
             if !prefixes.contains("w14") {
                 edits.append(.insert(prefixes.isEmpty ? "w14" : " w14", at: range.upperBound))
             }
         } else {
-            added += " mc:Ignorable=\"w14\""
+            added += " \(compatibilityPrefix):Ignorable=\"w14\""
         }
         if !added.isEmpty { edits.append(.insert(added, at: index.tags[root].attributes.upperBound)) }
         return edits
+    }
+
+    /// The first prefix that an opening tag binds to `namespace`.
+    private static func prefix(boundTo namespace: String, in opening: String) -> String? {
+        let pattern = "\\sxmlns:([^\\s=]+)\\s*=\\s*[\"']" + NSRegularExpression.escapedPattern(for: namespace) + "[\"']"
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: opening, range: NSRange(opening.startIndex..., in: opening)),
+              let range = Range(match.range(at: 1), in: opening) else { return nil }
+        return String(opening[range])
     }
 }

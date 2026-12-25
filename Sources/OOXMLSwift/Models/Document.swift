@@ -880,7 +880,9 @@ public struct WordDocument: Equatable {
             let result = try TextReplacementEngine.replaceInContentXML(
                 cc.content, find: find, with: replacement, options: options
             )
+            let order = cc.contentOrder.flatMap { $0.describes(cc) ? $0 : nil }
             cc.content = result.xml
+            cc.contentOrder = order?.following(result.xml)
             count += result.replacements
         }
         for ccIdx in 0..<cc.children.count {

@@ -1556,33 +1556,44 @@ public struct ContentControl: Equatable {
 
     /// The control as a block of the body: text and nothing become a paragraph.
     public func toXML() -> String {
-        xml(content: { Self.isXML(content) ? content : "<w:p>\(Self.run(content))</w:p>" }, child: { $0.toXML() })
+        xml(content: { Self.isXML($0) ? $0 : "<w:p>\(Self.run($0))</w:p>" }, child: { $0.toXML() })
     }
 
     /// The control as part of a paragraph, where `w:sdtContent` holds runs and
     /// never `w:p` (#301). Of paragraphs in `content` the runs are written.
     func toInlineXML() -> String {
-        xml(content: { Self.isXML(content) ? SDTContentLevel.inline(content) : Self.run(content) },
-            child: { $0.toInlineXML() })
+        xml(content: { Self.isXML($0) ? SDTContentLevel.inline($0) : Self.run($0) }, child: { $0.toInlineXML() })
     }
 
-    /// Whether `content` starts with an element that has a namespace prefix
-    /// (`w:`, `m:`, `mc:`); anything else is text.
+    /// Whether `content` is XML; anything else is text. What starts with `<w:`
+    /// always is, so that a broken fragment is reported when the document is
+    /// saved. With another prefix (`m:`, `mc:`) it also has to parse:
+    /// `<mailto:a@b.com>` is text.
     private static func isXML(_ content: String) -> Bool {
-        content.range(of: #"^\s*<[A-Za-z][A-Za-z0-9]*:[A-Za-z]"#, options: .regularExpression) != nil
+        let start = content.unicodeScalars.drop { $0.isXMLWhitespace }
+        if start.starts(with: "<w:".unicodeScalars) { return true }
+        return start.first == "<" && SDTContentLevel.startsWithPrefixedElement(content)
     }
 
     private static func run(_ text: String) -> String {
         "<w:r><w:t\(text.isEmpty ? "" : " xml:space=\"preserve\"")>\(text.xmlEscaped(.text))</w:t></w:r>"
     }
 
-    private func xml(content body: () -> String, child: (ContentControl) -> String) -> String {
+    private func xml(content body: (String) -> String, child: (ContentControl) -> String) -> String {
         var xml = "<w:sdt>"
         xml += sdt.toSdtPrXML()
         xml += "<w:sdtContent>"
-        if !content.isEmpty || children.isEmpty { xml += body() }
-        // 巢狀 SDT 依插入順序附加在 content 之後
-        for control in children { xml += child(control) }
+        if let order = contentOrder, order.describes(self) {
+            // As in the source: nested controls where they stood (#302).
+            for (index, piece) in order.pieces.enumerated() {
+                if !piece.isEmpty { xml += body(piece) }
+                if index < children.count { xml += child(children[index]) }
+            }
+        } else {
+            if !content.isEmpty || children.isEmpty { xml += body(content) }
+            // 巢狀 SDT 依插入順序附加在 content 之後
+            for control in children { xml += child(control) }
+        }
         xml += "</w:sdtContent>"
         xml += "</w:sdt>"
         return xml
@@ -1603,21 +1614,74 @@ enum SDTContentLevel {
         var out = Data()
         var afterParagraph = false
         for element in elements {
-            let isParagraph = isWord(element, "p")
-            if isParagraph, afterParagraph { out += Data("<w:r><w:br/></w:r>".utf8) }
-            afterParagraph = afterParagraph || isParagraph
-            for node in isParagraph ? element.children.filter({ !isWord($0, "pPr") }) : [element] {
-                if let range = node.sourceRange { out += bytes[range] }
+            guard isWord(element, "p") else {
+                if let range = element.sourceRange { out += bytes[range] }
+                continue
+            }
+            if afterParagraph { out += Data("<w:r><w:br/></w:r>".utf8) }
+            afterParagraph = true
+            for node in element.children where !isWord(node, "pPr") {
+                append(node, of: element, in: bytes, to: &out)
             }
         }
         return String(decoding: out, as: UTF8.self)
     }
 
-    /// `fragment` in a paragraph when none of its elements is a block.
+    /// Writes `node` with the namespaces that `parent`, which is left out,
+    /// declared for it.
+    private static func append(_ node: XmlNode, of parent: XmlNode, in bytes: Data, to out: inout Data) {
+        guard let range = node.sourceRange else { return }
+        guard node.kind == .element else { return out += bytes[range] }
+        let declarations = parent.attributes.filter { attribute in
+            (attribute.prefix == "xmlns" || (attribute.prefix == nil && attribute.localName == "xmlns"))
+                && !node.attributes.contains { $0.prefix == attribute.prefix && $0.localName == attribute.localName }
+        }.map { " \($0.prefix.map { $0 + ":" } ?? "")\($0.localName)=\"\(escapeXMLAttribute($0.value))\"" }.joined()
+        let nameEnd = range.lowerBound + 1 + (node.prefix.map { $0.utf8.count + 1 } ?? 0) + node.localName.utf8.count
+        out += bytes[range.lowerBound..<nameEnd] + Data(declarations.utf8) + bytes[nameEnd..<range.upperBound]
+    }
+
+    /// `fragment` with a paragraph around whatever may not stand among blocks,
+    /// and one paragraph when it has no element at all.
     static func block(_ fragment: String) -> String {
-        guard let (elements, _) = topLevel(of: fragment),
-              !elements.contains(where: { $0.prefix == "w" && blocks.contains($0.localName) }) else { return fragment }
-        return "<w:p>\(fragment)</w:p>"
+        guard let (elements, bytes) = topLevel(of: fragment) else { return fragment }
+        guard elements.contains(where: isBlock) else { return "<w:p>\(fragment)</w:p>" }
+        guard !elements.allSatisfy({ isBlock($0) || isMarker($0) }) else { return fragment }
+        var out = Data()
+        var isOpen = false
+        for element in elements {
+            guard let range = element.sourceRange else { continue }
+            if isBlock(element) == isOpen, !isMarker(element) {
+                out += Data((isOpen ? "</w:p>" : "<w:p>").utf8)
+                isOpen.toggle()
+            }
+            out += bytes[range]
+        }
+        if isOpen { out += Data("</w:p>".utf8) }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    /// The top-level elements of `fragment`, each as written.
+    static func elements(of fragment: String) -> [String]? {
+        guard let (elements, bytes) = topLevel(of: fragment) else { return nil }
+        return elements.compactMap(\.sourceRange).map { String(decoding: bytes[$0], as: UTF8.self) }
+    }
+
+    static func startsWithPrefixedElement(_ fragment: String) -> Bool {
+        topLevel(of: fragment)?.elements.first?.prefix != nil
+    }
+
+    private static func isBlock(_ node: XmlNode) -> Bool {
+        if node.prefix == "w" { return blocks.contains(node.localName) }
+        // `mc:AlternateContent` is what its branches hold.
+        return node.localName == "AlternateContent"
+            && node.children.contains { $0.children.contains { $0.kind == .element && isBlock($0) } }
+    }
+
+    /// Range markers may stand among blocks and among runs.
+    private static func isMarker(_ node: XmlNode) -> Bool {
+        let name = node.localName
+        return node.prefix == "w" && (name.hasSuffix("RangeStart") || name.hasSuffix("RangeEnd")
+            || ["bookmarkStart", "bookmarkEnd", "permStart", "permEnd", "proofErr"].contains(name))
     }
 
     private static func isWord(_ node: XmlNode, _ name: String) -> Bool {

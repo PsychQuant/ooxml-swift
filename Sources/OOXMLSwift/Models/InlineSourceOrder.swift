@@ -80,6 +80,19 @@ final class ContentControlOrder {
     func describes(_ control: ContentControl) -> Bool {
         control.children.count == pieces.count - 1 && control.content == pieces.joined()
     }
+
+    /// The order for `content` after an edit that kept its top-level elements,
+    /// such as a replaced text; nil when their number changed.
+    func following(_ content: String) -> ContentControlOrder? {
+        let counts = pieces.map { SDTContentLevel.elements(of: $0)?.count ?? 0 }
+        guard let elements = SDTContentLevel.elements(of: content), elements.count == counts.reduce(0, +),
+              elements.joined() == content else { return nil }
+        var rest = elements[...]
+        return ContentControlOrder(pieces: counts.map { count in
+            defer { rest = rest.dropFirst(count) }
+            return rest.prefix(count).joined()
+        })
+    }
 }
 
 /// What the raw XML parts of a paragraph do not say themselves.

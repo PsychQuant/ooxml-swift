@@ -81,6 +81,7 @@ All notable changes to ooxml-swift will be documented in this file.
 ### Fixed
 
 - **段落裡的內容控制項不再寫成 `w:p` 包 `w:p`**（#301）— 純文字與 `updateContentControl` 的新文字現在寫成 run；`replaceContentControlContent` 給段落 XML 時取出其中的 run，段落之間換行，段落格式不保留。body 層的控制項收到只有 run 的片段時，補上一個段落。以 `<m:oMath>`、`<mc:AlternateContent>` 開頭的內容原樣寫出，以前被當成純文字跳脫。`ContentControl.toXML()` 仍輸出 body 層的形式；它的純文字現在帶 `xml:space="preserve"`。
+- **行內控制項裡巢狀的控制項留在原位**（#302）— 改同一段的文字再存檔時，原本在文字前面的巢狀控制項以前會跑到文字後面。
 - **讀公式時，數學重音與以組合字元開頭的文字不再變成空字串**（#299）— `<m:chr m:val="U+0302"/>` 這類重音以前讀成空的，再輸出就不見了。`<m:t>` 帶 `xml:space="preserve"` 時文字以前也讀成空的；同一個 run 有多個 `<m:t>` 時會夾帶標籤。`MathRun` 頭尾有空白時寫出 `xml:space="preserve"`。`NestedField` 的欄位指令與結果文字會跳脫。
 - **`updateContentControl` 與 `replaceContentControlContent` 對 body 層的內容控制項有作用**（#300）— 以前呼叫成功，存檔後仍是舊文字。`replaceContentControlContent` 給的 XML 原樣寫入，重新開檔後才會出現在 typed 的段落裡。
 - **`<`、`&` 後面緊接組合字元或 ZWJ 時，寫出的 XML 不再不合法，合法的檔案也讀得進來**（#296）— 跳脫與解參照以前以 `Character` 比對，`<` 加組合字元是另一個 `Character`，所以沒有跳脫，整份文件打不開；讀入 `&lt;` 後面接組合字元的檔案則報 `invalidEntityReference`。現在都逐 Unicode scalar 進行。tree 寫出屬性值裡的 CR LF 時也會跳脫，讀回不再變成空白。

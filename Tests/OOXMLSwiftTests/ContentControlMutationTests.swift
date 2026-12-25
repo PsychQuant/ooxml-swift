@@ -297,6 +297,17 @@ final class ContentControlMutationTests: XCTestCase {
         }
     }
 
+    func testRunsAmongBlocksGetTheirOwnParagraph() {
+        XCTAssertEqual(SDTContentLevel.block("<w:p/><w:r/><w:bookmarkStart/><w:r/><w:tbl/>"),
+                       "<w:p/><w:p><w:r/><w:bookmarkStart/><w:r/></w:p><w:tbl/>")
+        for kept in ["<w:p/><w:bookmarkStart/>\n<w:tbl/>",
+                     "<mc:AlternateContent><mc:Choice><w:p/></mc:Choice></mc:AlternateContent>"] {
+            XCTAssertEqual(SDTContentLevel.block(kept), kept)
+        }
+        let inline = "<mc:AlternateContent><mc:Choice><w:r/></mc:Choice></mc:AlternateContent>"
+        XCTAssertEqual(SDTContentLevel.block(inline), "<w:p>\(inline)</w:p>")
+    }
+
     func testRunsAsBlockLevelContentGetAParagraph() throws {
         for (content, expected) in [("<w:r><w:t>RUN</w:t></w:r>", "RUN"), ("<!-- nothing -->", "")] {
             var doc = makeDocWithBlockLevelSDTs()
@@ -339,6 +350,67 @@ final class ContentControlMutationTests: XCTestCase {
         XCTAssertEqual(try savedContent(makeDocWithPlainTextSDT(id: 1, tag: "t", text: math)), math)
         XCTAssertEqual(try savedContent(makeDocWithPlainTextSDT(id: 1, tag: "t", text: "<x> & y")),
                        "<w:r><w:t xml:space=\"preserve\">&lt;x&gt; &amp; y</w:t></w:r>")
+    }
+
+    /// Text that looks like a tag was written as one, and the document could
+    /// not be saved.
+    func testTextThatLooksLikeATagStaysText() throws {
+        for text in ["<mailto:a@b.com>", "<a:b", "<w3 x>"] {
+            XCTAssertEqual(try savedContent(makeDocWithPlainTextSDT(id: 1, tag: "t", text: text)),
+                           "<w:r><w:t xml:space=\"preserve\">\(text.xmlEscaped(.text))</w:t></w:r>")
+        }
+    }
+
+    func testParagraphsLeaveTheirNamespacesAndNeighbours() {
+        XCTAssertEqual(SDTContentLevel.inline(#"<w:bookmarkStart w:id="1"/><w:p xmlns:m="urn:m" xmlns:q="urn:q"><m:oMath/>"#
+            + #"<w:r xmlns:q="urn:own"/></w:p><w:bookmarkEnd w:id="1"/>"#),
+            #"<w:bookmarkStart w:id="1"/><m:oMath xmlns:m="urn:m" xmlns:q="urn:q"/>"#
+            + #"<w:r xmlns:m="urn:m" xmlns:q="urn:own"/><w:bookmarkEnd w:id="1"/>"#)
+    }
+
+    /// Reads a paragraph of runs, a control and another run from a file.
+    private func readControl(_ content: String) throws -> WordDocument {
+        var doc = WordDocument()
+        var paragraph = Paragraph(text: "before ")
+        paragraph.contentControls = [ContentControl(
+            sdt: StructuredDocumentTag(id: 1, tag: "t", type: .richText), content: content)]
+        doc.body.children = [.paragraph(paragraph)]
+        return try reopened(doc)
+    }
+
+    func testAControlReadFromAFileHoldsNoParagraph() throws {
+        var doc = try readControl("old")
+        XCTAssertGreaterThan(try XCTUnwrap(doc.getParagraphs().first?.contentControls.first?.position), 0)
+        try doc.replaceContentControlContent(id: 1, contentXML: "\n<w:p><w:r><w:t>new</w:t></w:r></w:p>")
+        XCTAssertEqual(try savedContent(doc), "<w:r><w:t>new</w:t></w:r>")
+        // One added in code to a paragraph that was read is written elsewhere.
+        var paragraph = try XCTUnwrap(doc.getParagraphs().first)
+        paragraph.contentControls = [ContentControl(sdt: StructuredDocumentTag(id: 9, type: .plainText), content: "x")]
+        let bookmark = BookmarkRangeMarker(kind: .start, id: 5, position: 1, name: "b")
+        paragraph.bookmarkMarkers = [bookmark, BookmarkRangeMarker(kind: .end, id: 5, position: 2)]
+        let xml = paragraph.toXML()
+        XCTAssertTrue(xml.contains("<w:sdtContent><w:r>"), xml)
+    }
+
+    /// #302: a nested control stays where it stood when text around it, or in
+    /// its parent, is replaced.
+    func testANestedControlKeepsItsPlace() throws {
+        let nested = #"<w:sdt><w:sdtPr><w:id w:val="2"/></w:sdtPr><w:sdtContent><w:r><w:t>IN</w:t></w:r></w:sdtContent></w:sdt>"#
+        func run(_ text: String) -> String { "<w:r><w:t>\(text)</w:t></w:r>" }
+        for content in [nested + run("tail"), run("head") + nested, run("one") + run("two") + nested + run("tail")] {
+            let start = try readControl(content)
+            for find in ["before", "tail", "head", "one", "IN"] {
+                var doc = start
+                guard try doc.replaceText(find: find, with: "X & Y") > 0 else { continue }
+                let expected = content.replacingOccurrences(of: find, with: "X &amp; Y")
+                let saved = try savedContent(doc)
+                XCTAssertEqual(texts(in: saved), texts(in: expected), "\(content): \(find)")
+            }
+        }
+    }
+
+    private func texts(in xml: String) -> [String] {
+        xml.components(separatedBy: "</w:t>").dropLast().map { String($0.split(separator: ">").last ?? "") }
     }
 
     func testAControlInsideAnotherHoldsNoParagraphEither() {
