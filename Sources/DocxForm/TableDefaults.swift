@@ -159,10 +159,24 @@ public struct TableDefaultsReport: Equatable {
     }
 }
 
+/// A cell that a `--table-defaults` tidied (macdoc#375).
+public struct TidiedCell: Equatable {
+    /// Its table's number and its place on the grid, as `classify --grid` has them.
+    public let position: CellPosition
+    /// The visible text of its own paragraphs, joined by line feeds.
+    public let text: String
+
+    public init(position: CellPosition, text: String) {
+        self.position = position
+        self.text = text
+    }
+}
+
 struct TableDefaultsExpansion {
     /// Paragraph ids to tidy as `--field` does, without duplicates, in plan order.
     let fields: [String]
     let reports: [TableDefaultsReport]
+    let cells: [TidiedCell]
 }
 
 extension FormOperations {
@@ -170,6 +184,7 @@ extension FormOperations {
     /// original part. Each selection must find a fill cell of its own.
     static func expandTableDefaults(_ specs: [TableDefaults], in index: XMLTagIndex) throws -> TableDefaultsExpansion {
         var grids: [Int: TableGrid] = [:]
+        var positions = CellPositions(index: index)
         var selections: [(spec: TableDefaults, fill: [TableGrid.Cell], partial: [TableGrid.Cell])] = []
         var fillTags: Set<Int> = []
         for spec in specs {
@@ -211,6 +226,8 @@ extension FormOperations {
 
         var fields: [String] = []
         var seen: Set<String> = []
+        var cells: [TidiedCell] = []
+        var listedCells: Set<Int> = []
         var listedSkips: Set<Int> = []
         var reports: [TableDefaultsReport] = []
         for selection in selections {
@@ -221,6 +238,13 @@ extension FormOperations {
                 case .paragraphs(let ids):
                     tidied += 1
                     for id in ids where seen.insert(id).inserted { fields.append(id) }
+                    guard listedCells.insert(cell.tc).inserted else { continue }
+                    let own = ownParagraphs(of: cell.tc, in: index)
+                    if let first = own.first, let position = positions.position(of: first) {
+                        cells.append(TidiedCell(
+                            position: position,
+                            text: own.map { FormClassifier.ownText(of: $0, in: index) }.joined(separator: "\n")))
+                    }
                 case .unaddressable:
                     skipped.append(cell)
                 }
@@ -233,7 +257,14 @@ extension FormOperations {
                 partialCells: selection.partial.filter { !fillTags.contains($0.tc) }.map(\.label),
                 skippedCells: skipped.filter { listedSkips.insert($0.tc).inserted }.map(\.label)))
         }
-        return TableDefaultsExpansion(fields: fields, reports: reports)
+        return TableDefaultsExpansion(fields: fields, reports: reports, cells: cells)
+    }
+
+    /// A cell's paragraphs without those of a nested table or a text box.
+    private static func ownParagraphs(of tc: Int, in index: XMLTagIndex) -> [Int] {
+        index.descendants(of: tc).filter {
+            index.tags[$0].name == "w:p" && FormClassifier.enclosingCell(of: $0, in: index) == tc
+        }
     }
 
     enum FieldParagraphs: Equatable {
@@ -250,9 +281,7 @@ extension FormOperations {
     /// refused; an empty cell that cannot be named holds nothing to tidy and
     /// is left alone (verify R1).
     static func fieldParagraphs(of cell: TableGrid.Cell, anchor: String, in index: XMLTagIndex) throws -> FieldParagraphs {
-        let own = index.descendants(of: cell.tc).filter {
-            index.tags[$0].name == "w:p" && FormClassifier.enclosingCell(of: $0, in: index) == cell.tc
-        }
+        let own = ownParagraphs(of: cell.tc, in: index)
         guard let first = own.first else { return .unaddressable }
         let filled = own.filter { hasContent($0, in: index) }
         if filled.isEmpty, index.attribute("w14:paraId", of: first) == nil { return .unaddressable }

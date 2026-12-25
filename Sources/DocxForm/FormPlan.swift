@@ -74,12 +74,33 @@ public struct CleanupSkip: Equatable {
     }
 }
 
+/// Where the sizes behind a derived field size came from, in fields (macdoc#374).
+public struct FieldSizeSources: Equatable {
+    /// Every run of the field with text carries its own `w:sz`.
+    public let written: Int
+    /// At least one takes its size from a style or the document defaults,
+    /// which counted.
+    public let inherited: Int
+    /// At least one has no `w:sz` and did not count, because there was no
+    /// readable `word/styles.xml`. The derived size may be that of a few
+    /// fields only.
+    public let unknown: Int
+
+    public init(written: Int, inherited: Int, unknown: Int) {
+        self.written = written
+        self.inherited = inherited
+        self.unknown = unknown
+    }
+}
+
 public struct FormResult {
     public let documentXML: [UInt8]
     /// The size applied to `--field` paragraphs, when any were named.
     public let fieldSize: FieldSize?
     /// True when the size was derived from the fields rather than given.
     public let fieldSizeWasDerived: Bool
+    /// What the derived size was derived from; nil when it was given.
+    public let fieldSizeSources: FieldSizeSources?
     /// Runs holding a box glyph that were left alone because they carry other content.
     public let skippedCheckboxRuns: Int
     /// Fields whose cell cleanup was skipped, in plan order.
@@ -97,6 +118,10 @@ public struct FormResult {
     public let commentsWithoutRange: [String]
     /// What each `--table-defaults` did, in plan order (macdoc#250 requirement 1).
     public let tableDefaultsReports: [TableDefaultsReport]
+    /// The cells `--table-defaults` tidied, each once, in plan order. A label
+    /// cell among them means the selection was too wide (macdoc#375). `apply`
+    /// writes no file, so this is also the preview.
+    public let tidiedCells: [TidiedCell]
 }
 
 public struct FormPlan: Equatable {
@@ -148,6 +173,7 @@ public struct FormPlan: Equatable {
     /// empty paragraph whose style numbers it (macdoc#260). Pass an empty
     /// `<w:styles>` for a package without that part: with nil, or with a part
     /// that cannot be read, every empty paragraph that names a style is kept.
+    /// A field size that is not given is derived with it too (macdoc#374).
     public func apply(toDocumentXML input: [UInt8], stylesXML: [UInt8]? = nil) throws -> FormResult {
         var editor = try XMLEditor(input)
         let ticks = unique(self.tickList)
@@ -181,16 +207,16 @@ public struct FormPlan: Equatable {
         _ = try FormOperations.checkDeletions(removals, tables: tables, truncateFrom: truncateFrom, in: editor.index)
 
         var size: FieldSize?
-        var derived = false
+        var sources: FieldSizeSources?
         if !fields.isEmpty {
             if let given = fieldSize {
                 size = given
             } else {
-                guard let half = FormOperations.mode(try FormOperations.collectFieldSizes(fields, in: editor.index)) else {
-                    throw FormError.noFieldSize
-                }
+                let found = try FormOperations.collectFieldSizes(
+                    fields, styles: stylesXML.flatMap { StyleSizes(xml: $0) }, in: editor.index)
+                guard let half = FormOperations.mode(found.sizes) else { throw FormError.noFieldSize }
                 size = FieldSize(halfPoints: half)
-                derived = true
+                sources = found.sources
             }
         }
 
@@ -221,11 +247,12 @@ public struct FormPlan: Equatable {
 
         // 3. The result must be well-formed XML.
         try Self.checkWellFormed(editor.bytes)
-        return FormResult(documentXML: editor.bytes, fieldSize: size, fieldSizeWasDerived: derived,
+        return FormResult(documentXML: editor.bytes, fieldSize: size, fieldSizeWasDerived: sources != nil,
+                          fieldSizeSources: sources,
                           skippedCheckboxRuns: skipped, skippedCleanups: cleanupSkips,
                           addedFinalParagraph: addedFinalParagraph,
                           commentsWithoutAnchor: comments.withoutAnchor, commentsWithoutRange: comments.withoutRange,
-                          tableDefaultsReports: expansion.reports)
+                          tableDefaultsReports: expansion.reports, tidiedCells: expansion.cells)
     }
 
     /// Refuses plans whose later steps would silently undo earlier ones: a

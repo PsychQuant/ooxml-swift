@@ -10,6 +10,8 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Added
 
+- **DocxForm：替沒有 `w14:paraId` 的段落補上編號**（PsychQuant/macdoc#373）— `FormParagraphIds.countMissing(documentXML:)` 回報有幾個段落沒有編號（`FormClassifier.classify` 不列出它們），`FormParagraphIds.fill(documentXML:avoiding:)` 補上。只改這些段落的開始標籤，以及根元素需要的 `w14` 宣告與 `mc:Ignorable`；同一份輸入每次得到相同的編號。`avoiding` 放其他 part 已用的編號。
+- **DocxForm：回報 `--table-defaults` 整理了哪些格**（PsychQuant/macdoc#375）— `FormResult.tidiedCells` 依序列出每一格的座標與文字，誤中標籤格時看得出來。`apply` 不寫檔，所以也能拿來預覽。
 - **可以在 Linux 上編譯與測試**（#289）— `OOXMLSwift` 在 Linux 用 swift-crypto 取代 CryptoKit；macOS 的相依套件不變。CI 新增 Linux 的 job，會實際執行測試（#235）。
   - Linux 的 Foundation 有幾處和 macOS 不同，會無聲讀錯、刪檔或當掉，都改成兩邊一致：`XMLParser.parse()` 對中途截斷的 XML 回報成功；`attribute(forName:)` 找不到預設命名空間元素的屬性；`localName`、`prefix`、`uri` 對沒有前綴的節點會讀到無效的記憶體；`replaceItemAt` 失敗時會刪掉既有的檔案。
   - 套件裡的 `XMLElement` 在 Linux 是 `FoundationXML` 的型別；`OOXMLSwift` 與 `DocxForm` 會再匯出這個模組，呼叫端不必自己匯入。
@@ -59,6 +61,10 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Changed
 
+- **DocxForm：自動推得的字級把繼承字級的欄位也算進去**（PsychQuant/macdoc#374）— 以前只算自己寫了 `w:sz` 的 run，所以十欄裡只有一欄寫了 14 pt 時，十欄都變成 14 pt。
+  - `FormPlan.apply` 有給 `stylesXML` 時，沒寫字級的 run 依字元樣式、段落樣式、表格樣式、文件預設的順序取得實際字級；都沒有時是 10 pt。表格樣式只看整張表的字級，不看個別列或欄的條件格式。
+  - 沒給或讀不出樣式時照舊只算有寫的，`FormResult.fieldSizeSources` 的 `unknown` 說明有幾欄沒算到。
+  - **行為改變**：推得的字級可能和以前不同；所有欄位都沒寫字級、但有樣式可查時，不再以 `FormError.noFieldSize` 拒絕。
 - **一次套用多個操作時，時間和段落數成正比**（#288）— 以前每個操作都複製整棵樹，再從頭找一次目標段落，所以 2,000 個帶格式段落的重播要 24 秒（debug build，Linux），現在是 0.08 秒。`word reverse`、腳本執行與 `WordDocument.apply(operations:)` 都受益，輸出不變。`setText`、`setParagraphStyle` 等其他操作仍會各找一次目標。
 - **slot 的值含換行或 tab 時報錯**（PsychQuant/macdoc#325）。以前原樣寫進 `<w:t>`，Word 顯示成一個空白，沒有任何警告。XML 1.0 不允許的字元（例如從 Word 複製手動換行得到的 U+000B）以前只有 `// @slot-raw` 會拒絕，另外兩種會寫出壞掉的檔案；現在三種 slot 形式都檢查，錯誤帶 slot 名稱；要多段文字請用多個 slot。
   - 值和範本原文相同時不檢查，所以原文本來就含這些字元的文件，預設值照樣重播。為此，這種段落的 slot 改用 `// @slot` 指示行，不再寫成段落內文的參數。

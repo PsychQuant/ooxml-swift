@@ -239,25 +239,34 @@ enum FormOperations {
 
     // MARK: Field size
 
-    /// Explicit sizes contributed by the designated fields, per the spec:
-    /// each own run with text contributes its own `w:sz`; a field without
-    /// any run with text contributes its paragraph-mark `w:sz`.
-    static func collectFieldSizes(_ ids: [String], in index: XMLTagIndex) throws -> [Int] {
+    /// Sizes contributed by the designated fields: one for each own run with
+    /// text, or the paragraph mark's for a field without any. Where no `w:sz`
+    /// is written the styles decide (macdoc#374); without a readable styles
+    /// part that run contributes nothing, and the field counts as unknown.
+    static func collectFieldSizes(_ ids: [String], styles: StyleSizes?,
+                                  in index: XMLTagIndex) throws -> (sizes: [Int], sources: FieldSizeSources) {
         var sizes: [Int] = []
+        var (written, inherited, unknown) = (0, 0, 0)
         for id in ids {
             let p = try locate(id, in: index)
+            let pPr = ownPPr(of: p, in: index)
+            func style(_ name: String, of properties: Int?) -> String? {
+                properties.flatMap { index.child(of: $0, named: name) }.flatMap { index.attribute("w:val", of: $0) }
+            }
+            let table = index.ancestor(of: p, named: "w:tbl").flatMap { index.child(of: $0, named: "w:tblPr") }
             let textRuns = FormLocator.ownRuns(of: p, in: index)
                 .filter { !FormLocator.runText($0, in: index).isEmpty }
-            if textRuns.isEmpty {
-                let mark = ownPPr(of: p, in: index).flatMap { ownRPr(of: $0, in: index) }
-                if let size = explicitSize(of: mark, in: index) { sizes.append(size) }
-            } else {
-                for r in textRuns {
-                    if let size = explicitSize(of: ownRPr(of: r, in: index), in: index) { sizes.append(size) }
-                }
+            let properties = textRuns.isEmpty
+                ? [pPr.flatMap { ownRPr(of: $0, in: index) }]
+                : textRuns.map { ownRPr(of: $0, in: index) }
+            let own = properties.map { explicitSize(of: $0, in: index) }
+            sizes += zip(own, properties).compactMap { size, rPr in
+                size ?? styles?.size(character: style("w:rStyle", of: rPr), paragraph: style("w:pStyle", of: pPr),
+                                     table: style("w:tblStyle", of: table))
             }
+            if !own.contains(nil) { written += 1 } else if styles != nil { inherited += 1 } else { unknown += 1 }
         }
-        return sizes
+        return (sizes, FieldSizeSources(written: written, inherited: inherited, unknown: unknown))
     }
 
     /// Most common value, ties to the larger value; nil when empty.
