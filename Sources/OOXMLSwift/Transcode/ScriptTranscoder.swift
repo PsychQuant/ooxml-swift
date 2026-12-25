@@ -194,12 +194,14 @@ public enum ScriptExporter {
             // appendParagraph itself (op-level substitution). Multi-run text
             // uses a deterministic carrier run when a new binding is supplied;
             // the default binding keeps the original run partition unchanged.
-            let isDSL = paragraphBlock(payload: payload, paraId: slot.paraId, indent: 8) != nil
+            // A DSL-spellable paragraph whose content a later op replaces is
+            // not a script-text parameter: that op would overwrite the value.
+            let isDSL = isScriptTextSlot(log: log, payload: payload, paraId: slot.paraId)
             if !isDSL {
                 guard opLevelSlotDefault(log: log, paraId: slot.paraId) != nil else {
                     throw TranscodeError.slotDesignationFailure(
                         name: slot.name,
-                        reason: "paragraph \(slot.paraId) has no substitutable text (needs non-empty setRuns or appendParagraph text)")
+                        reason: "paragraph \(slot.paraId) has no substitutable text (needs non-empty setRuns or appendParagraph text, not replaced by a later setParagraphContent)")
                 }
             }
         }
@@ -212,7 +214,7 @@ public enum ScriptExporter {
         let dslSlots = slotByParaId.filter {
             guard rawChannelParaIds.contains($0.key) == false else { return false }
             if case .appendParagraph(_, let p)? = firstAppendParagraph(log: log, paraId: $0.key)?.op {
-                return paragraphBlock(payload: p, paraId: $0.key, indent: 8) != nil
+                return isScriptTextSlot(log: log, payload: p, paraId: $0.key)
             }
             return false
         }
@@ -432,8 +434,33 @@ public enum ScriptExporter {
         }
     }
 
-    /// The substitutable text of a raw-form paragraph for an op-level slot, or
-    /// nil when the paragraph has no text target. `setRuns` is preferred and
+    /// The last op that replaces the inline content `appendParagraph` gave
+    /// the paragraph (`setRuns` or `setParagraphContent`), or nil when the
+    /// `appendParagraph` text is what the paragraph shows.
+    private static func finalContentReplacement(log: OperationLog, paraId: String) -> Operation? {
+        let target = "w14:paraId=\(paraId)"
+        return log.entries.last { entry in
+            switch entry.op {
+            case .setRuns(let t, _), .setParagraphContent(let t, _): return t.raw == target
+            default: return false
+            }
+        }?.op
+    }
+
+    /// Whether a slot on this paragraph can be a script-text parameter: the
+    /// paragraph has a DSL spelling, and no later op replaces its text. The
+    /// DSL itself writes `appendParagraph(text: "")` + `setRuns` for text that
+    /// needs `xml:space="preserve"` (#259); a parameter bound to that empty
+    /// text would drop the caller's value.
+    private static func isScriptTextSlot(log: OperationLog, payload: ParagraphPayload,
+                                         paraId: String) -> Bool {
+        paragraphBlock(payload: payload, paraId: paraId, indent: 8) != nil
+            && finalContentReplacement(log: log, paraId: paraId) == nil
+    }
+
+    /// The substitutable text for an op-level slot, or nil when the paragraph
+    /// has no text target (including one whose final content comes from
+    /// `setParagraphContent`). `setRuns` is preferred and
     /// its default is the visible text joined in run order; otherwise a
     /// non-empty `appendParagraph` text is used. Import preserves the exact run
     /// partition for this default and uses a deterministic carrier only when a
@@ -441,12 +468,10 @@ public enum ScriptExporter {
     static func opLevelSlotDefault(log: OperationLog, paraId: String) -> String? {
         // setRuns is a sequential overwrite operation, so only the final
         // occurrence represents the paragraph's visible state.
-        for entry in log.entries.reversed() {
-            if case .setRuns(let target, let runs) = entry.op,
-               target.raw == "w14:paraId=\(paraId)" {
-                let text = runs.map(\.text).joined()
-                return text.isEmpty ? nil : text
-            }
+        if let replacement = finalContentReplacement(log: log, paraId: paraId) {
+            guard case .setRuns(_, let runs) = replacement else { return nil }
+            let text = runs.map(\.text).joined()
+            return text.isEmpty ? nil : text
         }
         if case .appendParagraph(_, let payload)? = firstAppendParagraph(log: log, paraId: paraId)?.op,
            !payload.text.isEmpty {

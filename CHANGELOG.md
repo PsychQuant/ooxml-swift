@@ -31,6 +31,15 @@ All notable changes to ooxml-swift will be documented in this file.
   - `BodySurgery.repairNamespaces`：開始標籤名稱後面是 CRLF 時，`xmlns:*` 宣告現在插在名稱後面。以前會越過 CRLF，插到後面第一個空格、`/` 或 `>` 的位置，那個位置可能在屬性值裡（#257）。
   - #257 列的其餘各項都在 `RawChannelSlotSurgery.swift`，以 #163 的改動為前提，這一版沒有處理。
 
+- **`WordDSLSwift` 寫出的文字，頭尾有空白時 `<w:t>` 帶 `xml:space="preserve"`**（#259）。以前 DSL 建的 run 都不帶這個屬性，Word 會把 `<w:t>` 頭尾的空白去掉，所以段落裡格式不同的文字相鄰時（一般字接斜體、斜體接超連結）交界處的空格不見，字黏在一起。
+  - DSL 建 run 的每一處（一般段落、Tab／換行／書籤所在的段落、超連結、表格儲存格）現在依 typed serializer 的同一條規則（頭或尾是空白，或有連續兩個空白）設定 `RunPayload.preserveSpace`。
+  - **行為改變**：只有純文字、而文字符合上面那條規則的 DSL 段落（例如 `Paragraph { "  indented" }`、`Paragraph { "a  b" }`），op log 從一個 `appendParagraph(text:)` 變成 `appendParagraph(text: "")` 加一個只有一個 run 的 `setRuns`。這與 `ReverseExtractor` 對同一種 run 的寫法相同；`appendParagraph` 的 `text` 寫出的 `<w:t>` 沒有辦法帶屬性。不符合規則的段落（頭尾沒有空白，中間也沒有連續兩個空白）不變。空白的判定是 Swift 的 `Character.isWhitespace`。`setRuns` 以段落的 id 找段落，所以 id 是空字串、或與前面的段落重複時，仍用 `appendParagraph(text:)`：文字留在原來的段落，但沒有 `xml:space="preserve"`，頭尾的空白在 Word 裡一樣會被去掉。
+  - 匯出 script 時，slot 指定的段落如果內容由後面的 `setRuns` 寫入，改以 `// @slot` 綁定那個 `setRuns`，預設值是原本的文字。以前這種段落只要能寫成 DSL，slot 就綁在空的 `appendParagraph` 文字上，呼叫端給的值會被 `setRuns` 蓋掉而沒有錯誤；格式混排的段落原本就有這個問題。內容由 `setParagraphContent` 寫入的段落（有 Tab、換行、超連結、書籤）沒有單一的文字可以替換，現在指定 slot 會擲出 `slotDesignationFailure`，以前是默默忽略給的值。
+  - `mdocx` fixture 的 4 個對照檔（`02b-explicit-run-multi-format`、`04-mirrored-element-set`、`08-explicit-id-everywhere`、`12-hyperlink-url-anchor-mailto` 的 `.normalized.docx`）跟著更新；新舊之間只差 `word/document.xml` 裡多出來的 `xml:space="preserve"`。
+  - 還沒有涵蓋的：`ScriptImporter.parse`（`.mdocx` 原始碼不經編譯、直接解析成 op log 的路徑）對純文字段落仍然輸出 `appendParagraph(text:)`，頭尾的空白一樣會被 Word 去掉。改它會讓 `ScriptExporter` 匯出、再解析回來的 log 與原本不同，這次沒有動。
+  - 沒有改 `OperationReducer`：它也用在從既有檔案重建的路徑，在那裡自行推斷會讓重建結果與來源不再 byte-equal。
+  - `Run.needsXMLSpacePreserve` 的存取層級從 internal 改成 `package`，讓 `WordDSLSwift` 可以用同一條規則；沒有增加公開 API。
+
 ## [3.22.0] - 2026-11-10
 
 ### Fixed
