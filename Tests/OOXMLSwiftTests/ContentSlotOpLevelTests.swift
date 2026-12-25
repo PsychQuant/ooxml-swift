@@ -249,7 +249,7 @@ final class ContentSlotOpLevelTests: XCTestCase {
         let template = try ScriptExporter.exportSwift(log: log, slots: [
             SlotDesignation(name: "heading", paraId: "P1"),
         ])
-        for value in [" padded ", "\tpadded", "padded\n", "\r\npadded"] {
+        for value in [" padded ", "padded ", " padded"] {
             let script = template.replacingOccurrences(
                 of: "    heading: \"Original\"",
                 with: "    heading: \(ScriptExporter.quote(value))")
