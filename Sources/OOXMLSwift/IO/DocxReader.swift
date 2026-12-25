@@ -3240,7 +3240,7 @@ public struct DocxReader {
                 }
                 rawIndex += 1
             } else if name == "drawing", run.drawing != nil, !hasDrawing, child.name == "w:drawing" {
-                items.append(.drawing)
+                items.append(isPicture(child) ? .drawing : .xml(name: name, child.xmlString))
                 hasDrawing = true
             } else if name != "rPr" {
                 items.append(.xml(name: name, child.xmlString))
@@ -3250,6 +3250,22 @@ public struct DocxReader {
     }
 
     // MARK: - Drawing Parsing
+
+    /// Whether a `w:drawing` is one picture. `parseDrawing` returns the first
+    /// picture anywhere inside, so for a group or a text box its result does
+    /// not stand for the whole drawing (PsychQuant/ooxml-swift#290).
+    static func isPicture(_ drawing: XMLElement) -> Bool {
+        func onlyChild(of element: XMLElement?, _ names: Set<String>, ignoringOthers: Bool) -> XMLElement? {
+            let children = (element?.children ?? []).compactMap { $0 as? XMLElement }
+            let matches = children.filter { names.contains($0.localName ?? "") }
+            guard matches.count == 1, ignoringOthers || children.count == 1 else { return nil }
+            return matches[0]
+        }
+        let frame = onlyChild(of: drawing, ["inline", "anchor"], ignoringOthers: false)
+        let graphic = onlyChild(of: frame, ["graphic"], ignoringOthers: true)
+        let data = onlyChild(of: graphic, ["graphicData"], ignoringOthers: true)
+        return onlyChild(of: data, ["pic"], ignoringOthers: false) != nil
+    }
 
     /// 解析 <w:drawing> 元素
     static func parseDrawing(from element: XMLElement, relationships: RelationshipsCollection) throws -> Drawing? {
