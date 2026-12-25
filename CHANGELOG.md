@@ -58,6 +58,9 @@ All notable changes to ooxml-swift will be documented in this file.
   - `BodySurgery.repairNamespaces`：開始標籤名稱後面是 CRLF 時，`xmlns:*` 宣告現在插在名稱後面。以前會越過 CRLF，插到後面第一個空格、`/` 或 `>` 的位置，那個位置可能在屬性值裡（#257）。
   - #257 列的其餘各項都在 `RawChannelSlotSurgery.swift`，以 #163 的改動為前提，這一版沒有處理。
 
+- **`wrapCaptionSequenceFields(insertBookmark: true)` 的書籤標記跟著 SEQ 欄位走**（#24）。包住 SEQ 欄位的 `<w:bookmarkStart>`／`<w:bookmarkEnd>` 兩個 run 原本沒有繼承來源 run 的 `position`。從檔案讀進來的段落，run 都帶 `position`，寫出時依它排序，沒有 `position` 的標記會被排到段落最後，書籤就不再包住欄位（與 #93 修掉的 SEQ run 問題同一類）。現在兩個標記 run 與 SEQ run 一樣繼承來源 run 的 `position`。
+  - 程式建立的段落（run 沒有 `position`）輸出不變。
+
 ## [3.22.0] - 2026-11-10
 
 ### Fixed
