@@ -30,7 +30,9 @@ All notable changes to ooxml-swift will be documented in this file.
   - `WhitespaceOverlay`：`<w:t`、`<w:delText` 後面直接接 CRLF 時現在被認成標籤名稱的邊界。以前這個元素不被計數，同一個 part 裡它之後的保留空白序號都錯位一格（#257）。
   - `BodySurgery.repairNamespaces`：開始標籤名稱後面是 CRLF 時，`xmlns:*` 宣告現在插在名稱後面。以前會越過 CRLF，插到後面第一個空格、`/` 或 `>` 的位置，那個位置可能在屬性值裡（#257）。
   - #257 列的其餘各項都在 `RawChannelSlotSurgery.swift`，以 #163 的改動為前提，這一版沒有處理。
-
+- **腳本重播失敗的訊息提到某個 op 時，改用腳本裡的 `op_id` 與行號指出它**（#261）。`scriptPipelineExecute` 重播腳本時，每個 op 用的是當次產生的編號，失敗訊息回報的就是那個編號：它不在腳本裡，而且每次執行都不同。現在訊息裡的編號換成腳本自己的參照：`// @op` 那一行有寫 `op_id` 時是 `op <op_id> (script line N)`，沒寫 `op_id` 或是 DSL 敘述（`Paragraph(…) { … }` 以開頭那一行為準）時是 `op at script line N`。同一個 `op_id` 在腳本裡出現兩次時，回報的是實際失敗那一行。訊息本身沒有提到 op 的失敗（例如 carry 的 part 路徑不安全、comment id 重複、undo／redo 找不到目標）維持原樣，沒有行號。
+  - 重播本身不變：仍用當次產生的編號套用，所以由編號衍生的內容（例如註解段落的 `w14:paraId`）與之前相同。錯誤型別仍是 `EditError.operationLogFailure`，只有 `underlying` 的文字不同。
+  - `ScriptImporter.parse(source:)` 的結果不變；行號來自新的內部函式 `parseWithOrigins(source:)`。
 - **`WordDSLSwift` 寫出的文字，頭尾有空白時 `<w:t>` 帶 `xml:space="preserve"`**（#259）。以前 DSL 建的 run 都不帶這個屬性，Word 會把 `<w:t>` 頭尾的空白去掉，所以段落裡格式不同的文字相鄰時（一般字接斜體、斜體接超連結）交界處的空格不見，字黏在一起。
   - DSL 建 run 的每一處（一般段落、Tab／換行／書籤所在的段落、超連結、表格儲存格）現在依 typed serializer 的同一條規則（頭或尾是空白，或有連續兩個空白）設定 `RunPayload.preserveSpace`。
   - **行為改變**：只有純文字、而文字符合上面那條規則的 DSL 段落（例如 `Paragraph { "  indented" }`、`Paragraph { "a  b" }`），op log 從一個 `appendParagraph(text:)` 變成 `appendParagraph(text: "")` 加一個只有一個 run 的 `setRuns`。這與 `ReverseExtractor` 對同一種 run 的寫法相同；`appendParagraph` 的 `text` 寫出的 `<w:t>` 沒有辦法帶屬性。不符合規則的段落（頭尾沒有空白，中間也沒有連續兩個空白）不變。空白的判定是 Swift 的 `Character.isWhitespace`。`setRuns` 以段落的 id 找段落，所以 id 是空字串、或與前面的段落重複時，仍用 `appendParagraph(text:)`：文字留在原來的段落，但沒有 `xml:space="preserve"`，頭尾的空白在 Word 裡一樣會被去掉。
