@@ -14,6 +14,9 @@ import Foundation
 /// `setParagraphContent`, `removeParagraph` and `removeNode`. An operation
 /// that addresses a run inside the paragraph, or an ancestor of it, is not
 /// recognised.
+///
+/// A paragraph that was removed and then appended again under the same id is a
+/// new paragraph: only the operations from its own append on count.
 struct SlotTextOverwrites {
 
     private struct Overwrite {
@@ -31,15 +34,27 @@ struct SlotTextOverwrites {
         let active = (try? OperationReducer.activeEntryIndices(in: log))
             ?? Set(log.entries.indices)
         let prefix = "w14:paraId="
+        // Appended paragraphs of each id that a later operation removed.
+        var removals: [String: Int] = [:]
         for (index, entry) in log.entries.enumerated() where active.contains(index) {
             switch entry.op {
             case .setRuns(let id, _), .setText(let id, _), .setParagraphContent(let id, _),
                  .removeParagraph(let id), .removeNode(let id):
                 guard id.raw.hasPrefix(prefix) else { continue }
-                overwrites[String(id.raw.dropFirst(prefix.count)), default: []]
-                    .append(Overwrite(index: index, op: entry.op))
+                let paraId = String(id.raw.dropFirst(prefix.count))
+                overwrites[paraId, default: []].append(Overwrite(index: index, op: entry.op))
+                switch entry.op {
+                case .removeParagraph, .removeNode: removals[paraId, default: 0] += 1
+                default: break
+                }
             case .appendParagraph(in: nil, let payload):
-                if let paraId = payload.paraId { appends[paraId, default: []].append(index) }
+                guard let paraId = payload.paraId else { continue }
+                if let removed = removals[paraId], removed >= appends[paraId, default: []].count {
+                    appends[paraId] = nil
+                    overwrites[paraId] = nil
+                    removals[paraId] = nil
+                }
+                appends[paraId, default: []].append(index)
             default:
                 continue
             }
@@ -62,7 +77,8 @@ struct SlotTextOverwrites {
         }?.index
     }
 
-    /// Indices of the top-level `appendParagraph` entries that carry `paraId`.
+    /// Indices of the top-level `appendParagraph` entries that carry `paraId`,
+    /// without the ones removed before the id was appended again.
     /// More than one means the id does not say which paragraph is meant.
     func appendIndices(paraId: String) -> [Int] {
         appends[paraId] ?? []
