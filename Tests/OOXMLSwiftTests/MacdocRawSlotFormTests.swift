@@ -160,6 +160,7 @@ final class MacdocRawSlotFormTests: XCTestCase {
             // The other half of the field is in another paragraph.
             (Self.run("中文：舊") + end, "中文：", "inside a field"),
             (Self.run("中文：舊") + begin, "中文：", "into another paragraph"),
+            (Self.run("中文：舊") + #"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#, "中文：", "into another paragraph"),
             ("<w:r><w:t><![CDATA[中文：舊]]></w:t></w:r>", "中文：", "CDATA"),
         ] {
             let message = reason {
@@ -175,6 +176,49 @@ final class MacdocRawSlotFormTests: XCTestCase {
         let field = begin + Self.run("1") + end
         try assertAfter("：", in: field + Self.run("：舊"), value: "新",
                         becomes: field + Self.run("：") + Self.run("新"))
+    }
+
+    /// #295: the whole text of a paragraph that holds one part of a field from
+    /// or into another paragraph. The part would go and the rest stay.
+    func testAParagraphWithPartOfAFieldIsNotReplacedWhole() throws {
+        func mark(_ type: String) -> String { #"<w:r><w:fldChar w:fldCharType="\#(type)"/></w:r>"# }
+        let text = Self.run("舊")
+        let forms = [SlotDesignation(name: "s", paraId: "AAAA1111"),
+                     SlotDesignation(name: "s", paraId: "AAAA1111", isList: true)]
+        for content in [mark("begin") + text, mark("begin") + mark("separate") + text, mark("separate") + text,
+                        text + mark("end"), mark("end") + mark("begin") + text] {
+            for slot in forms {
+                let message = reason {
+                    _ = try ScriptExporter.exportSwift(log: log(Self.document(Self.paragraph(content))), slots: [slot])
+                }
+                XCTAssertTrue(message.contains("slotDesignationFailure") && message.contains("part of a field"),
+                              "\(content): \(message)")
+            }
+        }
+        // A whole field goes with the text, and a paragraph inside the result
+        // of a field has no part of it.
+        for content in [mark("begin") + mark("separate") + text + mark("end"), text] {
+            for slot in forms {
+                let value: SlotValue = slot.isList ? ["新"] : "新"
+                let filled = try fill(Self.document(Self.paragraph(content)), [slot], ["s": value])
+                XCTAssertTrue(filled.contains("新") && !filled.contains("fldChar"), filled)
+            }
+        }
+    }
+
+    /// A script written before the check carries such a paragraph too.
+    func testImportRefusesPartOfAFieldUnlessTheTextStays() throws {
+        let slot = [SlotDesignation(name: "s", paraId: "AAAA1111")]
+        let script = try ScriptExporter.exportSwift(log: log(Self.document(Self.paragraph(Self.run("舊")))), slots: slot)
+        let old = "舊</w:t></w:r>"
+        let escaped = old.replacingOccurrences(of: "/", with: "\\/")
+        let part = #"<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>"#
+        let cut = script.replacingOccurrences(of: old, with: old + part)
+            .replacingOccurrences(of: escaped, with: escaped + part)
+        XCTAssertNotEqual(cut, script)
+        XCTAssertNoThrow(try ScriptImporter.parse(source: cut))
+        let message = reason { _ = try ScriptImporter.parse(source: cut, slotValues: ["s": "新"]) }
+        XCTAssertTrue(message.contains("rawSlotExecutionFailure") && message.contains("part of a field"), message)
     }
 
     /// The label is looked for again on import: the script may be older than

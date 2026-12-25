@@ -22,7 +22,7 @@ final class DocumentFormattingProfileImportTests: XCTestCase {
     /// The parts of the shared well-formed template fixture. Its rels name
     /// styles, theme and fontTable at their default paths.
     func baseParts() throws -> [String: Data] {
-        let url = try DocumentFormattingProfileTests().template()
+        let url = try DocumentFormattingProfileTests.forFixtures().template()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         return try RawPartChannel.readAllParts(from: url)
     }

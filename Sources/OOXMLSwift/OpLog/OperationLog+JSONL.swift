@@ -103,9 +103,8 @@ internal enum JSONLLineCoder {
         var line = Data("{".utf8)
         for (i, field) in fields.enumerated() {
             if i > 0 { line.append(0x2C) } // ,
-            line.append(0x22) // "
-            line.append(Data(field.key.utf8))
-            line.append(0x22) // "
+            // The keys of an `.unknown` payload are data, like the values.
+            line.append(Data(jsonKey(field.key).utf8))
             line.append(0x3A) // :
             line.append(Data(field.value.utf8))
         }
@@ -500,6 +499,15 @@ internal enum JSONLLineCoder {
     }
 
     // MARK: Helpers
+
+    /// `s` as an object key. The keys of the known operations need no
+    /// escaping and skip the encoder.
+    static func jsonKey(_ s: String) -> String {
+        let plain = s.utf8.allSatisfy {
+            (0x61...0x7A).contains($0) || (0x41...0x5A).contains($0) || (0x30...0x39).contains($0) || $0 == 0x5F
+        }
+        return plain ? "\"\(s)\"" : jsonString(s)
+    }
 
     /// JSON-encodes a String (escapes quotes, backslashes, control chars).
     static func jsonString(_ s: String) -> String {

@@ -17,7 +17,11 @@
 // `WordDocument.saveWithSidecars(to:)` / `WordDocument.openWithSidecars(from:)`.
 
 import Foundation
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 
 public enum SidecarStoreError: Error, Equatable {
     /// Neither naming generation contains a complete log/snapshot pair.

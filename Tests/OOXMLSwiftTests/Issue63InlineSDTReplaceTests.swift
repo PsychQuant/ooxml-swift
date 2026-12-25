@@ -16,33 +16,10 @@ final class Issue63InlineSDTReplaceTests: XCTestCase {
     private func injectDocumentXML(_ documentXML: String) throws -> URL {
         var base = WordDocument()
         base.body.children.append(.paragraph(Paragraph(runs: [Run(text: "x")])))
-        let baseURL = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("issue63_base_\(UUID().uuidString).docx")
-        try DocxWriter.write(base, to: baseURL)
-        defer { try? FileManager.default.removeItem(at: baseURL) }
-
         let outURL = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("issue63_inj_\(UUID().uuidString).docx")
-        try FileManager.default.copyItem(at: baseURL, to: outURL)
-
-        let workDir = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("issue63_work_\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: workDir) }
-        let docXMLDir = workDir.appendingPathComponent("word")
-        try FileManager.default.createDirectory(at: docXMLDir, withIntermediateDirectories: true)
-        try documentXML.write(to: docXMLDir.appendingPathComponent("document.xml"),
-                              atomically: true, encoding: .utf8)
-
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
-        proc.currentDirectoryURL = workDir
-        proc.arguments = [outURL.path, "word/document.xml"]
-        proc.standardOutput = Pipe()
-        proc.standardError = Pipe()
-        try proc.run()
-        proc.waitUntilExit()
-
+        try DocxWriter.write(base, to: outURL)
+        try replacePart("word/document.xml", with: documentXML, in: outURL)
         return outURL
     }
 

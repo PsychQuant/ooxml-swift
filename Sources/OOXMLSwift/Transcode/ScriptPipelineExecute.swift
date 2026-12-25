@@ -298,8 +298,7 @@ public func scriptPipelineExecute(
             throw ScriptPipelineError.outputIsDirectory(outputPath)
         }
         if overwrite, fm.fileExists(atPath: outputURL.path) {
-            _ = try fm.replaceItemAt(outputURL, withItemAt: stagingURL,
-                                     backupItemName: nil, options: [])
+            try fm.replaceFile(at: outputURL, with: stagingURL)
         } else {
             try fm.moveItem(at: stagingURL, to: outputURL)
         }

@@ -1,4 +1,5 @@
 import XCTest
+import ZIPFoundation
 @testable import OOXMLSwift
 
 final class DocxWriterTests: XCTestCase {
@@ -243,15 +244,6 @@ extension ZipHelper {
     /// Unzip to a specific directory (for testing)
     static func unzip(_ zipURL: URL, to destURL: URL) throws {
         try FileManager.default.createDirectory(at: destURL, withIntermediateDirectories: true)
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-        process.arguments = ["-xk", zipURL.path, destURL.path]
-        try process.run()
-        process.waitUntilExit()
-
-        guard process.terminationStatus == 0 else {
-            throw NSError(domain: "ZipHelper", code: Int(process.terminationStatus),
-                         userInfo: [NSLocalizedDescriptionKey: "Failed to unzip"])
-        }
+        try FileManager.default.unzipItem(at: zipURL, to: destURL)
     }
 }

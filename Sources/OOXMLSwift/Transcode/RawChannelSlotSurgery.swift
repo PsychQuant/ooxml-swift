@@ -148,6 +148,9 @@ enum RawChannelSlotSurgery {
                             value: String, slotName: String) throws -> String {
         try requireWritable(value, slotName: slotName)
         let (openingTag, content) = parts(of: span, in: xml)
+        if let reason = refusalToReplace(content) {
+            throw TranscodeError.rawSlotExecutionFailure(name: slotName, reason: reason)
+        }
         let pPr = leadingPropertiesBlock(name: "w:pPr", in: content)
         return openingTag + pPr + runs(for: value, format: runFormat(of: content)) + "</w:p>"
     }
@@ -247,7 +250,7 @@ enum RawChannelSlotSurgery {
                 }
                 if didSubstitute {
                     let parser = XMLParser(data: Data(xml.utf8))
-                    guard parser.parse() else {
+                    guard parser.parseWholeDocument() else {
                         // PsychQuant/ooxml-swift#150: `XMLParser`'s own error
                         // text is appended verbatim by nothing else in this
                         // repo's hardening — the entry-name/relationship-id

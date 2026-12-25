@@ -54,7 +54,7 @@ final class DocumentProfileStoreTests: XCTestCase {
     func testImportImmutableSnapshotSurvivesSourceChangesAndDoesNotSelectDefault() throws {
         let url = try config(#"{"document":{"custom":"kept"},"secret":"private"}"#)
         let store = DocumentProfileStore(configURL: url)
-        let fixture = DocumentFormattingProfileTests()
+        let fixture = DocumentFormattingProfileTests.forFixtures()
         let template = try fixture.template()
         defer { try? FileManager.default.removeItem(at: template.deletingLastPathComponent()) }
         let sourceBytes = try Data(contentsOf: template)
@@ -100,7 +100,7 @@ final class DocumentProfileStoreTests: XCTestCase {
         try Data("old snapshot".utf8).write(to: old)
         try Data("blocked directory".utf8).write(to: dir.appendingPathComponent("profiles"))
         let before = try Data(contentsOf: url)
-        let fixture = DocumentFormattingProfileTests()
+        let fixture = DocumentFormattingProfileTests.forFixtures()
         let template = try fixture.template()
         defer { try? FileManager.default.removeItem(at: template.deletingLastPathComponent()) }
         XCTAssertThrowsError(try DocumentProfileStore(configURL: url).importOfficial(from: template))
@@ -115,7 +115,7 @@ final class DocumentProfileStoreTests: XCTestCase {
         try Data("old snapshot".utf8).write(to: old)
         try FileManager.default.createDirectory(at: profiles, withIntermediateDirectories: true)
         let before = try Data(contentsOf: url)
-        let fixture = DocumentFormattingProfileTests()
+        let fixture = DocumentFormattingProfileTests.forFixtures()
         let template = try fixture.template()
         defer { try? FileManager.default.removeItem(at: template.deletingLastPathComponent()) }
         // The lock file already exists (as after any earlier write), so the
@@ -137,7 +137,7 @@ final class DocumentProfileStoreTests: XCTestCase {
     }
 
     private func officialTemplate() throws -> URL {
-        let template = try DocumentFormattingProfileTests().template()
+        let template = try DocumentFormattingProfileTests.forFixtures().template()
         addTeardownBlock { try? FileManager.default.removeItem(at: template.deletingLastPathComponent()) }
         return template
     }

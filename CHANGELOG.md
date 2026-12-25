@@ -10,6 +10,9 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Added
 
+- **可以在 Linux 上編譯與測試**（#289）— `OOXMLSwift` 在 Linux 用 swift-crypto 取代 CryptoKit；macOS 的相依套件不變。CI 新增 Linux 的 job，會實際執行測試（#235）。
+  - Linux 的 Foundation 有幾處和 macOS 不同，會無聲讀錯、刪檔或當掉，都改成兩邊一致：`XMLParser.parse()` 對中途截斷的 XML 回報成功；`attribute(forName:)` 找不到預設命名空間元素的屬性；`localName`、`prefix`、`uri` 對沒有前綴的節點會讀到無效的記憶體；`replaceItemAt` 失敗時會刪掉既有的檔案。
+  - 套件裡的 `XMLElement` 是 `FoundationXML` 的型別，Linux 上的呼叫端要自己 `import FoundationXML`。
 - **腳本的 slot 值可以由呼叫端提供**（PsychQuant/macdoc#328）— `ScriptImporter.parse(source:slotValues:)` 與 `scriptPipelineExecute` 新增的最後一個參數 `slotValues: [String: SlotValue]`（預設空）。`SlotValue` 是一個字串或一個字串清單，可以直接寫字面值：`["title": "…", "body": ["…", "…"]]`。
   - 給了的 slot 用給的值，其餘用腳本呼叫處的值；三種 slot 形式都適用，值的限制與呼叫處相同。值是文字，不是 Swift 原始碼，不用跳脫。
   - 腳本沒有宣告的名稱以新的 `ScriptPipelineError.unknownSlotNames` 拒絕，一次列出全部名稱，不寫出檔案；型別不符是 `ScriptPipelineError.wrongSlotValueType`。`TranscodeError` 沒有新增 case。
@@ -70,6 +73,10 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
+- **CRLF 的腳本匯入得到空文件**（#292）— 換行是 CRLF 的腳本以前整份被當成一行註解，匯入得到空文件而且不報錯；現在與 LF 的腳本結果相同，錯誤的行號也相同。單獨的 CR 以 `TranscodeError.unsupportedSyntax` 拒絕並指出行號。
+- **`.unknown` op 的 payload 鍵沒有跳脫**（#293）— 鍵含引號、反斜線或控制字元時，op log 與腳本的 `// @op` 行以前寫出不合法的 JSON，鍵含換行時後面的內容還會變成腳本程式碼。現在鍵與值用同一套跳脫；只含英數字與底線的鍵寫出的位元組不變。
+- **slot 不再把跨段落的欄位切掉一半**（#295）— 指定的段落只有欄位的一部分（開頭、分隔或結尾在別段）時，整段與清單的 slot 在匯出時以 `slotDesignationFailure` 拒絕；舊腳本匯入時，填的值與原文相同就照舊不動，不同則以 `rawSlotExecutionFailure` 拒絕。以前會留下沒有結尾或沒有開頭的欄位。
+- **對已有字型的 run 設 `fontName` 沒有作用**（#294）— `RunProperties.merge(with:)`（`formatParagraph`、`updateStyle` 用它）只收到 `fontName` 時，現在會取代從檔案讀進來的 `rFonts`，結果與新建的 run 相同。同時給 `rFonts` 時仍以 `rFonts` 為準。
 - **`EditError` 的 `localizedDescription` 寫出原因**（#286）— 以前只有「EditError error 4」，看不到是哪個操作、為什麼失敗。case 與 `Equatable` 不變。
 - **對從磁碟開啟的文件呼叫 `appendParagraph` 時，只設 `fontName` 的 run 也會寫出 `w:cs`**（#287）— 以前少了這個屬性，阿拉伯文、希伯來文等複雜文字不會套用該字型。屬性順序是 `ascii eastAsia hAnsi cs`。
 - **填 `// @slot-raw` 時，標籤不再套上待填空格的底線**（PsychQuant/macdoc#343）。官方表單常用一長串帶底線的空格標出填寫處，它往往是段落裡最長的 run，以前整段（含標籤）都套上它的格式。
