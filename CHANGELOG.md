@@ -10,7 +10,15 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Added
 
-- **`DocxForm`：`FormComparison.compare` 比對兩份填好的同一張表**（macdoc#333）。同一層的表格依文字相同的儲存格與格線配對並維持順序，巢狀表格在配對到的儲存格裡各自配對；找不到對應的表回報為只有一份有。儲存格依格線位置配對，回報文字（含清單項目符號、舊式核取方塊與下拉欄位的狀態）、`w:highlight`、`w:shd`、`w:sym` 的字型、垂直合併延續格裡的文字，以及 `docProps/core.xml` 作者與最後修改者的不同；兩份都有的內容不列出，追蹤修訂刪除或移走的文字不算。列數、欄數或合併方式不同的表、格線無法判讀的表各只回報一次，不逐格比。表格以外的段落、文字方塊、圖片與自動編號不比。主文件的根元素不是 `w:document` 時丟出 `FormComparisonError`。只讀，不寫任何檔案。
+- **`DocxForm`：`FormComparison.compare` 比對兩份填好的同一張表**（macdoc#333）。同一層的表格依文字相同的儲存格與格線配對並維持順序，巢狀表格在配對到的儲存格裡各自配對；找不到對應的表回報為只有一份有。儲存格依格線位置配對，回報文字（含清單項目符號、舊式核取方塊與下拉欄位的狀態）、`w:highlight`、`w:shd`、`w:sym` 的字型、垂直合併延續格裡的文字，以及 `docProps/core.xml` 作者與最後修改者的不同；兩份都有的內容不列出，追蹤修訂刪除或移走的文字不算。列數、欄數或合併方式不同的表、格線無法判讀的表各只回報一次，不逐格比。表格以外的段落、文字方塊、圖片、自動編號、字色、底線、刪除線、整段或整格的底色，以及來自樣式的螢光與底色都不比。主文件的根元素不是 `w:document` 時丟出 `FormComparisonError`。只讀，不寫任何檔案。
+
+### Fixed
+
+- **XML 空白的判定改成逐 Unicode scalar，不再漏掉 CRLF**（#256、#257）。Swift 把 CR LF 當成一個 `Character`，它不等於 `" "`、`"\t"`、`"\n"`、`"\r"` 中的任何一個，逐 `Character` 比對這四個會漏掉它（與 #163 同一個成因）。新增內部的 `Character.isXMLWhitespace`（U+0020、U+0009、U+000A、U+000D，逐 scalar），下列三處改用它：
+  - `OperationReducer.setFragmentText`：`setRunFormatInRange` 拆開 run 之後，頭或尾是 CRLF 的片段現在也帶 `xml:space="preserve"`（#256）。頭尾改看第一個與最後一個 scalar，所以「空格加組合符號」開頭的片段也算。
+  - `WhitespaceOverlay`：`<w:t`、`<w:delText` 後面直接接 CRLF 時現在被認成標籤名稱的邊界。以前這個元素不被計數，同一個 part 裡它之後的保留空白序號都錯位一格（#257）。
+  - `BodySurgery.repairNamespaces`：開始標籤名稱後面是 CRLF 時，`xmlns:*` 宣告現在插在名稱後面。以前會越過 CRLF，插到後面第一個空格、`/` 或 `>` 的位置，那個位置可能在屬性值裡（#257）。
+  - #257 列的其餘各項都在 `RawChannelSlotSurgery.swift`，以 #163 的改動為前提，這一版沒有處理。
 
 ## [3.22.0] - 2026-11-10
 
