@@ -15,7 +15,7 @@ All notable changes to ooxml-swift will be documented in this file.
   - 腳本沒有宣告的名稱以新的 `ScriptPipelineError.unknownSlotNames` 拒絕，一次列出全部名稱，不寫出檔案；型別不符是 `ScriptPipelineError.wrongSlotValueType`。`TranscodeError` 沒有新增 case。
 - **slot 可以只取代標籤之後的文字**（PsychQuant/macdoc#326）— `SlotDesignation(name:paraId:after:)`，腳本寫成 `// @slot-raw-after <name> <paraId> "<標籤>"`。只適用整份帶在 raw channel 的 `word/document.xml`。
   - 標籤以前（含標籤）的內容逐位元組不變，包括 tab、符號與格式；標籤結束在 run 中間時，那個 run 在該處分開。
-  - 標籤必須剛好出現一次，可以跨 run。空標籤、找不到、出現多次，或結束在超連結、內容控制項、追蹤修訂、文字方塊、欄位裡時拒絕；匯入時再檢查一次。
+  - 標籤必須剛好出現一次，可以跨 run。空標籤、找不到、出現多次，或結束在超連結、內容控制項、追蹤修訂、文字方塊、欄位裡，或標籤之後有跨段落的欄位時拒絕；匯入時再檢查一次。
   - 之後的內容換成一個 run，格式依整段替換的同一套規則，只在被取代的範圍裡挑。書籤、註解範圍等成對標記與註解引用保留在新文字後面。
 - **slot 可以是清單，每個元素一個段落**（PsychQuant/macdoc#327）— `SlotDesignation(name:paraId:isList:)`，參數型別寫 `[String]`，呼叫處寫單行陣列，指示行是 `// @slot-raw-list <name> <paraId>`。範圍同上。
   - 第一個元素填進指定的段落，其餘在它後面各成一段，段落與文字格式相同；不複製編號、分頁、分節符與修訂記號。段落帶分節符時，分節符移到最後一段。
@@ -45,7 +45,7 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Changed
 
-- **slot 的值含換行或 tab 時報錯**（PsychQuant/macdoc#325）。以前原樣寫進 `<w:t>`，Word 顯示成一個空白，沒有任何警告。三種 slot 形式都檢查，錯誤帶 slot 名稱；要多段文字請用多個 slot。
+- **slot 的值含換行或 tab 時報錯**（PsychQuant/macdoc#325）。以前原樣寫進 `<w:t>`，Word 顯示成一個空白，沒有任何警告。XML 1.0 不允許的字元（例如從 Word 複製手動換行得到的 U+000B）以前只有 `// @slot-raw` 會拒絕，另外兩種會寫出壞掉的檔案；現在三種 slot 形式都檢查，錯誤帶 slot 名稱；要多段文字請用多個 slot。
   - 值和範本原文相同時不檢查，所以原文本來就含這些字元的文件，預設值照樣重播。為此，這種段落的 slot 改用 `// @slot` 指示行，不再寫成段落內文的參數。
   - **行為改變**：舊版匯出的腳本，如果參數寫在段落內文、預設值又含換行或 tab，匯入會報錯，要重新匯出。
 - **`scriptPipelineExecute` 拒絕不認得的 `op_type`**（PsychQuant/macdoc#324）— 以前略過，文件少了那項內容卻照樣寫出。新的錯誤是 `ScriptPipelineError.unknownOperations`，列出全部 `op_type`，不寫出檔案。`ScriptImporter.parse` 與匯出不變，未知操作仍原樣保留。
@@ -63,7 +63,7 @@ All notable changes to ooxml-swift will be documented in this file.
   - 主格式改從含可見字元的 run 裡選；只有空白或底線字元 `_` 的 run 不參與。整段都是這種 run 時照舊取最長的。
   - 值裡連續 3 個以上的半形空格、而且不在值的開頭時，另成一個 run，格式取範本裡最長的帶底線空白 run；範本沒有這種 run 時不拆。
   - 值和原文相同時照舊一個位元組都不動。op-level slot 的規則不變。
-- **腳本裡的跳脫字元緊鄰組合字元或 ZWJ 時，讀回的文字不再改變**（#285）。例如換行後接組合符號，以前讀回時換行會消失。
+- **腳本裡的跳脫字元緊鄰組合字元或 ZWJ 時，讀回的文字不再改變**（#285）。例如換行後接組合符號，以前讀回時換行會消失；文字以組合字元開頭時，匯出的腳本會匯不回來。
 - **`Paragraph` 寫法不支援時，錯誤訊息說出真正的原因**（PsychQuant/macdoc#324）。內容和 `Paragraph(id: …) {` 寫在同一行、或帶了 `id:`、`style:` 以外的引數時，以前一律回報缺少 `id:`。
 - **DocxForm：清理欄位所在的儲存格時，不再刪掉由樣式帶編號的空段落**（PsychQuant/macdoc#260）— `FormPlan.apply(toDocumentXML:stylesXML:)` 新增選填的 `stylesXML`：沿段落樣式的 `w:basedOn` 往上找，最近的 `w:numId` 不是 0 就保留那個段落。段落沒有指定樣式、或指定的樣式不存在時看預設段落樣式；段落自己的 `w:numPr` 優先。
   - **行為改變**：沒有給 `stylesXML`、或給的內容無法解析時，凡是指定了樣式的空段落都保留。封裝裡沒有 `word/styles.xml` 時請傳空的 `<w:styles>`。另新增 `DocxPackage.stylesPart`。

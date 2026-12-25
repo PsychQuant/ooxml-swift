@@ -56,8 +56,9 @@ final class MacdocRawSlotFormTests: XCTestCase {
                              file: StaticString = #filePath, line: UInt = #line) throws {
         let xml = Self.document(Self.paragraph(content))
         XCTAssertEqual(try fill(xml, after(label)), xml, "the default changes nothing", file: file, line: line)
-        XCTAssertEqual(try fill(xml, after(label), ["field": .text(value)]),
-                       Self.document(Self.paragraph(expected)), file: file, line: line)
+        let filled = try fill(xml, after(label), ["field": .text(value)])
+        XCTAssertEqual(filled, Self.document(Self.paragraph(expected)), file: file, line: line)
+        XCTAssertEqual(Data(filled.utf8), Data(Self.document(Self.paragraph(expected)).utf8), file: file, line: line)
     }
 
     func testEverythingUpToTheLabelKeepsItsBytes() throws {
@@ -111,6 +112,28 @@ final class MacdocRawSlotFormTests: XCTestCase {
                         becomes: label + Self.run("0912分機：", Self.red) + Self.run("    ", underline))
     }
 
+    /// After a label the value does not start the paragraph, so spaces at its
+    /// start are a blank and not an indent.
+    func testABlankRightAfterTheLabelStaysUnderlined() throws {
+        let underline = #"<w:rPr><w:u w:val="single"/></w:rPr>"#
+        let blank = "            "
+        try assertAfter("手機：", in: Self.run("手機：", Self.bold) + Self.run(blank, underline)
+                            + Self.run("電郵：", Self.bold) + Self.run("      ", underline),
+                        value: blank + "電郵：x",
+                        becomes: Self.run("手機：", Self.bold) + Self.run(blank, underline)
+                            + Self.run("電郵：x", Self.bold))
+    }
+
+    func testACommentReferenceBesideReplacedTextSurvives() throws {
+        let reference = #"<w:commentReference w:id="2"/>"#
+        let range = #"<w:commentRangeEnd w:id="2"/>"#
+        let label = #"<w:commentRangeStart w:id="2"/>"# + Self.run("中文：")
+        try assertAfter("中文：", in: label + range + "<w:r><w:t>舊</w:t>\(reference)</w:r>", value: "新",
+                        becomes: label + Self.run("新") + range + "<w:r>\(reference)</w:r>")
+        try assertAfter("中文：", in: "<w:r><w:t>中文：</w:t>\(reference)</w:r>", value: "新",
+                        becomes: "<w:r><w:t>中文：</w:t></w:r>" + Self.run("新") + "<w:r>\(reference)</w:r>")
+    }
+
     func testRangeMarkersAndCommentReferencesSurvive() throws {
         let start = #"<w:bookmarkStart w:id="1" w:name="b"/><w:commentRangeStart w:id="2"/>"#
         let end = #"<w:bookmarkEnd w:id="1"/>"#
@@ -134,6 +157,10 @@ final class MacdocRawSlotFormTests: XCTestCase {
             (#"<w:ins w:id="1" w:author="a">"# + Self.run("中文：") + "</w:ins>" + Self.run("舊"), "中文：", "tracked change"),
             ("<w:r><w:pict><w:txbxContent><w:p><w:r><w:t>中文：</w:t></w:r></w:p></w:txbxContent></w:pict></w:r>", "中文：", "text box"),
             (begin + Self.run("中文：舊") + end, "中文：", "inside a field"),
+            // The other half of the field is in another paragraph.
+            (Self.run("中文：舊") + end, "中文：", "inside a field"),
+            (Self.run("中文：舊") + begin, "中文：", "into another paragraph"),
+            ("<w:r><w:t><![CDATA[中文：舊]]></w:t></w:r>", "中文：", "CDATA"),
         ] {
             let message = reason {
                 _ = try ScriptExporter.exportSwift(log: log(Self.document(Self.paragraph(content))), slots: after(label))
@@ -141,6 +168,9 @@ final class MacdocRawSlotFormTests: XCTestCase {
             XCTAssertTrue(message.contains("slotDesignationFailure") && message.contains(mention),
                           "\(content): \(message)")
         }
+        // So is one after the end of a field from an earlier paragraph.
+        try assertAfter("：", in: end + Self.run("：舊"), value: "新",
+                        becomes: end + Self.run("：") + Self.run("新"))
         // Before or after a whole field is fine.
         let field = begin + Self.run("1") + end
         try assertAfter("：", in: field + Self.run("：舊"), value: "新",
@@ -432,8 +462,40 @@ final class MacdocRawSlotFormTests: XCTestCase {
 
     // MARK: - ooxml-swift #285
 
+    /// The same in a carried part, where a mark can also follow the `>` of a
+    /// tag and what is escaped.
+    func testCombiningMarksInACarriedPart() throws {
+        let marks = "\u{301}x&\u{301}<\u{301}>\u{301}"
+        let escaped = "\u{301}x&amp;\u{301}&lt;\u{301}&gt;\u{301}"
+        let xml = Self.document(Self.paragraph(Self.run(escaped)))
+        for slot in [SlotDesignation(name: "a", paraId: "AAAA1111"),
+                     SlotDesignation(name: "a", paraId: "AAAA1111", isList: true)] {
+            XCTAssertEqual(try fill(xml, [slot]), xml)
+        }
+        XCTAssertEqual(try fill(Self.document(Self.paragraph(Self.run("甲"))),
+                                [SlotDesignation(name: "a", paraId: "AAAA1111")], ["a": .text(marks)]), xml)
+        try assertAfter("\u{301}中文：", in: Self.run("\u{301}中文：\u{301}舊"), value: "新",
+                        becomes: Self.run("\u{301}中文：") + Self.run("新"))
+        // Canonically equivalent is not the same text.
+        try assertAfter("：", in: Self.run("：\u{F90A}"), value: "\u{91D1}",
+                        becomes: Self.run("：") + Self.run("\u{91D1}"))
+    }
+
+    func testAVeryLongArgumentIsRead() throws {
+        let text = String(repeating: "字\\", count: 200_000)
+        let xml = Self.document(Self.paragraph(Self.run("甲")))
+        for slot in [SlotDesignation(name: "a", paraId: "AAAA1111"),
+                     SlotDesignation(name: "a", paraId: "AAAA1111", isList: true)] {
+            let script = try ScriptExporter.exportSwift(log: log(xml), slots: [slot])
+                .replacingOccurrences(of: "\"甲\"", with: ScriptExporter.quote(text))
+            let filled = try XCTUnwrap(RawChannelSlotSurgery.documentCarryXML(log: ScriptImporter.parse(source: script)))
+            XCTAssertTrue(filled.contains(text))
+        }
+    }
+
     func testEveryStringSurvivesExportAndImport() throws {
-        for text in ["\n\u{301}x", "\t\u{200D}", "\u{0600}\"q", "\u{0600}\\", "\\\u{301}", "\"\u{FE0F}", "e\u{301}\r\n", "👩‍👩‍👧"] {
+        for text in ["\n\u{301}x", "\t\u{200D}", "\u{0600}\"q", "\u{0600}\\", "\\\u{301}", "\"\u{FE0F}", "e\u{301}\r\n", "👩‍👩‍👧",
+                     "\u{301}x", "\u{FF9E}", "\u{FE0F}a", "\u{200D}", "\u{0E33}", "\u{0903}", "x\u{0600}"] {
             var log = OperationLog()
             log.append(.appendParagraph(in: nil, paragraph: ParagraphPayload(text: text, paraId: "P1")), source: .swift)
             for script in [ScriptExporter.exportSwift(log: log),

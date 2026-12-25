@@ -1194,20 +1194,53 @@ public enum ScriptImporter {
     }
 
     /// Reads `name: "value"` or `name: ["value", …]`, with an optional comma
-    /// at the end; nil for any other line.
+    /// at the end; nil for any other line. Read by hand rather than with a
+    /// regular expression, whose stack a long value exhausts.
     private static func callSiteArgument(in line: String) -> (name: String, value: SlotValue)? {
-        let literal = #""(?:[^"\\]|\\.)*""#
-        if let m = match(line, #"^([a-z_][A-Za-z0-9_]*): "((?:[^"\\]|\\.)*)",?$"#) {
-            return (m[0], .text(unescape(m[1])))
+        guard let name = match(String(line.prefix(while: { $0 != ":" })), #"^([a-z_][A-Za-z0-9_]*)$"#)?[0]
+        else { return nil }
+        var rest = Substring(line).unicodeScalars.dropFirst(name.unicodeScalars.count)
+        func take(_ token: String) -> Bool {
+            guard rest.starts(with: token.unicodeScalars) else { return false }
+            rest = rest.dropFirst(token.unicodeScalars.count)
+            return true
         }
-        guard let m = match(line, #"^([a-z_][A-Za-z0-9_]*): \[ *((?:"# + literal + #"(?: *, *"# + literal
-                                + #")*)?) *\],?$"#),
-              let item = try? NSRegularExpression(pattern: literal) else { return nil }
-        let items = m[1] as NSString
-        return (m[0], .list(item.matches(in: m[1], range: NSRange(location: 0, length: items.length)).map {
-            unescape(items.substring(with: NSRange(location: $0.range.location + 1,
-                                                   length: $0.range.length - 2)))
-        }))
+        func skipSpaces() { rest = rest.drop { $0 == " " } }
+        func takeLiteral() -> String? {
+            guard take("\"") else { return nil }
+            var end = rest.startIndex
+            while end < rest.endIndex, rest[end] != "\"" {
+                if rest[end] == "\\" { end = rest.index(after: end) }
+                guard end < rest.endIndex else { return nil }
+                end = rest.index(after: end)
+            }
+            guard end < rest.endIndex else { return nil }
+            let text = unescape(String(rest[..<end]))
+            rest = rest[rest.index(after: end)...]
+            return text
+        }
+
+        guard take(": ") else { return nil }
+        let value: SlotValue
+        if take("[") {
+            var items: [String] = []
+            skipSpaces()
+            if !take("]") {
+                repeat {
+                    skipSpaces()
+                    guard let item = takeLiteral() else { return nil }
+                    items.append(item)
+                    skipSpaces()
+                } while take(",")
+                guard take("]") else { return nil }
+            }
+            value = .list(items)
+        } else {
+            guard let text = takeLiteral() else { return nil }
+            value = .text(text)
+        }
+        _ = take(",")
+        return rest.isEmpty ? (name, value) : nil
     }
 
     /// Refuses a supplied value for a slot that the script does not declare,
@@ -1530,7 +1563,7 @@ public enum ScriptImporter {
                    case .text(let value)? = bindings[name] {
                     applied.insert(pid)
                     let original = runs.map(\.text).joined()
-                    if value != original {
+                    if !SlotValue.isSame(value, original) {
                         try requireWritable(value, paraId: pid)
                         try requireNotOverwritten(pid, after: index)
                         // Carrier-run heuristic: the new text goes into the
@@ -1557,7 +1590,7 @@ public enum ScriptImporter {
                 if container == nil, let pid = payload.paraId, let name = opSlots[pid],
                    targetIndex[pid] == index, case .text(let value)? = bindings[name] {
                     applied.insert(pid)
-                    if value != payload.text {
+                    if !SlotValue.isSame(value, payload.text) {
                         try requireWritable(value, paraId: pid)
                         try requireNotOverwritten(pid, after: index)
                     }
@@ -1649,10 +1682,12 @@ public enum ScriptImporter {
         guard let re = try? NSRegularExpression(pattern: pattern) else { return nil }
         let range = NSRange(s.startIndex..., in: s)
         guard let m = re.firstMatch(in: s, range: range) else { return nil }
+        // By UTF-16 offset: a group that starts with a combining mark does not
+        // start on a Character of `s`, and has no `Range<String.Index>` (#285).
         var groups: [String] = []
         for i in 1..<m.numberOfRanges {
-            guard let r = Range(m.range(at: i), in: s) else { return nil }
-            groups.append(String(s[r]))
+            guard m.range(at: i).location != NSNotFound else { return nil }
+            groups.append((s as NSString).substring(with: m.range(at: i)))
         }
         return groups
     }

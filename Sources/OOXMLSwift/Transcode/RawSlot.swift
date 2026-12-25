@@ -77,8 +77,17 @@ extension RawChannelSlotSurgery {
         guard let own = children.firstIndex(where: { $0.range.lowerBound == element.range.lowerBound }) else {
             return .refused("the text \(quoted) ends inside a drawing or text box, which cannot be cut in two")
         }
-        guard openFields(in: content[..<last.end]) == 0 else {
-            return .refused("the text \(quoted) ends inside a field, which cannot be cut in two")
+        guard !content[element.content].contains("<") else {
+            return .refused("the text \(quoted) is written as CDATA or has a comment in it, which cannot be cut in two")
+        }
+        // A field may start or end in another paragraph. An `end` whose
+        // `begin` is not in this one before the label closes such a field and
+        // stays; one after the label, or a `begin` there without its `end`,
+        // would be lost.
+        let open = fields(in: content[..<last.end]).unclosed
+        let replacedFields = fields(in: content[last.end...])
+        guard open == 0, replacedFields == (0, 0) else {
+            return .refused("the text \(quoted) ends inside a field, or a field that starts after it goes on into another paragraph; a field cannot be cut in two")
         }
 
         let rest = text[(match + wanted.count)...]
@@ -113,7 +122,7 @@ extension RawChannelSlotSurgery {
             kept: kept, text: String(following),
             format: RunFormat(replaced)
                 ?? RunFormat(text: removingChildren(of: rPr, named: ["w:rPrChange"]), blank: nil),
-            markers: markers(in: after)))
+            markers: markers(in: String(content[last.end...]))))
     }
 
     /// Rebuilds the paragraph with what follows `label` replaced, or returns
@@ -126,35 +135,39 @@ extension RawChannelSlotSurgery {
         case .refused(let reason):
             throw TranscodeError.rawSlotExecutionFailure(name: slotName, reason: reason)
         case .found(let cut):
-            if cut.text == value { return nil }
+            if SlotValue.isSame(cut.text, value) { return nil }
             try requireWritable(value, slotName: slotName)
-            return openingTag + cut.kept + runs(for: value, format: cut.format) + cut.markers + "</w:p>"
+            return openingTag + cut.kept
+                + runs(for: value, format: cut.format, startsParagraph: false) + cut.markers + "</w:p>"
         }
     }
 
-    /// How many complex fields are open at the end of `content`.
-    private static func openFields(in content: Substring) -> Int {
+    /// How many complex fields `content` starts without ending, and ends
+    /// without starting.
+    private static func fields(in content: Substring) -> (unclosed: Int, unopened: Int) {
         let content = String(content)
-        var depth = 0
+        var (unclosed, unopened) = (0, 0)
         var i = content.startIndex
         while let open = content.range(of: "<w:fldChar", options: .literal, range: i..<content.endIndex),
               let tag = scanTag(in: content, from: open.lowerBound) {
             switch attributeValue(named: "w:fldCharType", inTag: content[tag.attrStart..<tag.gtIndex]) {
-            case "begin": depth += 1
-            case "end": depth -= 1
+            case "begin": unclosed += 1
+            case "end": if unclosed > 0 { unclosed -= 1 } else { unopened += 1 }
             default: break
             }
             i = tag.end
         }
-        return depth
+        return (unclosed, unopened)
     }
 
+    /// Whether a run holds a comment reference and no text.
     private static func isCommentReference(_ run: Substring) -> Bool {
         run.contains("<w:commentReference") && textElements(in: String(run)).isEmpty
     }
 
-    /// The range markers in `content`, at any depth, and the runs that hold a
-    /// comment reference, in document order.
+    /// The range markers in `content`, at any depth, and its comment
+    /// references, in document order. A reference keeps its run, or gets a
+    /// plain one when it shares its run with text that is replaced.
     private static func markers(in content: String) -> String {
         var out = ""
         var i = content.startIndex
@@ -162,10 +175,10 @@ extension RawChannelSlotSurgery {
             guard let tag = scanTag(in: content, from: lt) else { break }
             i = tag.end
             let name = tagName(in: content, from: content.index(after: lt))
-            guard name == "w:r" || isRangeMarker(name),
+            guard ["w:r", "w:commentReference"].contains(name) || isRangeMarker(name),
                   let span = elementSpan(name: String(name), openingAt: lt, in: content) else { continue }
             if name == "w:r", !isCommentReference(content[span]) { continue }
-            out += content[span]
+            out += name == "w:commentReference" ? "<w:r>\(content[span])</w:r>" : String(content[span])
             i = span.upperBound
         }
         return out
@@ -195,7 +208,7 @@ extension RawChannelSlotSurgery {
     static func expanded(span: ParagraphSpan, xml: String, slot: RawSlot, texts: [String],
                          paraIds: inout GeneratedParaIds) throws -> String? {
         let first = texts.first ?? ""
-        let sameText = paragraphText(in: span, xml: xml) == first
+        let sameText = SlotValue.isSame(paragraphText(in: span, xml: xml), first)
         if sameText, texts.count <= 1 { return nil }
         var paragraph = sameText
             ? String(xml[span.range])

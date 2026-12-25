@@ -73,7 +73,9 @@ final class MacdocSlotScriptTests: XCTestCase {
     func testAValueWithALineBreakOrTabIsRefused() throws {
         for (form, _, script) in try scripts() {
             for (value, what) in [("a\nb", "line break"), ("a\r\nb", "line break"),
-                                  ("a\rb", "line break"), ("a\tb", "tab"), ("a\n", "line break")] {
+                                  ("a\rb", "line break"), ("a\tb", "tab"), ("a\n", "line break"),
+                                  // What a manual line break is in text copied from Word.
+                                  ("a\u{0B}b", "U+B"), ("a\u{01}b", "U+1"), ("a\u{FFFE}b", "U+FFFE")] {
                 XCTAssertThrowsError(try execute(setting(value, in: script)), "\(form): \(value.debugDescription)") {
                     let message = String(describing: $0)
                     XCTAssertTrue(message.contains("field"), "\(form): \(message)")

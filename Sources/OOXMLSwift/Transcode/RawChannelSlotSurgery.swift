@@ -289,7 +289,7 @@ enum RawChannelSlotSurgery {
     ) throws -> String? {
         switch (slot.extent, value) {
         case (.paragraph, .text(let text)):
-            if paragraphText(in: span, xml: xml) == text { return nil }
+            if SlotValue.isSame(paragraphText(in: span, xml: xml), text) { return nil }
             return try substituted(span: span, xml: xml, value: text, slotName: slot.name)
         case (.after(let label), .text(let text)):
             return try substituted(span: span, xml: xml, after: label, value: text, slotName: slot.name)
@@ -318,37 +318,34 @@ enum RawChannelSlotSurgery {
     /// `</`): letters/digits/`:`/`_`/`-`/`.` per XML Name (ASCII subset —
     /// OOXML names are ASCII).
     static func tagName(in xml: String, from start: String.Index) -> Substring {
-        var j = start
-        while j < xml.endIndex {
-            let c = xml[j]
-            if c == " " || c == "\t" || c == "\n" || c == "\r" || c == ">" || c == "/" { break }
-            j = xml.index(after: j)
+        let end = xml.unicodeScalars[start...].firstIndex {
+            $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" || $0 == ">" || $0 == "/"
         }
-        return xml[start..<j]
+        return xml[start..<(end ?? xml.endIndex)]
     }
 
     /// Scans an opening tag starting at its `<`, quote-aware, so `>` inside a
     /// quoted attribute value never terminates the tag.
     static func scanTag(in xml: String, from lt: String.Index) -> TagScan? {
-        let nameStart = xml.index(after: lt)
-        let name = tagName(in: xml, from: nameStart)
-        var j = xml.index(nameStart, offsetBy: name.count, limitedBy: xml.endIndex) ?? xml.endIndex
-        let attrStart = j
-        var quote: Character? = nil
-        var lastNonQuoteChar: Character = " "
-        while j < xml.endIndex {
-            let c = xml[j]
+        // By scalar: the closing `>` before a text that starts with a combining
+        // mark is part of a Character with it.
+        let scalars = xml.unicodeScalars
+        let attrStart = tagName(in: xml, from: xml.index(after: lt)).endIndex
+        var j = attrStart
+        var quote: Unicode.Scalar? = nil
+        var lastUnquoted: Unicode.Scalar = " "
+        while j < scalars.endIndex {
+            let c = scalars[j]
             if let q = quote {
                 if c == q { quote = nil }
             } else if c == "\"" || c == "'" {
                 quote = c
             } else if c == ">" {
-                let selfClosing = lastNonQuoteChar == "/"
-                return TagScan(end: xml.index(after: j), gtIndex: j,
-                               attrStart: attrStart, selfClosing: selfClosing)
+                return TagScan(end: scalars.index(after: j), gtIndex: j,
+                               attrStart: attrStart, selfClosing: lastUnquoted == "/")
             }
-            if quote == nil { lastNonQuoteChar = c }
-            j = xml.index(after: j)
+            if quote == nil { lastUnquoted = c }
+            j = scalars.index(after: j)
         }
         return nil
     }
@@ -402,11 +399,11 @@ enum RawChannelSlotSurgery {
     }
 
     /// The runs that write `value` in `format`. Three or more U+0020 in a row
-    /// that do not start the value are a blank still to be filled in, and
+    /// that do not start the paragraph are a blank still to be filled in, and
     /// become a run of their own in the template's blank format (macdoc#343);
-    /// spaces at the start are an indent. Without a blank format the value is
-    /// one run.
-    static func runs(for value: String, format: RunFormat) -> String {
+    /// spaces at the start of the paragraph are an indent. Without a blank
+    /// format the value is one run.
+    static func runs(for value: String, format: RunFormat, startsParagraph: Bool = true) -> String {
         guard let blank = format.blank else { return runBlock(rPr: format.text, text: value) }
         var out = ""
         var text = ""
@@ -425,7 +422,7 @@ enum RawChannelSlotSurgery {
         func endSpaces() {
             guard spaces > 0 else { return }
             let run = String(repeating: " ", count: spaces)
-            if spaces >= 3, !(out.isEmpty && text.isEmpty) {
+            if spaces >= 3, !(startsParagraph && out.isEmpty && text.isEmpty) {
                 endText()
                 out += runBlock(rPr: blank, text: run)
             } else {
@@ -707,24 +704,22 @@ enum RawChannelSlotSurgery {
         if let problem = SlotValue.problem(in: value) {
             throw TranscodeError.rawSlotExecutionFailure(name: slotName, reason: problem)
         }
-        for scalar in value.unicodeScalars {
-            let v = scalar.value
-            let legal = (v >= 0x20 && v <= 0xD7FF)
-                || (v >= 0xE000 && v <= 0xFFFD)
-                || (v >= 0x10000 && v <= 0x10FFFF)
-            guard legal else {
-                throw TranscodeError.rawSlotExecutionFailure(
-                    name: slotName,
-                    reason: "value contains a character forbidden by XML 1.0 (U+\(String(v, radix: 16, uppercase: true)))")
-            }
-        }
     }
 
     /// Escapes text for text-node position.
     private static func escaped(_ text: String) -> String {
-        text.replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
+        // By scalar: one of these before a combining mark is part of a
+        // Character with it.
+        var out = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "&": out.append(contentsOf: "&amp;".unicodeScalars)
+            case "<": out.append(contentsOf: "&lt;".unicodeScalars)
+            case ">": out.append(contentsOf: "&gt;".unicodeScalars)
+            default: out.append(scalar)
+            }
+        }
+        return String(out)
     }
 
     /// Single-pass entity decoding: the five named entities plus numeric
