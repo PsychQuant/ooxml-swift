@@ -166,6 +166,20 @@ final class Issue286To288Tests: XCTestCase {
         ])
     }
 
+    /// Two elements carry an id, one goes, a third comes: the second is the
+    /// first now, not the one that was added.
+    func testAnIDThatWasSharedStaysOneToSearchFor() throws {
+        let box = #"<w:r><w:pict><w:txbxContent><w:p w14:paraId="0000000B"/></w:txbxContent></w:pict></w:r>"#
+        try assertSameAsOneByOne(#"<w:p w14:paraId="0000000A">"# + box + "</w:p>"
+            + #"<w:p w14:paraId="0000000B"><w:r><w:t>second</w:t></w:r></w:p><w:p w14:paraId="0000000C"/>"#, [
+            .setRuns(target: id("0000000C"), runs: [RunPayload(text: "c")]),
+            .setRuns(target: id("0000000C"), runs: [RunPayload(text: "c again")]),
+            .setRuns(target: id("0000000A"), runs: [RunPayload(text: "a")]),
+            .appendParagraph(in: nil, paragraph: ParagraphPayload(text: "third", paraId: "0000000B")),
+            .setRuns(target: id("0000000B"), runs: [RunPayload(text: "changed")]),
+        ])
+    }
+
     /// Replacing a paragraph's content takes the text box in it away.
     func testAnIDInReplacedContentIsNoLongerFound() throws {
         let box = #"<w:r><w:pict><w:txbxContent><w:p w14:paraId="0000000B"/></w:txbxContent></w:pict></w:r>"#
