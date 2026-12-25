@@ -182,10 +182,27 @@ final class Issue240RewriteLimitAndStagingNameTests: XCTestCase {
         for (limit, shown) in [(DocxPackage.maxTotalBytes, "512 MB"), (1_048_576, "1 MB"),
                                (1_572_864, "1536 KB"), (1024, "1 KB"),
                                (2999, "2999 個位元組"), (1_048_577, "1048577 個位元組"),
-                               // Nothing fits under a negative limit, as under 0.
+                               // A negative limit is read as 0.
                                (0, "0 個位元組"), (-1, "0 個位元組"), (Int64.min, "0 個位元組")] as [(Int64, String)] {
             XCTAssertEqual(DocxPackageError.tooLarge(limit: limit).description,
                            "封裝解壓後超過 \(shown)，拒絕處理", "\(limit)")
+        }
+    }
+
+    /// A package that extracts to nothing fits under 0, and a negative limit
+    /// is the same limit.
+    func testANegativeLimitIsReadAsZero() throws {
+        let dir = try tempDir()
+        let input = dir.appendingPathComponent("in.docx")
+        try DocxPackage.write([DocxPackage.Entry(path: DocxPackage.documentPart, data: Data())], to: input)
+        for limit in [0, -1, Int64.min] {
+            XCTAssertEqual(try DocxPackage.read(from: input, limit: limit).count, 1, "\(limit)")
+        }
+        try samplePackage(at: input)
+        for limit in [0, -1, Int64.min] {
+            XCTAssertThrowsError(try DocxPackage.read(from: input, limit: limit)) {
+                XCTAssertEqual($0 as? DocxPackageError, .tooLarge(limit: limit))
+            }
         }
     }
 
@@ -332,14 +349,23 @@ final class Issue240RewriteLimitAndStagingNameTests: XCTestCase {
         let dir = try tempDir()
         let input = dir.appendingPathComponent("in.docx")
         try samplePackage(at: input)
-        for folder in ["missing", "missing\u{FFFF}"] {
-            let output = dir.appendingPathComponent(folder).appendingPathComponent("o.docx")
-            XCTAssertThrowsError(try DocxPackage.rewriteDocument(input: input, output: output, force: false,
-                                                                 stagingPrefix: ".p-") { d, _ in d }) {
-                guard case .writeFailed(let detail)? = $0 as? DocxPackageError else { return XCTFail("\($0)") }
-                XCTAssertFalse(detail.contains("前綴"), detail)
-            }
+        let output = dir.appendingPathComponent("missing").appendingPathComponent("o.docx")
+        XCTAssertThrowsError(try DocxPackage.rewriteDocument(input: input, output: output, force: false,
+                                                             stagingPrefix: ".p-") { d, _ in d }) {
+            guard case .writeFailed(let detail)? = $0 as? DocxPackageError else { return XCTFail("\($0)") }
+            XCTAssertFalse(detail.contains("前綴"), detail)
         }
+    }
+
+    /// Only a refused name in an existing folder is about the prefix. The
+    /// codes are passed in: which filesystem returns EILSEQ, and when, varies.
+    func testOnlyARefusedNameInAnExistingFolderNamesThePrefix() {
+        func detail(_ code: Int32, folderExists: Bool) -> String {
+            DocxPackage.stagingFailure(code: code, prefix: ".a\u{FFFF}", folderExists: folderExists).description
+        }
+        XCTAssertTrue(detail(EILSEQ, folderExists: true).contains("前綴 .a\\u{FFFF}"))
+        XCTAssertFalse(detail(EILSEQ, folderExists: false).contains("前綴"))
+        XCTAssertFalse(detail(EACCES, folderExists: true).contains("前綴"))
     }
 
     /// Characters that only look like a separator stay inside one name.

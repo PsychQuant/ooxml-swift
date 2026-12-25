@@ -36,8 +36,8 @@ public enum DocxPackageError: Error, Equatable, CustomStringConvertible {
     }
 
     /// The limit in the largest unit that states it exactly: a caller may
-    /// choose one that is no whole number of megabytes (#240). A negative
-    /// limit admits what 0 admits, so it reads as 0.
+    /// choose one that is no whole number of megabytes (#240). `read` treats
+    /// a negative limit as 0, so it is shown as 0.
     private static func sizeText(_ limit: Int64) -> String {
         let bytes = max(0, limit)
         if bytes > 0, bytes % 1_048_576 == 0 { return "\(bytes / 1_048_576) MB" }
@@ -152,7 +152,7 @@ public enum DocxPackage {
             do {
                 _ = try archive.extract(entry, skipCRC32: false) { chunk in
                     actual += Int64(chunk.count)
-                    if actual > limit { throw DocxPackageError.tooLarge(limit: limit) }
+                    if actual > max(0, limit) { throw DocxPackageError.tooLarge(limit: limit) }
                     data.append(chunk)
                 }
             } catch let error as DocxPackageError {
@@ -268,6 +268,15 @@ public enum DocxPackage {
         }.joined()
     }
 
+    /// The error for a staging directory that could not be created. EILSEQ is
+    /// about a name; when the output's folder exists, that is the one name
+    /// added here, and the UUID in it is plain ASCII, so the prefix is named.
+    static func stagingFailure(code: Int32, prefix: String, folderExists: Bool) -> DocxPackageError {
+        let reason = String(cString: strerror(code))
+        guard code == EILSEQ, folderExists else { return .writeFailed(reason) }
+        return .writeFailed("檔案系統不接受暫存目錄前綴 \(visible(prefix))：\(reason)")
+    }
+
     /// Reads `input`, replaces `word/document.xml` with `transform`'s result,
     /// and writes the package to `output` atomically. Without `force` an
     /// existing output is refused before any work and again just before the
@@ -312,13 +321,8 @@ public enum DocxPackage {
         let staging = output.deletingLastPathComponent().appendingPathComponent(stagingName)
         guard mkdir(staging.path, 0o700) == 0 else {
             let code = errno
-            let reason = String(cString: strerror(code))
-            // EILSEQ is about a name. The output's folder exists, so it is
-            // about the one name added here; the UUID in it is plain ASCII.
-            if code == EILSEQ, pathExists(staging.deletingLastPathComponent().path) {
-                throw DocxPackageError.writeFailed("檔案系統不接受暫存目錄前綴 \(visible(stagingPrefix))：\(reason)")
-            }
-            throw DocxPackageError.writeFailed(reason)
+            throw stagingFailure(code: code, prefix: stagingPrefix,
+                                 folderExists: pathExists(staging.deletingLastPathComponent().path))
         }
         defer { try? fm.removeItem(at: staging) }
         let temp = staging.appendingPathComponent("out.docx")
