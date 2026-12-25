@@ -12,7 +12,7 @@ import ZIPFoundation
 /// emits a hard-coded ~400-byte template whenever `word/settings.xml` is dirty,
 /// discarding every child of the original `<w:settings>` (rsids, compat,
 /// mathPr, themeFontLang, footnotePr, …) AND omitting the very flags
-/// (`<w:trackChanges/>`, `<w:evenAndOddHeaders/>`) whose mutation APIs are the
+/// (`<w:trackRevisions/>`, `<w:evenAndOddHeaders/>`) whose mutation APIs are the
 /// only way settings.xml becomes dirty in the first place.
 ///
 /// Contract established here:
@@ -71,7 +71,7 @@ final class SettingsTreePreservationTests: XCTestCase {
 
     /// Builds a minimal .docx whose settings.xml carries the rich child set.
     /// - Parameter extraSettingsChildren: raw OOXML spliced *before* the rich
-    ///   children (e.g. `<w:trackChanges/>` for the disable-path fixtures).
+    ///   children (e.g. `<w:trackRevisions/>` for the disable-path fixtures).
     private func buildFixture(extraSettingsChildren: String = "") throws -> URL {
         let staging = FileManager.default.temporaryDirectory
             .appendingPathComponent("settings-tree-staging-\(UUID().uuidString)")
@@ -161,12 +161,12 @@ final class SettingsTreePreservationTests: XCTestCase {
 
     func testReaderPopulatesTypedFlagsFromSettingsTree() throws {
         let fixture = try buildFixture(
-            extraSettingsChildren: "<w:trackChanges/><w:evenAndOddHeaders/>")
+            extraSettingsChildren: "<w:trackRevisions/><w:evenAndOddHeaders/>")
         defer { try? FileManager.default.removeItem(at: fixture) }
         let doc = try DocxReader.read(from: fixture)
 
         XCTAssertTrue(doc.isTrackChangesEnabled(),
-                      "reader must populate trackChanges from settings tree")
+                      "reader must populate the track-changes flag from <w:trackRevisions/>")
         XCTAssertTrue(doc.evenAndOddHeaders,
                       "reader must populate evenAndOddHeaders from settings tree")
     }
@@ -189,36 +189,36 @@ final class SettingsTreePreservationTests: XCTestCase {
         doc.enableTrackChanges(author: "Tester")
 
         let xml = try savedSettingsXML(doc)
-        XCTAssertTrue(xml.contains("<w:trackChanges/>"),
-                      "enableTrackChanges must persist <w:trackChanges/> to settings.xml")
+        XCTAssertTrue(xml.contains("<w:trackRevisions/>"),
+                      "enableTrackChanges must persist <w:trackRevisions/> to settings.xml")
         assertRichChildrenPreserved(in: xml)
     }
 
     func testTrackChangesInsertedBeforeDefaultTabStop() throws {
-        // CT_Settings is an xsd:sequence: trackChanges precedes defaultTabStop.
+        // CT_Settings is an xsd:sequence: trackRevisions precedes defaultTabStop.
         let fixture = try buildFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
         var doc = try DocxReader.read(from: fixture)
         doc.enableTrackChanges(author: "Tester")
 
         let xml = try savedSettingsXML(doc)
-        guard let flagRange = xml.range(of: "<w:trackChanges/>"),
+        guard let flagRange = xml.range(of: "<w:trackRevisions/>"),
               let anchorRange = xml.range(of: "<w:defaultTabStop") else {
-            return XCTFail("expected both trackChanges and defaultTabStop in output")
+            return XCTFail("expected both trackRevisions and defaultTabStop in output")
         }
         XCTAssertLessThan(flagRange.lowerBound, anchorRange.lowerBound,
-                          "trackChanges must be inserted before defaultTabStop (CT_Settings order)")
+                          "trackRevisions must be inserted before defaultTabStop (CT_Settings order)")
     }
 
     func testDisableTrackChangesRemovesFlagPreservesChildren() throws {
-        let fixture = try buildFixture(extraSettingsChildren: "<w:trackChanges/>")
+        let fixture = try buildFixture(extraSettingsChildren: "<w:trackRevisions/>")
         defer { try? FileManager.default.removeItem(at: fixture) }
         var doc = try DocxReader.read(from: fixture)
         XCTAssertTrue(doc.isTrackChangesEnabled(), "fixture precondition")
         doc.disableTrackChanges()
 
         let xml = try savedSettingsXML(doc)
-        XCTAssertFalse(xml.contains("<w:trackChanges"),
+        XCTAssertFalse(xml.contains("<w:trackRevisions"),
                        "disableTrackChanges must remove the flag from settings.xml")
         assertRichChildrenPreserved(in: xml)
     }
@@ -255,14 +255,14 @@ final class SettingsTreePreservationTests: XCTestCase {
     func testTogglingEvenAndOddHeadersDoesNotDropWordAuthoredTrackChanges() throws {
         // Word (not Swift) enabled track changes; Swift only toggles headers.
         // Flag sync must not silently disable Word's revision tracking.
-        let fixture = try buildFixture(extraSettingsChildren: "<w:trackChanges/>")
+        let fixture = try buildFixture(extraSettingsChildren: "<w:trackRevisions/>")
         defer { try? FileManager.default.removeItem(at: fixture) }
         var doc = try DocxReader.read(from: fixture)
         doc.setEvenAndOddHeaders(true)
 
         let xml = try savedSettingsXML(doc)
-        XCTAssertTrue(xml.contains("<w:trackChanges/>"),
-                      "toggling evenAndOddHeaders must not drop Word-authored trackChanges")
+        XCTAssertTrue(xml.contains("<w:trackRevisions/>"),
+                      "toggling evenAndOddHeaders must not drop Word-authored trackRevisions")
         XCTAssertTrue(xml.contains("<w:evenAndOddHeaders/>"))
         assertRichChildrenPreserved(in: xml)
     }
@@ -276,8 +276,8 @@ final class SettingsTreePreservationTests: XCTestCase {
         doc.setEvenAndOddHeaders(true)
 
         let xml = try savedSettingsXML(doc)
-        XCTAssertTrue(xml.contains("<w:trackChanges/>"),
-                      "scratch-mode settings must include enabled trackChanges")
+        XCTAssertTrue(xml.contains("<w:trackRevisions/>"),
+                      "scratch-mode settings must include enabled trackRevisions")
         XCTAssertTrue(xml.contains("<w:evenAndOddHeaders/>"),
                       "scratch-mode settings must include enabled evenAndOddHeaders")
         // Template essentials still present.
@@ -287,7 +287,7 @@ final class SettingsTreePreservationTests: XCTestCase {
     // MARK: - No-mutation overlay path stays byte-preserving (regression guard)
 
     func testUntouchedSettingsRoundTripByteEqual() throws {
-        let fixture = try buildFixture(extraSettingsChildren: "<w:trackChanges/>")
+        let fixture = try buildFixture(extraSettingsChildren: "<w:trackRevisions/>")
         defer { try? FileManager.default.removeItem(at: fixture) }
 
         let inputArchive = try Archive(url: fixture, accessMode: .read)
