@@ -249,6 +249,46 @@ final class InlineFragmentTests: XCTestCase {
             ["a", " ", "<tab>", "  "])
     }
 
+    // MARK: - Blocks
+
+    func testParagraphWithoutAVisibleMarkIsJoinedWithTheNext() throws {
+        func link(_ text: String) -> String { #"<w:hyperlink w:anchor="x"><w:r><w:t>\#(text)</w:t></w:r></w:hyperlink>"# }
+        let deleted = #"<w:pPr><w:rPr><w:del w:id="1" w:author="A"/></w:rPr></w:pPr>"#
+        let children: [BodyChild] = try [
+            .paragraph(paragraph(deleted + link("a"))), .paragraph(paragraph(deleted + link("b"))),
+            .paragraph(paragraph(link("c"))), .paragraph(paragraph(link("d"))),
+        ]
+        let accepted = children.blocks(showing: .accepted)
+        XCTAssertEqual(accepted.map(\.index), [2, 3])
+        XCTAssertEqual(accepted.map { $0.inlineFragments().map(describe) }, [["a", "b", "c"], ["d"]])
+        XCTAssertEqual(accepted[0].inlineFragments().flatMap { $0.containers.map(\.index) }, [0, 1, 2])
+        XCTAssertEqual(accepted[0].child, children[2])
+        XCTAssertEqual(children.blocks(showing: .original).map(\.index), [0, 1, 2, 3])
+        XCTAssertEqual(children.blocks(showing: .all).map(\.index), [0, 1, 2, 3])
+    }
+
+    func testInsertedMarkIsJoinedInTheOriginalView() throws {
+        let inserted = #"<w:pPr><w:rPr><w:ins w:id="1" w:author="A"/></w:rPr></w:pPr>"#
+        let children: [BodyChild] = try [
+            .paragraph(paragraph(inserted + "<w:r><w:t>a</w:t></w:r>")), .paragraph(paragraph("<w:r><w:t>b</w:t></w:r>")),
+        ]
+        XCTAssertEqual(children.blocks(showing: .original).map { $0.inlineFragments().map(describe) }, [["a", "b"]])
+        XCTAssertEqual(children.blocks(showing: .accepted).map(\.index), [0, 1])
+    }
+
+    func testDeletedMarkWithoutAParagraphToJoin() throws {
+        let deleted = #"<w:pPr><w:rPr><w:del w:id="1" w:author="A"/></w:rPr></w:pPr>"#
+        let gone = #"<w:del w:id="2" w:author="A"><w:r><w:delText>a</w:delText></w:r></w:del>"#
+        let table = BodyChild.table(Table(rows: []))
+        let children: [BodyChild] = try [
+            .paragraph(paragraph(deleted + gone)), table,
+            .paragraph(paragraph(deleted + "<w:r><w:t>b</w:t></w:r>")), table,
+            .paragraph(paragraph(deleted + gone)),
+        ]
+        XCTAssertEqual(children.blocks(showing: .accepted).map(\.index), [1, 2, 3])
+        XCTAssertEqual(children.blocks(showing: .original).map(\.index), [0, 1, 2, 3, 4])
+    }
+
     // MARK: - Edited and API-built paragraphs
 
     func testEditMakesTheRecordedOrderVoid() throws {
