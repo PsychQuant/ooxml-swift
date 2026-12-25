@@ -10,6 +10,12 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
+- **XML 空白的判定改成逐 Unicode scalar，不再漏掉 CRLF**（#256、#257）。Swift 把 CR LF 當成一個 `Character`，它不等於 `" "`、`"\t"`、`"\n"`、`"\r"` 中的任何一個，逐 `Character` 比對這四個會漏掉它（與 #163 同一個成因）。新增內部的 `Character.isXMLWhitespace`（U+0020、U+0009、U+000A、U+000D，逐 scalar），下列三處改用它：
+  - `OperationReducer.setFragmentText`：`setRunFormatInRange` 拆開 run 之後，頭或尾是 CRLF 的片段現在也帶 `xml:space="preserve"`（#256）。頭尾改看第一個與最後一個 scalar，所以「空格加組合符號」開頭的片段也算。
+  - `WhitespaceOverlay`：`<w:t`、`<w:delText` 後面直接接 CRLF 時現在被認成標籤名稱的邊界。以前這個元素不被計數，同一個 part 裡它之後的保留空白序號都錯位一格（#257）。
+  - `BodySurgery.repairNamespaces`：開始標籤名稱後面是 CRLF 時，`xmlns:*` 宣告現在插在名稱後面。以前會越過 CRLF，插到後面第一個空格、`/` 或 `>` 的位置，那個位置可能在屬性值裡（#257）。
+  - #257 列的其餘各項都在 `RawChannelSlotSurgery.swift`，以 #163 的改動為前提，這一版沒有處理。
+
 - **腳本匯入時，slot 指示行寫錯或對不上就報錯，不再略過**（#95）：`ScriptImporter.parse(source:)` 以前遇到下列情況大多照常回傳結果，只是 slot 沒有套用；現在除另外註明的以外，都丟出 `TranscodeError.unsupportedSyntax`，附上行號與相關的 slot 名稱或 paraId。
   - 指示行本身：`// @slot` 少了名稱或 paraId（`// @slot-raw` 原本就會報錯）；兩行指示行綁到同一個 paraId（同一個 slot 名稱綁到不同段落仍然可以，每個段落都套用同一個值）；`// @` 開頭但不是 `op`、`slot`、`slot-raw` 的行。`// @` 這個前綴保留給指示行，讀不懂就拒絕，不再當成一般註解。只寫 `// @op`、後面沒有 JSON 的行改丟 `malformedRawOp`。這三個關鍵字前面的空格寫錯（`//@op`、`//  @slot`）也拒絕，以前會當成註解略過；`///` 與其他註解照舊略過。
   - 三處名稱要對得上：`makeDocument` 的每個參數都要有呼叫處的引數，並且要有 `// @slot`／`// @slot-raw` 指示行綁定它，或有段落內文引用它，否則報錯並寫出參數名；指示行寫的名稱、呼叫處的引數都必須是 `makeDocument` 的參數；參數或引數不可重複。
