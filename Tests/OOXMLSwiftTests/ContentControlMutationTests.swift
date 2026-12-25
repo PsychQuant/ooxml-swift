@@ -296,4 +296,55 @@ final class ContentControlMutationTests: XCTestCase {
             XCTAssertEqual(texts(try reopened(doc)).inner, [text])
         }
     }
+
+    func testRunsAsBlockLevelContentGetAParagraph() throws {
+        for (content, expected) in [("<w:r><w:t>RUN</w:t></w:r>", "RUN"), ("<!-- nothing -->", "")] {
+            var doc = makeDocWithBlockLevelSDTs()
+            try doc.replaceContentControlContent(id: 2, contentXML: content)
+            XCTAssertEqual(texts(try reopened(doc)).inner, [expected])
+        }
+    }
+
+    // MARK: - Controls in a paragraph hold runs (#301)
+
+    /// The `w:sdtContent` of the only control in the saved document.
+    private func savedContent(_ doc: WordDocument) throws -> String {
+        let paragraph = try XCTUnwrap(doc.getParagraphs().first)
+        let xml = paragraph.toXML()
+        _ = try reopened(doc)
+        let start = try XCTUnwrap(xml.range(of: "<w:sdtContent>")).upperBound
+        let end = try XCTUnwrap(xml.range(of: "</w:sdtContent>", options: .backwards)).lowerBound
+        return String(xml[start..<end])
+    }
+
+    func testControlsInAParagraphHoldNoParagraph() throws {
+        let run = { (text: String) in "<w:r><w:t xml:space=\"preserve\">\(text)</w:t></w:r>" }
+        XCTAssertEqual(try savedContent(makeDocWithPlainTextSDT(id: 1, tag: "t", text: "a & b ")), run("a &amp; b "))
+        XCTAssertEqual(try savedContent(makeDocWithPlainTextSDT(id: 1, tag: "t", text: "")), "<w:r><w:t></w:t></w:r>")
+
+        var doc = makeDocWithPlainTextSDT(id: 1, tag: "t", text: "old")
+        try doc.updateContentControl(id: 1, newText: "<new>")
+        XCTAssertEqual(try savedContent(doc), run("&lt;new&gt;"))
+
+        let bold = "<w:r><w:rPr><w:b/></w:rPr><w:t>one</w:t></w:r>"
+        try doc.replaceContentControlContent(
+            id: 1, contentXML: "<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr>\(bold)</w:p>\n<w:p>\(run("二"))</w:p>")
+        XCTAssertEqual(try savedContent(doc), bold + "<w:r><w:br/></w:r>" + run("二"))
+        try doc.replaceContentControlContent(id: 1, contentXML: bold)
+        XCTAssertEqual(try savedContent(doc), bold)
+    }
+
+    func testMathInAControlStaysMath() throws {
+        let math = "<m:oMath xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\"><m:r><m:t>x</m:t></m:r></m:oMath>"
+        XCTAssertEqual(try savedContent(makeDocWithPlainTextSDT(id: 1, tag: "t", text: math)), math)
+        XCTAssertEqual(try savedContent(makeDocWithPlainTextSDT(id: 1, tag: "t", text: "<x> & y")),
+                       "<w:r><w:t xml:space=\"preserve\">&lt;x&gt; &amp; y</w:t></w:r>")
+    }
+
+    func testAControlInsideAnotherHoldsNoParagraphEither() {
+        let inner = ContentControl(sdt: StructuredDocumentTag(id: 2, type: .plainText), content: "in")
+        var paragraph = Paragraph()
+        paragraph.contentControls = [ContentControl(sdt: StructuredDocumentTag(id: 1, type: .richText), content: "", children: [inner])]
+        XCTAssertFalse(paragraph.toXML().dropFirst(3).contains("<w:p>"), paragraph.toXML())
+    }
 }

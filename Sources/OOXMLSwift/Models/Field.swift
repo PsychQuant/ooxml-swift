@@ -1554,32 +1554,80 @@ public struct ContentControl: Equatable {
         )
     }
 
-    /// 產生內容控制項 XML
+    /// The control as a block of the body: text and nothing become a paragraph.
     public func toXML() -> String {
+        xml(content: { Self.isXML(content) ? content : "<w:p>\(Self.run(content))</w:p>" }, child: { $0.toXML() })
+    }
+
+    /// The control as part of a paragraph, where `w:sdtContent` holds runs and
+    /// never `w:p` (#301). Of paragraphs in `content` the runs are written.
+    func toInlineXML() -> String {
+        xml(content: { Self.isXML(content) ? SDTContentLevel.inline(content) : Self.run(content) },
+            child: { $0.toInlineXML() })
+    }
+
+    /// Whether `content` starts with an element that has a namespace prefix
+    /// (`w:`, `m:`, `mc:`); anything else is text.
+    private static func isXML(_ content: String) -> Bool {
+        content.range(of: #"^\s*<[A-Za-z][A-Za-z0-9]*:[A-Za-z]"#, options: .regularExpression) != nil
+    }
+
+    private static func run(_ text: String) -> String {
+        "<w:r><w:t\(text.isEmpty ? "" : " xml:space=\"preserve\"")>\(text.xmlEscaped(.text))</w:t></w:r>"
+    }
+
+    private func xml(content body: () -> String, child: (ContentControl) -> String) -> String {
         var xml = "<w:sdt>"
         xml += sdt.toSdtPrXML()
         xml += "<w:sdtContent>"
-        if content.hasPrefix("<w:") {
-            // 已經是 XML 格式
-            xml += content
-        } else if !content.isEmpty {
-            // 純文字，包裝成段落
-            xml += "<w:p><w:r><w:t>\(escapeXML(content))</w:t></w:r></w:p>"
-        } else if children.isEmpty {
-            // 空內容且無子項，插入空段落
-            xml += "<w:p><w:r><w:t></w:t></w:r></w:p>"
-        }
+        if !content.isEmpty || children.isEmpty { xml += body() }
         // 巢狀 SDT 依插入順序附加在 content 之後
-        for child in children {
-            xml += child.toXML()
-        }
+        for control in children { xml += child(control) }
         xml += "</w:sdtContent>"
         xml += "</w:sdt>"
         return xml
     }
+}
 
-    private func escapeXML(_ string: String) -> String {
-        return escapeXMLAttribute(string)
+/// Fits the content of a `w:sdt` to where the control stands (#301).
+enum SDTContentLevel {
+    private static let blocks: Set<String> = ["p", "tbl", "altChunk", "customXml", "sdt"]
+
+    /// `fragment` without its paragraphs: their content, a line break between
+    /// one and the next. A fragment that holds none, or does not parse, comes
+    /// back as it is.
+    static func inline(_ fragment: String) -> String {
+        guard let (elements, bytes) = topLevel(of: fragment), elements.contains(where: { isWord($0, "p") }) else {
+            return fragment
+        }
+        var out = Data()
+        var afterParagraph = false
+        for element in elements {
+            let isParagraph = isWord(element, "p")
+            if isParagraph, afterParagraph { out += Data("<w:r><w:br/></w:r>".utf8) }
+            afterParagraph = afterParagraph || isParagraph
+            for node in isParagraph ? element.children.filter({ !isWord($0, "pPr") }) : [element] {
+                if let range = node.sourceRange { out += bytes[range] }
+            }
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    /// `fragment` in a paragraph when none of its elements is a block.
+    static func block(_ fragment: String) -> String {
+        guard let (elements, _) = topLevel(of: fragment),
+              !elements.contains(where: { $0.prefix == "w" && blocks.contains($0.localName) }) else { return fragment }
+        return "<w:p>\(fragment)</w:p>"
+    }
+
+    private static func isWord(_ node: XmlNode, _ name: String) -> Bool {
+        node.kind == .element && node.prefix == "w" && node.localName == name
+    }
+
+    private static func topLevel(of fragment: String) -> (elements: [XmlNode], bytes: Data)? {
+        let bytes = Data("<x>\(fragment)</x>".utf8)
+        guard let root = try? XmlTreeReader.parse(bytes).root else { return nil }
+        return (root.children.filter { $0.kind == .element }, bytes)
     }
 }
 

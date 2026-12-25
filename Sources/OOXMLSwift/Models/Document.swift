@@ -5974,7 +5974,7 @@ extension WordDocument {
     ///   checkbox, group, repeatingSection).
     public mutating func updateContentControl(id: Int, newText: String) throws {
         let escaped = Self.escapeContentControlText(newText)
-        let newContent = "<w:p><w:r><w:t xml:space=\"preserve\">\(escaped)</w:t></w:r></w:p>"
+        let newContent = "<w:r><w:t xml:space=\"preserve\">\(escaped)</w:t></w:r>"
 
         let result = try mutateContentControl(id: id, blocks: [.paragraph(Paragraph(text: newText))]) { control in
             switch control.sdt.type {
@@ -6003,7 +6003,7 @@ extension WordDocument {
         // Text and nothing are read as `ContentControl.toXML()` reads them.
         let isXML = contentXML.unicodeScalars.first { !$0.isXMLWhitespace } == "<"
         let block: BodyChild = isXML
-            ? .rawBlockElement(RawElement(name: "sdtContent", xml: contentXML))
+            ? .rawBlockElement(RawElement(name: "sdtContent", xml: SDTContentLevel.block(contentXML)))
             : .paragraph(Paragraph(text: contentXML))
         let result = try mutateContentControl(id: id, blocks: [block]) { control in
             control.content = contentXML

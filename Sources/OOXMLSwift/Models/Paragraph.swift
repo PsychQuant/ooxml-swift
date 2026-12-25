@@ -856,7 +856,7 @@ extension Paragraph {
 
         // v0.15.0+ (#44 task 3.0): Content Controls as proper siblings of runs.
         for control in contentControls {
-            xml += control.toXML()
+            xml += control.toInlineXML()
         }
 
         // 超連結
@@ -1045,7 +1045,7 @@ extension Paragraph {
         // joins the sorted emit. Position-0 controls are API-built and stay on
         // the post-content legacy path below for backward-compatibility.
         for control in contentControls where (control.position ?? 0) > 0 {
-            positioned.append((control.position!, .xml(control.toXML())))
+            positioned.append((control.position!, .xml(control.toInlineXML())))
         }
 
         // Stable sort by position. Equal positions retain insertion order.
@@ -1121,7 +1121,7 @@ extension Paragraph {
         // list above at their source position; emitting them again would
         // duplicate the SDT in the output.
         for control in contentControls where (control.position ?? 0) == 0 {
-            xml += control.toXML()
+            xml += control.toInlineXML()
         }
         // v0.19.5+ (#56 R5-CONT P0 #6): symmetric post-content emit for
         // API-built (position == 0) runs / hyperlinks / fieldSimples /
