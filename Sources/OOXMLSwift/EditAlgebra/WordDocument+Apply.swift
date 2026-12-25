@@ -378,7 +378,8 @@ extension WordDocument {
             } else if case .setDocumentProlog = op {
                 // word-canonical-forms task 3.1: prolog lives in word/document.xml.
                 partPath = "word/document.xml"
-            } else if let target = ReplayIndex.contentTarget(of: op),
+            } else if !ownedParts.isEmpty,   // the first change copies the part, and the index is of no use
+                      let target = ReplayIndex.contentTarget(of: op),
                       let found = known.place(of: target, in: newTrees) {
                 partPath = found.part
                 place = found
@@ -407,13 +408,12 @@ extension WordDocument {
                     known.invalidate()
                     place = nil   // a node of the tree that was copied
                 }
-                let hadNestedIDs = place.map { ReplayIndex.hasNestedIDs($0.node) }
+                known.prepare(for: op, target: place?.node)
                 let bodyEnd = ReplayIndex.appendsToBody(op)
                     ? materialized.body.map { known.end(ofBody: $0) } : nil
                 try OperationReducer.apply(entry: entry, to: &materialized,
-                                           paragraph: place?.node, bodyEnd: bodyEnd)
-                known.update(after: op, part: partPath, tree: materialized,
-                             replaced: place?.node, hadNestedIDs: hadNestedIDs ?? true)
+                                           target: place?.node, bodyEnd: bodyEnd)
+                known.update(after: op, part: partPath, tree: materialized, target: place?.node)
                 newTrees[partPath] = materialized
                 touchedParts.insert(partPath)
                 freshParts.insert(partPath)
