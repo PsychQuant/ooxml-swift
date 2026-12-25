@@ -47,31 +47,52 @@ extension Array where Element == BodyChild {
     /// The children as they stand in `view`, in order.
     ///
     /// A paragraph whose mark is not part of the view is joined with the next
-    /// one. When something else follows, or nothing, there is no paragraph to
-    /// join: it is listed on its own, or left out if it has no content in
-    /// `view`.
+    /// one. Markers between the two, such as the end of a bookmark, are listed
+    /// before the joined paragraph. When something else follows, or nothing,
+    /// there is no paragraph to join: it is listed on its own, or left out if
+    /// it has no content in `view`.
     ///
     /// Content controls and tables are listed as they are; list their
     /// children separately. Tracked insertion and deletion of table rows is
     /// not applied.
     public func blocks(showing view: RevisionView) -> [BodyBlock] {
+        // Whether a paragraph follows, with nothing but markers before it.
+        var precedesParagraph = [Bool](repeating: false, count: count)
+        for index in indices.dropLast().reversed() {
+            switch self[index + 1] {
+            case .paragraph: precedesParagraph[index] = true
+            case let child where child.isMarker: precedesParagraph[index] = precedesParagraph[index + 1]
+            default: break
+            }
+        }
+
         var blocks: [BodyBlock] = []
         var joined: [Paragraph] = []
         for (index, child) in enumerated() {
-            let block = BodyBlock(index: index, child: child, joined: joined, view: view)
-            if case .paragraph(let paragraph) = child, !paragraph.isMarkVisible(in: view) {
-                if index + 1 < count, case .paragraph = self[index + 1] {
-                    joined.append(paragraph)
-                    continue
-                }
-                if block.inlineFragments().isEmpty {
-                    joined = []
-                    continue
-                }
+            guard case .paragraph(let paragraph) = child else {
+                // `joined` is only kept across markers.
+                blocks.append(BodyBlock(index: index, child: child, joined: [], view: view))
+                continue
             }
-            blocks.append(block)
+            let endsHere = paragraph.isMarkVisible(in: view)
+            if !endsHere, precedesParagraph[index] {
+                joined.append(paragraph)
+                continue
+            }
+            let block = BodyBlock(index: index, child: child, joined: joined, view: view)
             joined = []
+            if endsHere || !block.inlineFragments().isEmpty { blocks.append(block) }
         }
         return blocks
+    }
+}
+
+private extension BodyChild {
+    var isMarker: Bool {
+        switch self {
+        case .bookmarkMarker: return true
+        case .rawBlockElement(let element): return InlineFragmentReader.markers.contains(element.name)
+        case .paragraph, .table, .contentControl: return false
+        }
     }
 }

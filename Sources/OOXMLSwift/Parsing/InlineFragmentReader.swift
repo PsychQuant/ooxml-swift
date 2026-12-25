@@ -6,9 +6,9 @@ import Foundation
 /// in the writer's order, and raw XML, parsed on demand. Fields built from
 /// `w:fldChar` can span both, so their state lives in the walker.
 struct InlineFragmentReader {
-    /// Containers and revisions nested deeper than this are reported as
+    /// Elements and complex fields nested deeper than this are reported as
     /// `.unsupported` instead of being read, so a crafted file cannot
-    /// exhaust the stack.
+    /// exhaust the stack or the memory.
     private static let maximumDepth = 64
 
     private var fragments: [InlineFragment] = []
@@ -16,6 +16,9 @@ struct InlineFragmentReader {
     private var revisions: [InlineRevision] = []
     /// `index` of each open complex field, innermost last.
     private var openFields: [Int] = []
+    /// Fields opened inside the innermost of `openFields` and not read,
+    /// because there were `maximumDepth` already.
+    private var skippedFields = 0
     /// Instructions of complex fields by container `index`. They are complete
     /// only after the fragments inside the field were collected.
     private var instructions: [Int: String] = [:]
@@ -27,10 +30,12 @@ struct InlineFragmentReader {
     /// Annotation of the run being read, for its text.
     private var semantic: SemanticAnnotation?
 
+    private let view: RevisionView
     private let notes: RawInlineNotes?
     private let hyperlinkURLs: [String: String]
 
-    private init(_ paragraph: Paragraph) {
+    private init(_ paragraph: Paragraph, view: RevisionView) {
+        self.view = view
         notes = paragraph.rawInlineNotes
         var urls = paragraph.rawInlineNotes?.hyperlinkTargets ?? [:]
         for hyperlink in paragraph.hyperlinks {
@@ -39,8 +44,10 @@ struct InlineFragmentReader {
         hyperlinkURLs = urls
     }
 
-    static func fragments(of paragraph: Paragraph) -> [InlineFragment] {
-        var reader = InlineFragmentReader(paragraph)
+    /// All fragments, whether or not they are visible in `view`; it decides
+    /// which parts make up the instruction of a complex field.
+    static func fragments(of paragraph: Paragraph, view: RevisionView) -> [InlineFragment] {
+        var reader = InlineFragmentReader(paragraph, view: view)
         if paragraph.hasPageBreak { reader.append(.lineBreak(.page), nil) }
         if let node = paragraph.xmlNode {
             // Tree-backed: the tree is current and holds everything.
@@ -53,13 +60,18 @@ struct InlineFragmentReader {
 
     private mutating func finish() -> [InlineFragment] {
         guard !instructions.isEmpty else { return fragments }
+        // Neighbours mostly have the same containers; let them share the array.
+        var previous: (read: [InlineContainer], finished: [InlineContainer]) = ([], [])
         for fragment in fragments.indices {
-            for container in fragments[fragment].containers.indices {
-                let current = fragments[fragment].containers[container]
-                guard case .field(_, let part) = current.kind,
-                      let instruction = instructions[current.index] else { continue }
-                fragments[fragment].containers[container].kind = .field(instruction: instruction, part: part)
+            let read = fragments[fragment].containers
+            if read != previous.read {
+                previous = (read, read.map { container in
+                    guard case .field(_, let part) = container.kind,
+                          let instruction = instructions[container.index] else { return container }
+                    return InlineContainer(kind: .field(instruction: instruction, part: part), index: container.index)
+                })
             }
+            fragments[fragment].containers = previous.finished
         }
         return fragments
     }
@@ -270,17 +282,22 @@ struct InlineFragmentReader {
         for node in nodes { read(node, formatting) }
     }
 
-    /// Elements without content, see `Paragraph.inlineFragments()`.
-    private static let ignoredWordElements: Set<String> = [
-        "pPr", "rPr", "sdtPr", "sdtEndPr", "smartTagPr", "customXmlPr", "fldData",
+    /// Elements that mark a place or the end of a range, inside a paragraph
+    /// or between paragraphs.
+    static let markers: Set<String> = [
         "bookmarkStart", "bookmarkEnd", "commentRangeStart", "commentRangeEnd",
-        "permStart", "permEnd", "proofErr", "lastRenderedPageBreak",
+        "permStart", "permEnd", "proofErr",
         "moveFromRangeStart", "moveFromRangeEnd", "moveToRangeStart", "moveToRangeEnd",
         "customXmlInsRangeStart", "customXmlInsRangeEnd", "customXmlDelRangeStart", "customXmlDelRangeEnd",
         "customXmlMoveFromRangeStart", "customXmlMoveFromRangeEnd",
         "customXmlMoveToRangeStart", "customXmlMoveToRangeEnd",
-        "footnoteRef", "endnoteRef", "annotationRef", "separator", "continuationSeparator",
     ]
+
+    /// Elements without content, see `Paragraph.inlineFragments()`.
+    private static let ignoredWordElements = markers.union([
+        "pPr", "rPr", "sdtPr", "sdtEndPr", "smartTagPr", "customXmlPr", "fldData", "lastRenderedPageBreak",
+        "footnoteRef", "endnoteRef", "annotationRef", "separator", "continuationSeparator",
+    ])
 
     private mutating func read(_ node: InlineSourceNode, _ formatting: RunProperties?) {
         guard depth < Self.maximumDepth else {
@@ -365,12 +382,15 @@ struct InlineFragmentReader {
         case "commentReference":
             append(.reference(.comment, id: node.attribute("id").flatMap(Int.init)), formatting)
         case "fldChar":
-            readFieldCharacter(node.attribute("fldCharType"))
+            readFieldCharacter(node, formatting)
         case "instrText", "delInstrText":
-            if let field = openFields.last { instructions[field, default: ""] += node.text }
+            // An edited instruction has a deleted and an inserted part.
+            if let field = openFields.last, skippedFields == 0, view.shows(revisions) {
+                instructions[field, default: ""] += node.text
+            }
             append(.fieldCode(node.text), formatting)
         case "drawing":
-            if let drawing = try? DocxReader.parseDrawing(from: node.element, relationships: RelationshipsCollection()) {
+            if DocxReader.isPicture(node.element), let drawing = try? DocxReader.parseDrawing(from: node.element, relationships: RelationshipsCollection()) {
                 append(.drawing(drawing), formatting)
             } else {
                 append(.unsupported(name: node.name, xml: node.xml), formatting)
@@ -382,32 +402,43 @@ struct InlineFragmentReader {
 
     private mutating func readAlternateContent(_ node: InlineSourceNode, _ formatting: RunProperties?) {
         let branches = node.children.filter { $0.name == "Choice" } + node.children.filter { $0.name == "Fallback" }
+        // A branch that cannot be read completely is undone.
+        let start = fragments.count
+        let before = (containers, openFields, skippedFields, instructions, nextContainerIndex)
         for branch in branches {
-            var attempt = self
-            attempt.read(branch.children, formatting)
-            let isComplete = !attempt.fragments[fragments.count...].contains {
+            joinsText = false
+            read(branch.children, formatting)
+            let isComplete = !fragments[start...].contains {
                 if case .unsupported = $0.content { return true }
                 return false
             }
-            if isComplete {
-                self = attempt
-                return
-            }
+            if isComplete { return }
+            fragments.removeSubrange(start...)
+            (containers, openFields, skippedFields, instructions, nextContainerIndex) = before
         }
         append(.unsupported(name: node.name, xml: node.xml), formatting)
     }
 
-    private mutating func readFieldCharacter(_ type: String?) {
-        switch type {
+    private mutating func readFieldCharacter(_ node: InlineSourceNode, _ formatting: RunProperties?) {
+        switch node.attribute("fldCharType") {
         case "begin":
+            guard openFields.count < Self.maximumDepth else {
+                skippedFields += 1
+                append(.unsupported(name: node.name, xml: node.xml), formatting)
+                return
+            }
             openFields.append(nextContainerIndex)
             instructions[nextContainerIndex] = ""
             open(.field(instruction: "", part: .instruction))
         case "separate":
-            guard let field = openFields.last,
+            guard skippedFields == 0, let field = openFields.last,
                   let position = containers.firstIndex(where: { $0.index == field }) else { return }
             containers[position].kind = .field(instruction: "", part: .result)
         case "end":
+            guard skippedFields == 0 else {
+                skippedFields -= 1
+                return
+            }
             guard let field = openFields.popLast() else { return }
             containers.removeAll { $0.index == field }
         default:
