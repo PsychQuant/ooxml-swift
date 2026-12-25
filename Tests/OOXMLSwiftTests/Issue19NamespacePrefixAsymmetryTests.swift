@@ -8,7 +8,8 @@ import XCTest
 /// policy: a foreign-namespace `<x:rPr>` lookalike is silently dropped, not
 /// parsed as WordprocessingML run properties and not preserved as raw XML.
 /// Another prefix bound to the WordprocessingML namespace is not a lookalike;
-/// `RunPropertyOnOffTests` covers that case.
+/// `RunPropertyOnOffTests` covers that case for the on/off properties, the only
+/// typed ones read under another prefix (see the #19 note in `parseRun`).
 final class Issue19NamespacePrefixAsymmetryTests: XCTestCase {
 
     func testForeignNamespaceRPrLookalikeIsDocumentedSilentDrop() throws {
