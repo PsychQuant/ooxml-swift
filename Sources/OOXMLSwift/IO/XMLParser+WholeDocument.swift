@@ -21,3 +21,16 @@ extension XMLParser {
 #endif
     }
 }
+
+extension XMLDocument {
+    /// False when `xml` is not well-formed and this initializer would not say
+    /// so. On Linux `XMLDocument` repairs the input without a word: the `& ` of
+    /// `a & b` is gone from the result. On macOS it throws, so this is true.
+    static func reads(_ xml: String) -> Bool {
+#if canImport(FoundationXML)
+        return XMLParser(data: Data(xml.utf8)).parseWholeDocument()
+#else
+        return true
+#endif
+    }
+}
