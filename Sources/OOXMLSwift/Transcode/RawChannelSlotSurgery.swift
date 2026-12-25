@@ -8,7 +8,9 @@
 // `w14:paraId` inside the carried XML string, extracts its visible text (the
 // slot default), and — only when the substituted value differs from the
 // current text (identity shortcut) — replaces the paragraph's children with a
-// single run carrying the dominant text run's rPr. Everything outside the
+// single run carrying the dominant text run's rPr (a blank of three or more
+// spaces inside the value can become a run of its own, macdoc#343). Everything
+// outside the
 // designated paragraph stays byte-identical, so an all-default execution
 // reproduces the reference byte-equal and the existing Stage B acceptance
 // applies unchanged.
@@ -138,11 +140,13 @@ enum RawChannelSlotSurgery {
     /// Rebuilds the paragraph with its text replaced: the opening tag and the
     /// (depth-aware) `<w:pPr>` block are preserved verbatim, the remaining
     /// children are replaced by a single run carrying the dominant text run's
-    /// `<w:rPr>` and one `<w:t xml:space="preserve">` element. Values with
-    /// characters forbidden by XML 1.0 are refused.
+    /// `<w:rPr>` and one `<w:t xml:space="preserve">` element, or by several
+    /// runs when the value keeps an underlined blank (`runs(for:)`). Values
+    /// with a line break, a tab or a character forbidden by XML 1.0 are
+    /// refused.
     static func substituted(span: ParagraphSpan, xml: String,
                             value: String, slotName: String) throws -> String {
-        let escaped = try escapedTextValue(value, slotName: slotName)
+        try requireWritable(value, slotName: slotName)
         let fragment = String(xml[span.range])
         let openingTag: String
         if span.selfClosing {
@@ -152,7 +156,7 @@ enum RawChannelSlotSurgery {
                 tag.replaceSubrange(slash.lowerBound..<tag.endIndex, with: ">")
             }
             openingTag = tag
-            return openingTag + runBlock(rPr: "", escaped: escaped) + "</w:p>"
+            return openingTag + runBlock(rPr: "", text: value) + "</w:p>"
         }
         let contentOffset = xml.distance(from: span.range.lowerBound, to: span.contentStart)
         let tagEnd = fragment.index(fragment.startIndex, offsetBy: contentOffset)
@@ -162,9 +166,9 @@ enum RawChannelSlotSurgery {
         // A paragraph with no run at all (an official form's blank field)
         // takes the paragraph mark's rPr — what Word gives text typed into an
         // empty paragraph (macdoc#199). With runs, the dominant-run rule stands.
-        let rPr = dominantRunProperties(inContent: content)
-            ?? paragraphMarkRunProperties(pPr: pPr)
-        return openingTag + pPr + runBlock(rPr: rPr, escaped: escaped) + "</w:p>"
+        let format = RunFormat(textRuns(in: content))
+            ?? RunFormat(text: paragraphMarkRunProperties(pPr: pPr), blank: nil)
+        return openingTag + pPr + runs(for: value, format: format) + "</w:p>"
     }
 
     /// Rewrites the carried document.xml for each raw-channel slot. Import
@@ -364,8 +368,44 @@ enum RawChannelSlotSurgery {
 
     // MARK: - fragment internals (operate on a single paragraph's content)
 
-    private static func runBlock(rPr: String, escaped: String) -> String {
-        "<w:r>" + rPr + "<w:t xml:space=\"preserve\">" + escaped + "</w:t></w:r>"
+    private static func runBlock(rPr: String, text: String) -> String {
+        "<w:r>" + rPr + "<w:t xml:space=\"preserve\">" + escaped(text) + "</w:t></w:r>"
+    }
+
+    /// The runs that write `value` in `format`. Three or more U+0020 in a row
+    /// that do not start the value are a blank still to be filled in, and
+    /// become a run of their own in the template's blank format (macdoc#343);
+    /// spaces at the start are an indent. Without a blank format the value is
+    /// one run.
+    static func runs(for value: String, format: RunFormat) -> String {
+        guard let blank = format.blank else { return runBlock(rPr: format.text, text: value) }
+        var out = ""
+        var text = ""
+        // By Unicode scalar: a space followed by a combining mark is one
+        // Character that is not a space.
+        var spaces = 0
+        func endSpaces() {
+            guard spaces > 0 else { return }
+            let run = String(repeating: " ", count: spaces)
+            if spaces >= 3, !(out.isEmpty && text.isEmpty) {
+                if !text.isEmpty { out += runBlock(rPr: format.text, text: text) }
+                text = ""
+                out += runBlock(rPr: blank, text: run)
+            } else {
+                text += run
+            }
+            spaces = 0
+        }
+        for scalar in value.unicodeScalars {
+            if scalar == " " { spaces += 1; continue }
+            endSpaces()
+            text.unicodeScalars.append(scalar)
+        }
+        endSpaces()
+        // An empty value still writes its run, so the paragraph keeps the
+        // format for whoever types into it.
+        if !text.isEmpty || out.isEmpty { out += runBlock(rPr: format.text, text: text) }
+        return out
     }
 
     /// The leading properties block (`<w:pPr>…</w:pPr>`) of the paragraph
@@ -418,16 +458,69 @@ enum RawChannelSlotSurgery {
         return nil
     }
 
-    /// The `<w:rPr>…</w:rPr>` block of the run with the longest visible text
-    /// anywhere inside the paragraph content (ties: first). Runs nested in
-    /// inline wrappers (`w:hyperlink`, `w:sdt`, `w:fldSimple`) count — an
-    /// official form's only formatted run often lives there (verify round 2
-    /// N2). Span boundaries are depth-aware (`w:rPrChange` nests `w:rPr`).
-    /// Returns nil when the paragraph has no run at all, so the caller can tell
-    /// "no run" apart from "a run without rPr" (#199).
-    private static func dominantRunProperties(inContent content: String) -> String? {
-        var best = ""
-        var bestLength = -1
+    /// One run of a paragraph: where it is, its visible text and its
+    /// `<w:rPr>` block ("" when it has none).
+    struct TextRun {
+        let range: Range<String.Index>
+        let text: String
+        let rPr: String
+    }
+
+    /// The `<w:rPr>` blocks a substituted value is written with.
+    struct RunFormat {
+        /// For the value's text.
+        let text: String
+        /// For a blank left inside the value; nil when the template has no
+        /// underlined blank.
+        let blank: String?
+
+        init(text: String, blank: String?) {
+            self.text = text
+            self.blank = blank
+        }
+
+        /// Chosen from the replaced runs; nil when there are none, so the
+        /// caller can tell "no run" apart from "a run without rPr" (#199).
+        ///
+        /// The text takes the format of the run with the longest text (ties:
+        /// first) among the runs with something visible in them. An official
+        /// form marks the place to fill in with a long run of underlined
+        /// spaces, or of `_`: its underline is the look of the blank, not of
+        /// the label beside it (macdoc#343). When every run is such a blank
+        /// the longest one is used, and nothing is set apart from it.
+        init?(_ runs: [TextRun]) {
+            guard let longest = Self.longest(runs) else { return nil }
+            guard let visible = Self.longest(runs.filter { !Self.isBlank($0.text) }) else {
+                self.init(text: longest.rPr, blank: nil)
+                return
+            }
+            let underlined = runs.filter {
+                !$0.text.isEmpty && $0.text.allSatisfy(\.isWhitespace)
+                    && RawChannelSlotSurgery.hasUnderline(rPr: $0.rPr)
+            }
+            self.init(text: visible.rPr, blank: Self.longest(underlined)?.rPr)
+        }
+
+        private static func longest(_ runs: [TextRun]) -> TextRun? {
+            // `max(by:)` returns the last of equal elements; ties go to the first.
+            runs.reduce(nil) { best, run in
+                guard let best, run.text.count <= best.text.count else { return run }
+                return best
+            }
+        }
+
+        private static func isBlank(_ text: String) -> Bool {
+            text.allSatisfy { $0.isWhitespace || $0 == "_" }
+        }
+    }
+
+    /// Every run anywhere inside the paragraph content, in document order.
+    /// Runs nested in inline wrappers (`w:hyperlink`, `w:sdt`, `w:fldSimple`)
+    /// count — an official form's only formatted run often lives there (verify
+    /// round 2 N2). Span boundaries are depth-aware (`w:rPrChange` nests
+    /// `w:rPr`).
+    static func textRuns(in content: String) -> [TextRun] {
+        var found: [TextRun] = []
         var i = content.startIndex
         while i < content.endIndex, let open = content.range(of: "<w:r", range: i..<content.endIndex) {
             i = open.upperBound
@@ -437,25 +530,56 @@ enum RawChannelSlotSurgery {
             guard let tag = scanTag(in: content, from: open.lowerBound) else { break }
             if tag.selfClosing { i = tag.end; continue }
             guard let runSpan = elementSpan(name: "w:r", openingAt: open.lowerBound, in: content) else { break }
-            let run = String(content[runSpan])
-            let textLength = collectTextElements(in: run).count
-            if textLength > bestLength {
-                bestLength = textLength
-                best = ""
-                var k = tag.end
-                while k < runSpan.upperBound, isXMLWhitespace(content[k]) {
-                    k = content.index(after: k)
-                }
-                if content[k...].hasPrefix("<w:rPr") {
-                    if let rPrSpan = elementSpan(name: "w:rPr", openingAt: k, in: content),
-                       rPrSpan.upperBound <= runSpan.upperBound {
-                        best = String(content[rPrSpan])
-                    }
-                }
+            var rPr = ""
+            var k = tag.end
+            while k < runSpan.upperBound, isXMLWhitespace(content[k]) {
+                k = content.index(after: k)
             }
+            if content[k...].hasPrefix("<w:rPr"),
+               let rPrSpan = elementSpan(name: "w:rPr", openingAt: k, in: content),
+               rPrSpan.upperBound <= runSpan.upperBound {
+                rPr = String(content[rPrSpan])
+            }
+            found.append(TextRun(range: runSpan,
+                                 text: collectTextElements(in: String(content[runSpan])),
+                                 rPr: rPr))
             i = runSpan.upperBound
         }
-        return bestLength < 0 ? nil : best
+        return found
+    }
+
+    /// Whether an `<w:rPr>` block underlines its run: a `w:u` of its own with
+    /// a value other than `none`. One inside `w:rPrChange` is the run's former
+    /// formatting.
+    private static func hasUnderline(rPr: String) -> Bool {
+        childElements(of: rPr).contains { child in
+            guard child.name == "w:u",
+                  let tag = scanTag(in: rPr, from: child.range.lowerBound),
+                  let value = attributeValue(named: "w:val", inTag: rPr[tag.attrStart..<tag.gtIndex])
+            else { return false }
+            return value != "none"
+        }
+    }
+
+    /// The direct child elements of the element that starts `fragment`, in
+    /// document order.
+    private static func childElements(
+        of fragment: String
+    ) -> [(name: String, range: Range<String.Index>)] {
+        guard !fragment.isEmpty, let outer = scanTag(in: fragment, from: fragment.startIndex),
+              !outer.selfClosing else { return [] }
+        var children: [(name: String, range: Range<String.Index>)] = []
+        var i = outer.end
+        while i < fragment.endIndex, let lt = fragment[i...].firstIndex(of: "<") {
+            if fragment[lt...].hasPrefix("<!--") { i = skipPast("-->", from: lt, in: fragment); continue }
+            let after = fragment.index(after: lt)
+            guard after < fragment.endIndex, fragment[after] != "/" else { break }   // the closing tag
+            let name = String(tagName(in: fragment, from: after))
+            guard let span = elementSpan(name: name, openingAt: lt, in: fragment) else { break }
+            children.append((name, span))
+            i = span.upperBound
+        }
+        return children
     }
 
     /// The paragraph mark's run properties (`<w:pPr><w:rPr>`) as a run's
@@ -464,28 +588,15 @@ enum RawChannelSlotSurgery {
     /// formatting history — none of them describe a run, and the run-level
     /// schema does not allow the first four, so they are dropped.
     private static func paragraphMarkRunProperties(pPr: String) -> String {
-        // Only a direct child of the outer `w:pPr` is the mark's rPr; walk the
-        // children one element at a time so a nested snapshot (e.g. inside a
-        // non-conforming `w:pPrChange`) can never be picked up by mistake.
-        guard !pPr.isEmpty, let outer = scanTag(in: pPr, from: pPr.startIndex), !outer.selfClosing else { return "" }
-        var i = outer.end
-        while i < pPr.endIndex, let lt = pPr[i...].firstIndex(of: "<") {
-            let after = pPr.index(after: lt)
-            guard after < pPr.endIndex, pPr[after] != "/" else { return "" }   // reached </w:pPr>
-            if pPr[lt...].hasPrefix("<!--") { i = skipPast("-->", from: lt, in: pPr); continue }
-            let name = String(tagName(in: pPr, from: after))
-            guard let span = elementSpan(name: name, openingAt: lt, in: pPr) else { return "" }
-            if name == "w:rPr" {
-                var rPr = String(pPr[span])
-                if rPr.hasSuffix("/>") { return "" }   // `<w:rPr/>`: nothing to inherit
-                for element in ["w:ins", "w:del", "w:moveFrom", "w:moveTo", "w:rPrChange"] {
-                    rPr = removingElements(named: element, from: rPr)
-                }
-                return rPr == "<w:rPr></w:rPr>" ? "" : rPr
-            }
-            i = span.upperBound
+        // Only a direct child of the outer `w:pPr` is the mark's rPr: a nested
+        // snapshot (e.g. inside a non-conforming `w:pPrChange`) is not.
+        guard let mark = childElements(of: pPr).first(where: { $0.name == "w:rPr" }) else { return "" }
+        var rPr = String(pPr[mark.range])
+        if rPr.hasSuffix("/>") { return "" }   // `<w:rPr/>`: nothing to inherit
+        for element in ["w:ins", "w:del", "w:moveFrom", "w:moveTo", "w:rPrChange"] {
+            rPr = removingElements(named: element, from: rPr)
         }
-        return ""
+        return rPr == "<w:rPr></w:rPr>" ? "" : rPr
     }
 
     /// Every `<name …/>` or `<name …>…</name>` element removed from `xml`
@@ -531,14 +642,16 @@ enum RawChannelSlotSurgery {
 
     // MARK: - escaping
 
-    /// Escapes a slot value for text-node position, refusing characters
-    /// forbidden by XML 1.0 (they cannot be represented in a well-formed
-    /// part, even escaped).
-    private static func escapedTextValue(_ value: String, slotName: String) throws -> String {
+    /// Refuses a slot value that one paragraph's text cannot hold: a line
+    /// break or a tab (macdoc#325), and the characters XML 1.0 forbids (they
+    /// cannot be represented in a well-formed part, even escaped).
+    static func requireWritable(_ value: String, slotName: String) throws {
+        if let problem = SlotValue.problem(in: value) {
+            throw TranscodeError.rawSlotExecutionFailure(name: slotName, reason: problem)
+        }
         for scalar in value.unicodeScalars {
             let v = scalar.value
-            let legal = v == 0x9 || v == 0xA || v == 0xD
-                || (v >= 0x20 && v <= 0xD7FF)
+            let legal = (v >= 0x20 && v <= 0xD7FF)
                 || (v >= 0xE000 && v <= 0xFFFD)
                 || (v >= 0x10000 && v <= 0x10FFFF)
             guard legal else {
@@ -547,7 +660,11 @@ enum RawChannelSlotSurgery {
                     reason: "value contains a character forbidden by XML 1.0 (U+\(String(v, radix: 16, uppercase: true)))")
             }
         }
-        return value.replacingOccurrences(of: "&", with: "&amp;")
+    }
+
+    /// Escapes text for text-node position.
+    private static func escaped(_ text: String) -> String {
+        text.replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
     }

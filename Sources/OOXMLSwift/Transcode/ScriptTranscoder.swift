@@ -318,13 +318,16 @@ public enum ScriptExporter {
     /// spelling, and the block's text to be what the paragraph ends up with: a
     /// later `setRuns` replaces it, so the slot has to go there instead
     /// (#95). The DSL itself writes that pair for text that needs
-    /// `xml:space="preserve"` (#259). Everything else uses a `// @slot`
-    /// directive.
+    /// `xml:space="preserve"` (#259). Nor may the text hold a line break or a
+    /// tab: the importer refuses those in a value it reads in a block, where
+    /// it cannot tell the paragraph's own text from a new one (macdoc#325).
+    /// Everything else uses a `// @slot` directive.
     private static func isScriptTextSlot(_ entry: LogEntry, paraId: String,
                                          overwrites: SlotTextOverwrites) -> Bool {
         guard entry.source == .swift, !paraId.isEmpty,
               case .appendParagraph(_, let payload) = entry.op,
-              paragraphBlock(payload: payload, paraId: paraId, indent: 8) != nil
+              paragraphBlock(payload: payload, paraId: paraId, indent: 8) != nil,
+              SlotValue.problem(in: payload.text) == nil
         else { return false }
         return overwrites.lastSetRuns(paraId: paraId) == nil
     }
@@ -645,6 +648,16 @@ public enum ScriptImporter {
         try parseWithOrigins(source: source).log
     }
 
+    /// `parse(source:)` with slot values supplied by the caller (macdoc#328).
+    /// A value in `slotValues` replaces the script's own call-site argument of
+    /// that name and is held to the same rules; every other slot keeps the
+    /// script's value. A name the script does not declare throws
+    /// `ScriptPipelineError.unknownSlotNames`.
+    public static func parse(source: String,
+                             slotValues: [String: String]) throws -> OperationLog {
+        try parseWithOrigins(source: source, slotValues: slotValues).log
+    }
+
     /// Where a log entry came from in the script source (#261). Lets a
     /// caller that replays the log name the script line of a failing
     /// operation.
@@ -663,7 +676,7 @@ public enum ScriptImporter {
     /// gets the right line for each entry. The slot passes at the end rebuild
     /// the log entry for entry and in order, so positions survive them.
     static func parseWithOrigins(
-        source: String
+        source: String, slotValues: [String: String] = [:]
     ) throws -> (log: OperationLog, origins: [OpOrigin]) {
         var log = OperationLog()
         var scopeStack: [Scope] = [.top]
@@ -688,6 +701,7 @@ public enum ScriptImporter {
         // by `func makeDocument(…)` and their call-site argument values.
         var slotNames: Set<String> = []
         let slotBindings = collectSlotBindings(source: source)
+            .merging(slotValues) { _, supplied in supplied }
         // Slot directives. Op-level slots (task 3.2b): `// @slot <name>
         // <paraId>` names the paragraph whose text-bearing op is substituted
         // after the log is built. Raw-channel slots (raw-channel-slot-support,
@@ -890,6 +904,18 @@ public enum ScriptImporter {
                         line: lineNo, column: column,
                         reason: "raw-string style is rejected — style references require a typed WordStyle value (`style: .heading1`)")
                 }
+                // The line has an `id:`; say what is actually wrong with it
+                // (macdoc#324).
+                if match(line, #"^Paragraph\(id: "(?:[^"\\]|\\.)*"(?:, style: \.[A-Za-z_][A-Za-z0-9_]*)?\) \{.*\}$"#) != nil {
+                    throw TranscodeError.unsupportedSyntax(
+                        line: lineNo, column: column,
+                        reason: "the body of a Paragraph cannot share its line: put the content, and the closing `}`, on lines of their own")
+                }
+                if line.hasPrefix("Paragraph(id: \"") {
+                    throw TranscodeError.unsupportedSyntax(
+                        line: lineNo, column: column,
+                        reason: "unsupported Paragraph form — write `Paragraph(id: \"…\") {` or `Paragraph(id: \"…\", style: .name) {`; no other argument is accepted (canonical subset)")
+                }
                 throw TranscodeError.unsupportedSyntax(
                     line: lineNo, column: column,
                     reason: "Paragraph requires an explicit `id:` argument (mandatory explicit identifiers)")
@@ -927,6 +953,11 @@ public enum ScriptImporter {
                             line: lineNo, column: column,
                             reason: "slot `\(line)` has no call-site argument value")
                     }
+                    if let problem = SlotValue.problem(in: value) {
+                        throw TranscodeError.unsupportedSyntax(
+                            line: lineNo, column: column,
+                            reason: "slot `\(line)`: \(problem)")
+                    }
                     paragraph!.textParts.append(value)
                     paragraph!.slotReferences.append(
                         SlotMention(name: line, line: lineNo, column: column))
@@ -947,6 +978,11 @@ public enum ScriptImporter {
         guard scopeStack == [.top] else {
             throw TranscodeError.unsupportedSyntax(
                 line: lines.count, column: 1, reason: "unterminated block at end of source")
+        }
+
+        let unknownNames = Set(slotValues.keys).subtracting(slotNames)
+        guard unknownNames.isEmpty else {
+            throw ScriptPipelineError.unknownSlotNames(unknownNames.sorted())
         }
 
         // Directives, signature and call site must name the same slots
@@ -1207,6 +1243,13 @@ public enum ScriptImporter {
         overwrites: SlotTextOverwrites
     ) throws -> OperationLog {
         let opSlots = directives.reduce(into: [String: String]()) { $0[$1.paraId] = $1.name }
+        func requireWritable(_ value: String, paraId: String) throws {
+            guard let problem = SlotValue.problem(in: value),
+                  let directive = directives.first(where: { $0.paraId == paraId }) else { return }
+            throw TranscodeError.unsupportedSyntax(
+                line: directive.line, column: 1,
+                reason: "slot `\(directive.name)`: \(problem)")
+        }
         func requireNotOverwritten(_ paraId: String, after index: Int) throws {
             guard let later = overwrites.first(after: index, paraId: paraId),
                   let directive = directives.first(where: { $0.paraId == paraId }) else { return }
@@ -1243,6 +1286,7 @@ public enum ScriptImporter {
                     applied.insert(pid)
                     let original = runs.map(\.text).joined()
                     if value != original {
+                        try requireWritable(value, paraId: pid)
                         try requireNotOverwritten(pid, after: index)
                         // Carrier-run heuristic: the new text goes into the
                         // first run whose text is not all (Unicode) whitespace,
@@ -1269,6 +1313,7 @@ public enum ScriptImporter {
                    targetIndex[pid] == index, let value = bindings[name] {
                     applied.insert(pid)
                     if value != payload.text {
+                        try requireWritable(value, paraId: pid)
                         try requireNotOverwritten(pid, after: index)
                     }
                     var p = payload

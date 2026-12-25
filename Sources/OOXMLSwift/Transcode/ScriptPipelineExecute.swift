@@ -30,6 +30,12 @@ public enum ScriptPipelineError: LocalizedError {
     case fileNotFound(String)
     case outputExists(String)
     case outputIsDirectory(String)
+    /// `slotValues` names slots the script does not declare: all of them,
+    /// sorted (macdoc#328).
+    case unknownSlotNames([String])
+    /// The script has operations this version cannot carry out: their
+    /// `op_type`s, in script order, each once (macdoc#324).
+    case unknownOperations([String])
 
     public var errorDescription: String? {
         switch self {
@@ -45,7 +51,18 @@ public enum ScriptPipelineError: LocalizedError {
             // old message called this an existing 檔案, which steered the
             // operator into passing the very flag that destroyed the tree.
             return "輸出路徑是一個目錄，不是檔案: \(path)"
+        case .unknownSlotNames(let names):
+            return "腳本沒有宣告這些 slot: \(Self.list(names))"
+        case .unknownOperations(let types):
+            return "腳本含有不支援的操作（op_type）: \(Self.list(types))"
         }
+    }
+}
+
+extension ScriptPipelineError {
+    /// Both lists come from a file, so each name is escaped and shortened.
+    private static func list(_ names: [String]) -> String {
+        names.map { ZipHelper.displayName($0) }.joined(separator: "、")
     }
 }
 
@@ -114,12 +131,22 @@ func describingScriptOperations(
 ///   than destructive. Note that supplying one path as both `outputPath` and
 ///   `verifyAgainst` necessarily targets an existing file and therefore
 ///   requires this to be set.
+/// - Parameter slotValues: values for the script's slots, by name. Each one
+///   replaces the script's own call-site argument and is held to the same
+///   rules; slots not named keep the script's value. A name the script does
+///   not declare throws `ScriptPipelineError.unknownSlotNames`.
+///
+/// An operation whose `op_type` this version does not know throws
+/// `ScriptPipelineError.unknownOperations`: the replay would skip it, and the
+/// document would lack whatever it was meant to add without anyone being told
+/// (macdoc#324).
 public func scriptPipelineExecute(
     scriptPath: String,
     outputPath: String,
     verifyAgainst: String? = nil,
     overwrite: Bool = false,
-    formattingProfile: DocumentFormattingProfile? = nil
+    formattingProfile: DocumentFormattingProfile? = nil,
+    slotValues: [String: String] = [:]
 ) throws -> ScriptExecuteResult {
     let fm = FileManager.default
     let scriptURL = URL(fileURLWithPath: scriptPath)
@@ -153,7 +180,16 @@ public func scriptPipelineExecute(
     }
 
     let source = try String(contentsOf: scriptURL, encoding: .utf8)
-    let (log, origins) = try ScriptImporter.parseWithOrigins(source: source)
+    let (log, origins) = try ScriptImporter.parseWithOrigins(source: source, slotValues: slotValues)
+    var unknownOperations: [String] = []
+    for entry in log.entries {
+        if case .unknown(let opType, _) = entry.op, !unknownOperations.contains(opType) {
+            unknownOperations.append(opType)
+        }
+    }
+    guard unknownOperations.isEmpty else {
+        throw ScriptPipelineError.unknownOperations(unknownOperations)
+    }
 
     // Pin the reference BEFORE any write (see ordering contract above).
     var reference: [String: Data]?
