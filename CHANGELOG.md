@@ -8,14 +8,6 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ## [Unreleased]
 
-### Fixed
-
-- **XML 空白的判定改成逐 Unicode scalar，不再漏掉 CRLF**（#256、#257）。Swift 把 CR LF 當成一個 `Character`，它不等於 `" "`、`"\t"`、`"\n"`、`"\r"` 中的任何一個，逐 `Character` 比對這四個會漏掉它（與 #163 同一個成因）。新增內部的 `Character.isXMLWhitespace`（U+0020、U+0009、U+000A、U+000D，逐 scalar），下列三處改用它：
-  - `OperationReducer.setFragmentText`：`setRunFormatInRange` 拆開 run 之後，頭或尾是 CRLF 的片段現在也帶 `xml:space="preserve"`（#256）。頭尾改看第一個與最後一個 scalar，所以「空格加組合符號」開頭的片段也算。
-  - `WhitespaceOverlay`：`<w:t`、`<w:delText` 後面直接接 CRLF 時現在被認成標籤名稱的邊界。以前這個元素不被計數，同一個 part 裡它之後的保留空白序號都錯位一格（#257）。
-  - `BodySurgery.repairNamespaces`：開始標籤名稱後面是 CRLF 時，`xmlns:*` 宣告現在插在名稱後面。以前會越過 CRLF，插到後面第一個空格、`/` 或 `>` 的位置，那個位置可能在屬性值裡（#257）。
-  - #257 列的其餘各項都在 `RawChannelSlotSurgery.swift`，以 #163 的改動為前提，這一版沒有處理。
-
 ### Added
 
 - **`<w:rFonts>` 帶 `w:cs` 的文件可以升級成 typed 腳本，不再整份落 raw**（#260）：reverse 讀到 run 或段落標記的 `<w:rFonts>` 帶 `w:cs`（或 `w:cstheme`）時，原本以 `rFonts-attr` 放棄整個 `word/document.xml`。typed model 的 writer 設字型時寫出的正是四個屬性都有的 `<w:rFonts w:ascii=… w:hAnsi=… w:eastAsia=… w:cs=…/>`，所以 che-word-mcp 自己產生、只設過字型的文件，匯出的腳本只剩一行 JSON。
@@ -26,6 +18,18 @@ All notable changes to ooxml-swift will be documented in this file.
   - `fontAttributeOrder` 只決定順序：清單沒列到但有值的屬性仍會寫出（接在後面、依固定順序），清單裡沒有值的、不認得的、重複的名稱不產生任何屬性。
   - **行為改變**：`<w:rFonts>` 屬性順序和 reducer 不同、但不帶 `w:cs` 的文件（例如 `ascii hAnsi eastAsia`），以前是 `byte-mismatch`，現在也會升級。
   - 範圍：記錄的只有 `<w:rFonts>` 的屬性順序，`<w:rPr>` 子元素的順序仍須與 reducer 相同。九個屬性以外的 `<w:rFonts>` 屬性照舊以 `rFonts-attr` 落 raw。`appendParagraph` 的 op 快速路徑沒有改：帶 `rFonts.cs` 或 `rFonts.csTheme` 的 run 仍走 typed 路徑，寫出的位元組與以前相同。
+
+### Changed
+
+- **DocxForm：`rewriteDocument` 可指定讀取上限與暫存目錄前綴**（#240 的其中兩項）— `DocxPackage.rewriteDocument` 新增三個有預設值的參數：`limit` 與 `maxEntries` 原樣傳給 `read`（與 `read`／`readParts` 相同，預設仍是 512 MB 與 10,000 個 entry），路徑由模型提供的呼叫端可以收更低的上限；`stagingPrefix` 決定輸出檔旁那個私有暫存目錄的名稱前綴。預設前綴由 `.macdoc-form-` 改為 `.docx-form-`（`DocxPackage.defaultStagingPrefix`），不再帶單一呼叫端的名字。前綴為空、超過 64 個位元組、或含 `/`、`\`、控制字元（U+0000 到 U+001F、U+007F 到 U+009F，含 NUL）時，在讀寫任何東西之前就以 `writeFailed` 拒絕；其他檔案系統不接受的前綴（例如 APFS 不收未指派的字碼）要到建立暫存目錄時才會失敗，不留下任何輸出，訊息會指出是哪個前綴。`DocxPackageError.tooLarge` 的訊息改為寫出實際套用的上限：不是整數 MB 時改用 KB 或位元組（以前 2999 個位元組的上限會寫成 0 MB，1.5 MB 會寫成 1 MB），整數 MB 的訊息不變；`read` 與 `readParts` 的訊息相同。既有呼叫不需要改。訊息裡的 CLI 旗標名稱（#240 第一項）這次沒有動，要與 macdoc 的 CLI 測試一起調整。
+
+### Fixed
+
+- **XML 空白的判定改成逐 Unicode scalar，不再漏掉 CRLF**（#256、#257）。Swift 把 CR LF 當成一個 `Character`，它不等於 `" "`、`"\t"`、`"\n"`、`"\r"` 中的任何一個，逐 `Character` 比對這四個會漏掉它（與 #163 同一個成因）。新增內部的 `Character.isXMLWhitespace`（U+0020、U+0009、U+000A、U+000D，逐 scalar），下列三處改用它：
+  - `OperationReducer.setFragmentText`：`setRunFormatInRange` 拆開 run 之後，頭或尾是 CRLF 的片段現在也帶 `xml:space="preserve"`（#256）。頭尾改看第一個與最後一個 scalar，所以「空格加組合符號」開頭的片段也算。
+  - `WhitespaceOverlay`：`<w:t`、`<w:delText` 後面直接接 CRLF 時現在被認成標籤名稱的邊界。以前這個元素不被計數，同一個 part 裡它之後的保留空白序號都錯位一格（#257）。
+  - `BodySurgery.repairNamespaces`：開始標籤名稱後面是 CRLF 時，`xmlns:*` 宣告現在插在名稱後面。以前會越過 CRLF，插到後面第一個空格、`/` 或 `>` 的位置，那個位置可能在屬性值裡（#257）。
+  - #257 列的其餘各項都在 `RawChannelSlotSurgery.swift`，以 #163 的改動為前提，這一版沒有處理。
 
 ## [3.22.0] - 2026-11-10
 
