@@ -335,4 +335,265 @@ final class Issue95ScriptSlotDirectivesFailLoudlyTests: XCTestCase {
         assertRejected(script, line: lineNumber(of: "// @slot heading P9", in: script),
                        mentions: ["P9", "`heading`"])
     }
+
+    // MARK: - A value that would be lost
+
+    /// A slotted script with the given directives, parameters (name and
+    /// call-site value) and body lines.
+    private func slottedScript(directives: [String] = [], parameters: [(String, String)],
+                               body: [String]) -> String {
+        var lines = ["import WordDSLSwift"] + directives + ["func makeDocument("]
+        lines += parameters.enumerated().map { index, parameter in
+            "    \(parameter.0): String" + (index == parameters.count - 1 ? "" : ",")
+        }
+        lines += [") -> WordDocument {", "    WordDocument {", "    Section(id: \"main\") {"]
+        lines += body
+        lines += ["    }", "    }", "}", "let document = makeDocument("]
+        lines += parameters.enumerated().map { index, parameter in
+            "    \(parameter.0): \"\(parameter.1)\"" + (index == parameters.count - 1 ? "" : ",")
+        }
+        return (lines + [")", ""]).joined(separator: "\n")
+    }
+
+    private func overwriting(_ paraId: String) -> [(name: String, line: String)] {
+        let target = "\"target\":\"w14:paraId=\(paraId)\""
+        return [
+            ("setText", "// @op {\"op_type\":\"setText\",\(target),\"text\":\"final\"}"),
+            ("setRuns", "// @op {\"op_type\":\"setRuns\",\(target),\"runs\":[{\"text\":\"final\"}]}"),
+            ("setParagraphContent", "// @op {\"op_type\":\"setParagraphContent\",\(target),\"items\":[{\"kind\":\"run\",\"run\":{\"text\":\"final\"}}]}"),
+            ("removeParagraph", "// @op {\"op_type\":\"removeParagraph\",\"id\":\"w14:paraId=\(paraId)\"}"),
+        ]
+    }
+
+    /// The directive's value used to replace the body's, and `AAA` appeared
+    /// nowhere.
+    func testParagraphFilledByItsBodyAndADirectiveThrows() throws {
+        for directive in ["// @slot b P1", "// @slot-raw b P1"] {
+            let script = slottedScript(
+                directives: [directive], parameters: [("a", "AAA"), ("b", "BBB")],
+                body: ["Paragraph(id: \"P1\") {", "a", "}"])
+            assertRejected(script, line: 2, mentions: ["P1", "`a`"])
+        }
+    }
+
+    /// A directive on a paragraph with a literal body replaces that text, as
+    /// before.
+    func testDirectiveOnAParagraphWithALiteralBodyStillApplies() throws {
+        let script = slottedScript(
+            directives: ["// @slot b P1"], parameters: [("b", "BBB")],
+            body: ["Paragraph(id: \"P1\") {", "\"文字\"", "}"])
+        XCTAssertEqual(try ScriptImporter.parse(source: script).entries.map(\.op),
+                       [.appendParagraph(in: nil, paragraph: ParagraphPayload(
+                           text: "BBB", paraId: "P1"))])
+    }
+
+    func testDirectiveValueOverwrittenByALaterOpThrows() throws {
+        let append = "// @op {\"op_type\":\"appendParagraph\",\"in\":null,\"paragraph\":{\"text\":\"x\",\"paraId\":\"P2\"}}"
+        for later in overwriting("P2") where later.name != "setRuns" {
+            let script = { (value: String) in
+                self.slottedScript(directives: ["// @slot a P2"], parameters: [("a", value)],
+                                   body: [append, later.line])
+            }
+            assertRejected(script("v"), line: 2, mentions: ["`a`", "P2", later.name])
+            // Nothing is lost while the slot is left alone.
+            XCTAssertEqual(try ScriptImporter.parse(source: script("x")).entries.count, 2, later.name)
+        }
+        // The last setRuns is where the value goes, so nothing overwrites it.
+        let runs = try ScriptImporter.parse(source: slottedScript(
+            directives: ["// @slot a P2"], parameters: [("a", "v")],
+            body: [append, overwriting("P2")[1].line])).entries.last?.op
+        XCTAssertEqual(runs, .setRuns(target: ElementID(rawString: "w14:paraId=P2"),
+                                      runs: [RunPayload(text: "v")]))
+    }
+
+    func testSetRunsValueOverwrittenByALaterOpThrows() throws {
+        let script = try exportedScript()
+        let filled = edit(script, "    heading: \"原見出し\",", "    heading: \"新\",")
+        let anchor = try XCTUnwrap(filled.components(separatedBy: "\n")
+            .first { $0.contains("\"op_type\":\"setRuns\"") })
+        assertRejected(edit(filled, anchor, anchor + "\n" + overwriting("P2")[0].line),
+                       line: lineNumber(of: "// @slot heading P2", in: filled),
+                       mentions: ["`heading`", "setText"])
+        // The same op on another paragraph is no overwrite.
+        XCTAssertNoThrow(try ScriptImporter.parse(
+            source: edit(filled, anchor, anchor + "\n" + overwriting("P1")[0].line
+                .replacingOccurrences(of: "P1", with: "P9"))))
+    }
+
+    func testBodyValueOverwrittenByALaterOpThrows() throws {
+        for later in overwriting("P1") {
+            let script = { (value: String) in
+                self.slottedScript(parameters: [("a", value)],
+                                   body: ["Paragraph(id: \"P1\") {", "a", "}", later.line])
+            }
+            assertRejected(script("v"), line: 8, mentions: ["`a`", "P1", later.name])
+            // What exporters up to 3.22.0 wrote for a formatted paragraph.
+            XCTAssertEqual(try ScriptImporter.parse(source: script("")).entries.count, 2, later.name)
+        }
+    }
+
+    func testUndoneOverwriteDoesNotCount() throws {
+        let opID = "00000000-0000-4000-8000-000000000009"
+        let undone = overwriting("P1")[0].line.replacingOccurrences(
+            of: "// @op {", with: "// @op {\"op_id\":\"\(opID)\",")
+        let script = slottedScript(parameters: [("a", "v")], body: [
+            "Paragraph(id: \"P1\") {", "a", "}", undone,
+            "// @op {\"op_type\":\"undo\",\"targetOpID\":\"\(opID)\"}",
+        ])
+        XCTAssertEqual(try ScriptImporter.parse(source: script).entries.count, 3)
+    }
+
+    // MARK: - The exporter writes no slot its importer refuses
+
+    /// A formatted paragraph without attributes the DSL cannot spell used to
+    /// be exported as a body reference with the default "", which the
+    /// paragraph's own `setRuns` then replaced.
+    func testSlotOnAPlainParagraphWithFormattedRunsReachesTheDocument() throws {
+        var log = OperationLog()
+        log.append(.appendParagraph(in: nil, paragraph: ParagraphPayload(
+            text: "", paraId: "P1")), source: .swift)
+        log.append(.setRuns(target: ElementID(rawString: "w14:paraId=P1"), runs: [
+            RunPayload(text: "原文", bold: true),
+        ]), source: .swift)
+        let script = try ScriptExporter.exportSwift(
+            log: log, slots: [SlotDesignation(name: "s", paraId: "P1")])
+        XCTAssertEqual(try ScriptImporter.parse(source: script).entries.map(\.op),
+                       log.entries.map(\.op))
+        let filled = edit(script, "    s: \"原文\"", "    s: \"新\"")
+        XCTAssertEqual(try ScriptImporter.parse(source: filled).entries.last?.op,
+                       .setRuns(target: ElementID(rawString: "w14:paraId=P1"),
+                                runs: [RunPayload(text: "新", bold: true)]))
+    }
+
+    private func assertExportRefused(_ log: OperationLog, paraId: String, mentions: String,
+                                     file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertThrowsError(try ScriptExporter.exportSwift(
+            log: log, slots: [SlotDesignation(name: "s0", paraId: paraId)]),
+                             file: file, line: line) { error in
+            guard case TranscodeError.slotDesignationFailure("s0", let reason) = error else {
+                return XCTFail("expected slotDesignationFailure, got \(error)", file: file, line: line)
+            }
+            XCTAssertTrue(reason.contains(mentions), reason, file: file, line: line)
+        }
+    }
+
+    func testExporterRefusesASlotALaterOpWouldOverwrite() throws {
+        for source in [OpSource.swift, .word] {
+            var log = OperationLog()
+            log.append(.appendParagraph(in: nil, paragraph: ParagraphPayload(
+                text: "x", paraId: "P1")), source: source)
+            log.append(.setText(target: ElementID(rawString: "w14:paraId=P1"), text: "final"),
+                       source: source)
+            assertExportRefused(log, paraId: "P1", mentions: "setText")
+        }
+    }
+
+    func testExporterRefusesParaIdsTheScriptCannotCarry() throws {
+        var empty = OperationLog()
+        empty.append(.appendParagraph(in: nil, paragraph: ParagraphPayload(
+            text: "x", paraId: "")), source: .swift)
+        assertExportRefused(empty, paraId: "", mentions: "empty")
+
+        for paraId in ["trail ", "two\nlines"] {
+            var log = OperationLog()
+            log.append(.appendParagraph(in: nil, paragraph: ParagraphPayload(
+                text: "x", paraId: paraId)), source: .word)
+            assertExportRefused(log, paraId: paraId, mentions: "directive line")
+        }
+        // An inner space is read back, so it is still allowed.
+        var inner = OperationLog()
+        inner.append(.appendParagraph(in: nil, paragraph: ParagraphPayload(
+            text: "x", paraId: "in ner")), source: .word)
+        let script = try ScriptExporter.exportSwift(
+            log: inner, slots: [SlotDesignation(name: "s0", paraId: "in ner")])
+        XCTAssertEqual(try ScriptImporter.parse(source: script).entries.map(\.op),
+                       inner.entries.map(\.op))
+    }
+
+    // MARK: - Mistyped directive prefix
+
+    func testDirectiveWithoutTheExactPrefixThrows() throws {
+        for spelling in ["//@op {\"op_type\":\"batchEnd\"}", "//  @op {\"op_type\":\"batchEnd\"}",
+                         "//\t@op {}", "//@slot a P1", "//  @slot-raw a P1"] {
+            let script = """
+                import WordDSLSwift
+                let document = WordDocument {
+                    Section(id: "main") {
+                        \(spelling)
+                    }
+                }
+                """
+            assertRejected(script, line: 4, mentions: ["// @"])
+        }
+    }
+
+    // MARK: - Every exported script imports
+
+    /// Every script the exporter writes for the committed .docx fixtures
+    /// imports back to the log it came from: without slots, with one slot per
+    /// paragraph, and paragraphs-only. A filled-in slot reaches the document.
+    func testExporterOutputForEveryFixtureImports() throws {
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures")
+        let files = (FileManager.default.enumerator(at: fixtures, includingPropertiesForKeys: nil)?
+            .compactMap { $0 as? URL } ?? []).filter { $0.pathExtension == "docx" }
+        XCTAssertGreaterThanOrEqual(files.count, 40)
+        var slotted = 0
+        var refused: Set<String> = []
+
+        for file in files {
+            let name = file.lastPathComponent
+            let parts = try RawPartChannel.readAllParts(from: file)
+            let extracted = try ReverseExtractor.reverse(parts: parts).log
+            for source in [OpSource.swift, .word] {
+                var log = OperationLog()
+                for entry in extracted.entries {
+                    log.append(entry.op, source: source)
+                }
+                XCTAssertEqual(
+                    try ScriptImporter.parse(source: ScriptExporter.exportSwift(log: log)).entries.map(\.op),
+                    log.entries.map(\.op), name)
+                for paraId in paraIds(in: String(decoding: parts["word/document.xml"] ?? Data(), as: UTF8.self)) {
+                    let slot = SlotDesignation(name: "s", paraId: paraId)
+                    let script: String
+                    do {
+                        script = try ScriptExporter.exportSwift(log: log, slots: [slot])
+                    } catch TranscodeError.slotDesignationFailure {
+                        refused.insert("\(name) \(paraId)")
+                        continue
+                    }
+                    slotted += 1
+                    XCTAssertEqual(try ScriptImporter.parse(source: script).entries.map(\.op),
+                                   log.entries.map(\.op), "\(name) \(paraId)")
+                    var lines = script.components(separatedBy: "\n")
+                    let argument = try XCTUnwrap(lines.lastIndex { $0.hasPrefix("    s: \"") })
+                    lines[argument] = "    s: \"填入的值\""
+                    let filled = try ScriptImporter.parse(source: lines.joined(separator: "\n"))
+                    var document = WordDocument.emptyAuthoringDocument()
+                    try document.apply(operations: filled.entries.map(\.op))
+                    let out = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("issue95-\(UUID().uuidString).docx")
+                    defer { try? FileManager.default.removeItem(at: out) }
+                    try document.writeAuthoringPackage(to: out)
+                    let xml = String(decoding: try RawPartChannel.readAllParts(from: out)["word/document.xml"]
+                                     ?? Data(), as: UTF8.self)
+                    XCTAssertTrue(xml.contains("填入的值"), "\(name) \(paraId): the value is not in the document")
+                }
+            }
+            let plain = try ReverseExtractor.paragraphsOnly(url: file, slots: [])
+            XCTAssertNoThrow(try ScriptImporter.parse(source: plain.script), name)
+        }
+        XCTAssertGreaterThan(slotted, 0)
+// Its text sits between bookmark markers in a `setParagraphContent`,
+        // which no slot form can fill.
+        XCTAssertEqual(refused, ["bookmark-container.normalized.docx 00000001"])
+    }
+
+    private func paraIds(in xml: String) -> [String] {
+        guard let pattern = try? NSRegularExpression(pattern: #"<w:p [^>]*w14:paraId="([^"]+)""#) else { return [] }
+        let ids = pattern.matches(in: xml, range: NSRange(xml.startIndex..., in: xml)).compactMap {
+            Range($0.range(at: 1), in: xml).map { String(xml[$0]) }
+        }
+        return ids.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+    }
 }

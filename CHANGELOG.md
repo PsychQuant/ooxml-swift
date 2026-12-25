@@ -10,11 +10,20 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
-- **腳本匯入時，slot 指示行寫錯或對不上就報錯，不再略過**（#95）：`ScriptImporter.parse(source:)` 以前遇到下列情況都照常回傳結果，只是 slot 沒有套用；現在一律丟出 `TranscodeError.unsupportedSyntax`，附上行號與相關的 slot 名稱或 paraId。
-  - 指示行本身：`// @slot` 少了名稱或 paraId（`// @slot-raw` 原本就會報錯）；兩行指示行綁到同一個 paraId（同一個 slot 名稱綁到不同段落仍然可以，每個段落都套用同一個值）；`// @` 開頭但不是 `op`、`slot`、`slot-raw` 的行。`// @` 這個前綴保留給指示行，讀不懂就拒絕，不再當成一般註解。只寫 `// @op`、後面沒有 JSON 的行改丟 `malformedRawOp`。
+- **腳本匯入時，slot 指示行寫錯或對不上就報錯，不再略過**（#95）：`ScriptImporter.parse(source:)` 以前遇到下列情況大多照常回傳結果，只是 slot 沒有套用；現在除另外註明的以外，都丟出 `TranscodeError.unsupportedSyntax`，附上行號與相關的 slot 名稱或 paraId。
+  - 指示行本身：`// @slot` 少了名稱或 paraId（`// @slot-raw` 原本就會報錯）；兩行指示行綁到同一個 paraId（同一個 slot 名稱綁到不同段落仍然可以，每個段落都套用同一個值）；`// @` 開頭但不是 `op`、`slot`、`slot-raw` 的行。`// @` 這個前綴保留給指示行，讀不懂就拒絕，不再當成一般註解。只寫 `// @op`、後面沒有 JSON 的行改丟 `malformedRawOp`。這三個關鍵字前面的空格寫錯（`//@op`、`//  @slot`）也拒絕，以前會當成註解略過；`///` 與其他註解照舊略過。
   - 三處名稱要對得上：`makeDocument` 的每個參數都要有呼叫處的引數，並且要有 `// @slot`／`// @slot-raw` 指示行綁定它，或有段落內文引用它，否則報錯並寫出參數名；指示行寫的名稱、呼叫處的引數都必須是 `makeDocument` 的參數；參數或引數不可重複。
   - `// @slot` 指到的段落在腳本裡沒有可替換的文字（沒有該 paraId 的頂層 `appendParagraph`，也沒有帶 run 的 `setRuns`）時報錯，以前是原樣通過。
-  - 匯出端同步修正一處，讓匯出的腳本符合上述規則：被指定為 slot 的段落如果是 `source: .word` 的單純段落，以前會輸出一個沒有任何東西使用的參數；現在改用 `// @slot` 指示行，沒有可替換文字時丟 `slotDesignationFailure`。其餘匯出結果不變，既有的正規腳本照常可以匯入。
+  - 填入的值會被蓋掉時報錯。段落內文已經引用 slot、又有指示行綁定同一段落時拒絕。slot 寫入之後，腳本裡還有 `setRuns`、`setText`、`setParagraphContent`、`removeParagraph` 或 `removeNode` 直接作用在同一個段落（以 `w14:paraId` 指定、沒有被 undo）時也拒絕；例外是沒有東西會遺失的情況：指示行的 slot 值與原文相同，或內文引用的 slot 值是空字串。只看這五種 op；作用在段落裡某個 run、或段落外層元素的 op 不檢查。
+  - **錯誤 case 改變**：`// @slot-raw` 的 slot 在呼叫處沒有引數，或名稱沒有宣告為 `makeDocument` 的參數時，以前就會失敗，丟的是 `rawSlotExecutionFailure`（未宣告但呼叫處有引數時則會套用）；現在改丟 `unsupportedSyntax`。依 case 分支處理錯誤的呼叫端要留意。
+  - 匯出端同步修正，讓匯出的腳本符合上述規則，填入的值也確實進到文件：
+    - 段落的文字在後面的 `setRuns` 裡（例如只有部分文字加粗、沒有其他段落屬性的段落）時，以前輸出成內文引用、預設值是空字串，填了值也會被 `setRuns` 蓋掉；現在改用 `// @slot` 指示行，預設值是看得到的文字。
+    - `source: .word` 的單純段落以前會輸出一個沒有任何東西使用的參數，現在改用 `// @slot` 指示行。
+    - 無法填入的 slot 改丟 `slotDesignationFailure`：段落沒有可替換的文字、最後的內容來自後面的 `setText`／`setParagraphContent`（例如帶書籤的段落）或段落後來被刪除、paraId 是空字串、paraId 有指示行寫不進去的空白或換行。
+    - 沒有指定 slot 時，匯出結果不變。
+  - **以前匯出的腳本**：沒有 slot 的，以及 `ReverseExtractor` 產生的 log（`macdoc word reverse`、`export_script` 的預設路徑）匯出的帶 slot 腳本，照常可以匯入。下列兩種帶 slot 的腳本現在會被拒絕，要重新匯出；它們的 slot 本來就沒有作用，填什麼都不會進到文件：
+    - 用 3.22.0 或更早版本，從 `source: .word` 的 log（例如 `apply(operations:source: .word)` 或同等的 sidecar）對單純段落指定 slot 匯出的腳本。
+    - 用 3.22.0 或更早版本，從後面還有 op 蓋掉同一段落的 log 匯出、而且內文引用的預設值不是空字串的腳本。
 - **腳本重播失敗的訊息提到某個 op 時，改用腳本裡的 `op_id` 與行號指出它**（#261）。`scriptPipelineExecute` 重播腳本時，每個 op 用的是當次產生的編號，失敗訊息回報的就是那個編號：它不在腳本裡，而且每次執行都不同。現在訊息裡的編號換成腳本自己的參照：`// @op` 那一行有寫 `op_id` 時是 `op <op_id> (script line N)`（`op_id` 照腳本的寫法，不改大小寫），沒寫 `op_id` 或是 DSL 敘述（`Paragraph(…) { … }` 以開頭那一行為準）時是 `op at script line N`。同一個 `op_id` 在腳本裡出現兩次時，回報的是實際失敗那一行。訊息本身沒有提到 op 的失敗（例如 carry 的 part 路徑不安全、comment id 重複、undo／redo 找不到目標）維持原樣，沒有行號。
   - 重播本身不變：仍用當次產生的編號套用，所以由編號衍生的內容（例如註解段落的 `w14:paraId`）與之前相同。錯誤型別仍是 `EditError.operationLogFailure`，只有 `underlying` 的文字不同。
   - `ScriptImporter.parse(source:)` 的結果不變；行號來自新的內部函式 `parseWithOrigins(source:)`。
