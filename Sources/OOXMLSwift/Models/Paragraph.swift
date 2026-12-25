@@ -83,6 +83,10 @@ public struct Paragraph: Equatable {
     }
     private var _previousPropertiesBox: ParagraphPropertiesBox?
 
+    /// PsychQuant/ooxml-swift#290: for `inlineFragments()`. Not part of `==`,
+    /// not written.
+    internal var rawInlineNotes: RawInlineNotes?
+
     /// v0.15.0+ (che-word-mcp#44, task 3.0): structured Content Controls
     /// (SDTs) appearing as siblings of runs inside this paragraph. Emitted
     /// after `runs` in `toXML()`. The previous architecture stuffed entire
