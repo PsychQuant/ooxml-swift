@@ -1,0 +1,51 @@
+name: Mac tests (temporary)
+
+# Not meant for main. Runs `swift test` on a Mac for several open pull
+# requests, each merged with the current main, and compares the failing tests
+# with main's. The branch is deleted once the results have been read.
+
+on:
+  push:
+    branches: [claude/mac-test-1230]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: macos-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the tests of main and of each pull request
+        run: |
+          swift --version
+          mkdir -p "$RUNNER_TEMP/out"
+          run_one() {
+            name=$1; ref=$2
+            git fetch -q --depth 1 origin "$ref" || { echo "RESULT $name: could not fetch $ref"; return; }
+            git checkout -q --force FETCH_HEAD
+            log="$RUNNER_TEMP/out/$name.log"
+            start=$(date +%s)
+            swift test > "$log" 2>&1; rc=$?
+            grep -E "^(.*: )?error: -\[|^Test Case .* failed" "$log" | grep -oE "\-\[[A-Za-z0-9_.]+ [A-Za-z0-9_]+\]" | sort -u > "$RUNNER_TEMP/out/$name.failed"
+            echo "RESULT $name: exit $rc, $(git rev-parse --short HEAD), $(( $(date +%s) - start )) s, $(wc -l < "$RUNNER_TEMP/out/$name.failed" | tr -d ' ') failing"
+            grep -E "Executed [0-9]+ tests" "$log" | tail -2
+            if [ "$name" != main ]; then
+              comm -13 "$RUNNER_TEMP/out/main.failed" "$RUNNER_TEMP/out/$name.failed" | sed "s/^/NEW FAILURE $name: /"
+              comm -23 "$RUNNER_TEMP/out/main.failed" "$RUNNER_TEMP/out/$name.failed" | sed "s/^/NO LONGER FAILS $name: /"
+            else
+              sed "s/^/FAILS ON MAIN: /" "$RUNNER_TEMP/out/main.failed"
+            fi
+            grep -nE "error: (cannot|no such|value of|type )" "$log" | head -10
+          }
+          set +e
+          run_one main main
+          for n in 310 304 306 305 291 283 36; do run_one "pr$n" "refs/pull/$n/merge"; done
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs
+          path: ${{ runner.temp }}/out
+          retention-days: 3
