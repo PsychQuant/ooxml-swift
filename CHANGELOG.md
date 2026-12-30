@@ -10,6 +10,15 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Added
 
+- **`Paragraph.inlineFragments(showing:)`：把段落展開成依來源順序的片段，只供讀取**（#290）。typed model 把行內內容依種類分開存，同一個 run 裡的文字也接成一段，所以 `a<w:br/>bc` 和 `ab<w:br/>c` 讀起來一樣；含有 run 以外內容的 `w:ins`（例如別人在插入的文字裡又刪了字）整段留在 raw XML，從 `runs` 取文字會漏掉。
+  - 片段種類：文字、換行／分頁／分欄、定位字元、符號、公式、圖片、註腳與註解標記、欄位代碼。讀不懂的元素以 `.unsupported(name:xml:)` 列出，不會無聲略過；圖表、形狀、文字方塊與群組也是，即使裡面有圖片。沒有內容的標記（書籤、`w:proofErr` 等）不列，名單寫在 API 文件裡。
+  - 每個片段帶 run 的格式、外層的超連結／欄位／內容控制項／注音，以及由外到內的修訂（種類、作者、日期、id）。
+  - `semantic`：呼叫端標在 run 上的 `Run.semantic`（例如行內程式碼），只放在文字片段。
+  - `RevisionView`：`.accepted`（全部接受）、`.original`（全部拒絕）、`.all`。追蹤的格式變更不套用。
+  - `Paragraph.markRevisions` 與 `isMarkVisible(in:)`：段落標記本身的修訂。段落標記被刪除時，內容接到下一段。
+  - `[BodyChild].blocks(showing:)`：依指定的修訂檢視列出段落與表格，標記不在該檢視裡的段落接到下一段（`BodyBlock`），中間夾著書籤或註解範圍的標記時也一樣。表格列的插入與刪除不套用。
+  - raw XML 裡只有空白的 `w:t`，讀取介面會還原；寫出的 raw XML 不變，仍是 #249。行內 `w:sdt` 之後的空白仍受 #249 的形態 2a 影響。
+  - 讀檔時多記下 run、`w:fldSimple`、巢狀內容控制項的子元素順序。這些紀錄不參與 `==`，也不寫出；對應的內容被改過之後就不再使用。寫檔與接受／拒絕修訂的行為不變。
 - **`<w:rFonts>` 帶 `w:cs` 的文件可以升級成 typed 腳本，不再整份落 raw**（#260）：reverse 讀到 run 或段落標記的 `<w:rFonts>` 帶 `w:cs`（或 `w:cstheme`）時，原本以 `rFonts-attr` 放棄整個 `word/document.xml`。typed model 的 writer 設字型時寫出的正是四個屬性都有的 `<w:rFonts w:ascii=… w:hAnsi=… w:eastAsia=… w:cs=…/>`，所以 che-word-mcp 自己產生、只設過字型的文件，匯出的腳本只剩一行 JSON。
   - `RunPayload` 新增三個選填欄位：`fontCs`（`w:cs`）、`fontCsTheme`（`w:cstheme`）、`fontAttributeOrder`（`<w:rFonts>` 屬性在來源裡的順序）。三者都放在 `init` 參數的最後、預設 `nil`，既有呼叫端不必改。
   - 只加欄位不夠：typed writer 的屬性順序是 `ascii hAnsi eastAsia cs`，reducer 固定寫 `ascii eastAsia hAnsi …`（Word 的順序），重建後位元組不同，文件會改以 `byte-mismatch` 落 raw。所以 reverse 在來源順序與 reducer 的固定順序不同時，把來源順序記進 `fontAttributeOrder`，reducer 照這個順序寫回；順序相同時不記。
