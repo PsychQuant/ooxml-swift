@@ -76,6 +76,10 @@ All notable changes to ooxml-swift will be documented in this file.
   - 程式建立的文件（`documentRootAttributes` 是空的）以 writer 實際寫出的 root open tag 當作 namespace 脈絡，所以 `r:`、`w14:` 這些 writer 會宣告的 prefix 在片段裡可以直接使用。從檔案讀進來的文件，root 沒有宣告 `r` 時片段同樣可以直接用 `r:`；`w14` 只有在文件的段落帶 `w14:paraId` 時 writer 才會補宣告，所以不算在內，片段要用就得自己宣告。
   - doc comment 原本把這項檢查稱為 whitelist，改成實際的規則：只擋三個結構元素的禁止清單，加上片段必須能解析。
 
+### Changed
+
+- **`updateAllFields(isolatePerContainer:)` 的語意寫成文件，並整理標題計數的宣告位置**（#47、#49、#50）：新增 `references/updateAllFields-isolation.md`，說明兩種模式下計數器的範圍、回傳值、標題重設在容器裡的行為，以及哪些 part 會被標成已修改；函式的 doc comment 連到這份文件，並新增 `UpdateAllFieldsIsolationSemanticsTests` 逐列對應。程式行為沒有改變：註腳與章節附註的標題計數基準改為整組宣告一次（和它們的計數器一致），並在四個容器迴圈與走訪函式上註明這個 `inout` 參數在容器端不會被寫入。
+
 ## [3.22.0] - 2026-11-10
 
 ### Fixed
