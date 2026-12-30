@@ -9,12 +9,13 @@ public struct Numbering: Equatable {
 
     /// 取得下一個可用的 abstractNumId
     public var nextAbstractNumId: Int {
-        (abstractNums.map { $0.abstractNumId }.max() ?? -1) + 1
+        // #232: ids come from the file; one at Int.max made `+ 1` trap.
+        IdAllocation.nextId(after: abstractNums.map { $0.abstractNumId }, whenEmpty: 0, floor: 0)
     }
 
     /// 取得下一個可用的 numId
     public var nextNumId: Int {
-        (nums.map { $0.numId }.max() ?? 0) + 1
+        IdAllocation.nextId(after: nums.map { $0.numId }, whenEmpty: 1, floor: 1)
     }
 
     public init() {}
