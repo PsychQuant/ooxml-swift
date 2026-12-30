@@ -732,6 +732,17 @@ public struct TableProperties: Equatable {
 internal let wordprocessingMLNamespace =
     "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
+/// Whether `uri` names WordprocessingML: the Transitional namespace
+/// (`wordprocessingMLNamespace`) or the Strict one (ISO/IEC 29500-1).
+///
+/// A lookup by namespace has to accept both. A Strict document binds `w:` to
+/// the Strict URI, so comparing with the Transitional URI alone finds none of
+/// its elements or attributes.
+internal func isWordprocessingMLNamespace(_ uri: String?) -> Bool {
+    guard let uri else { return false }
+    return PackageInspector.wordprocessingNamespaces.contains(uri)
+}
+
 internal struct PreservedTableProperty: Equatable {
     let qualifiedName: String
     let localName: String
@@ -748,7 +759,7 @@ internal struct PreservedTableProperty: Equatable {
     let xml: String
 
     var isWordprocessingML: Bool {
-        namespaceURI == wordprocessingMLNamespace
+        isWordprocessingMLNamespace(namespaceURI)
             || (namespaceURI == nil && qualifiedName.hasPrefix("w:"))
     }
 }
@@ -1398,7 +1409,7 @@ extension TableProperties {
         func wordAttributeValue(_ element: XMLElement, localName: String) -> String? {
             (element.attributes ?? []).first { attribute in
                 guard attribute.localName == localName else { return false }
-                return attribute.uri == wordprocessingMLNamespace
+                return isWordprocessingMLNamespace(attribute.uri)
                     || (attribute.uri == nil
                         && attribute.name?.hasPrefix("w:") == true)
             }?.stringValue
@@ -1413,7 +1424,7 @@ extension TableProperties {
                 namespaces: inheritedNamespaces,
                 processContent: inheritedProcessContent)
             for case let child as XMLElement in element.children ?? [] {
-                if child.uri == wordprocessingMLNamespace,
+                if isWordprocessingMLNamespace(child.uri),
                    let localName = child.localName,
                    Self.canonicalPosition[localName] != nil {
                     if localName == "tblStylePr" {
