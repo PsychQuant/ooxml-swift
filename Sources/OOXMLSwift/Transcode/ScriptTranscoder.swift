@@ -66,6 +66,21 @@ public struct SlotDesignation: Equatable, Sendable {
     }
 }
 
+/// A replacement writes plain text, not Word break/tab elements (macdoc#325).
+/// Check the decoded value, without echoing the caller's content in errors.
+enum SlotTextPolicy {
+    static func violation(in value: String) -> String? {
+        for byte in value.utf8 {
+            switch byte {
+            case 0x09: return "value contains a tab. A slot accepts one line of plain text without tabs"
+            case 0x0A, 0x0D: return "value contains a line break. A slot accepts one line of plain text without tabs"
+            default: continue
+            }
+        }
+        return nil
+    }
+}
+
 // MARK: - WordStyleMap
 
 /// Bidirectional mapping between OOXML `styleId` strings and `WordStyle`
@@ -324,6 +339,9 @@ public enum ScriptExporter {
                                          overwrites: SlotTextOverwrites) -> Bool {
         guard entry.source == .swift, !paraId.isEmpty,
               case .appendParagraph(_, let payload) = entry.op,
+              // Only a directive keeps the original text alongside the
+              // binding, so a legacy multiline default can replay unchanged.
+              SlotTextPolicy.violation(in: payload.text) == nil,
               paragraphBlock(payload: payload, paraId: paraId, indent: 8) != nil
         else { return false }
         return overwrites.lastSetRuns(paraId: paraId) == nil
@@ -927,6 +945,10 @@ public enum ScriptImporter {
                             line: lineNo, column: column,
                             reason: "slot `\(line)` has no call-site argument value")
                     }
+                    if let reason = SlotTextPolicy.violation(in: value) {
+                        throw TranscodeError.unsupportedSyntax(
+                            line: lineNo, column: column, reason: "slot '\(line)' \(reason)")
+                    }
                     paragraph!.textParts.append(value)
                     paragraph!.slotReferences.append(
                         SlotMention(name: line, line: lineNo, column: column))
@@ -1206,10 +1228,14 @@ public enum ScriptImporter {
         bindings: [String: String],
         overwrites: SlotTextOverwrites
     ) throws -> OperationLog {
-        let opSlots = directives.reduce(into: [String: String]()) { $0[$1.paraId] = $1.name }
-        func requireNotOverwritten(_ paraId: String, after index: Int) throws {
-            guard let later = overwrites.first(after: index, paraId: paraId),
-                  let directive = directives.first(where: { $0.paraId == paraId }) else { return }
+        let opSlots = directives.reduce(into: [String: SlotDirective]()) { $0[$1.paraId] = $1 }
+        func checkReplacement(_ value: String, for directive: SlotDirective, after index: Int) throws {
+            if let reason = SlotTextPolicy.violation(in: value) {
+                throw TranscodeError.unsupportedSyntax(
+                    line: directive.line, column: 1, reason: "slot '\(directive.name)' \(reason)")
+            }
+            let paraId = directive.paraId
+            guard let later = overwrites.first(after: index, paraId: paraId) else { return }
             throw TranscodeError.unsupportedSyntax(
                 line: directive.line, column: 1,
                 reason: "the value of slot `\(directive.name)` would be lost: a later `\(later.opType)` operation replaces the content of paragraph \(paraId)")
@@ -1237,13 +1263,13 @@ public enum ScriptImporter {
             var op = entry.op
             switch op {
             case .setRuns(let target, let runs):
-                if let pid = paraId(fromTarget: target), let name = opSlots[pid],
+                if let pid = paraId(fromTarget: target), let directive = opSlots[pid],
                    targetIndex[pid] == index, !runs.isEmpty,
-                   let value = bindings[name] {
+                   let value = bindings[directive.name] {
                     applied.insert(pid)
                     let original = runs.map(\.text).joined()
                     if value != original {
-                        try requireNotOverwritten(pid, after: index)
+                        try checkReplacement(value, for: directive, after: index)
                         // Carrier-run heuristic: the new text goes into the
                         // first run whose text is not all (Unicode) whitespace,
                         // falling back to the first non-empty run, then the
@@ -1265,11 +1291,11 @@ public enum ScriptImporter {
                     }
                 }
             case .appendParagraph(let container, let payload):
-                if container == nil, let pid = payload.paraId, let name = opSlots[pid],
-                   targetIndex[pid] == index, let value = bindings[name] {
+                if container == nil, let pid = payload.paraId, let directive = opSlots[pid],
+                   targetIndex[pid] == index, let value = bindings[directive.name] {
                     applied.insert(pid)
                     if value != payload.text {
-                        try requireNotOverwritten(pid, after: index)
+                        try checkReplacement(value, for: directive, after: index)
                     }
                     var p = payload
                     p.text = value
@@ -1369,17 +1395,19 @@ public enum ScriptImporter {
 
     private static func unescape(_ s: String) -> String {
         var out = ""
-        var iterator = s.makeIterator()
+        // Match quote's scalar-by-scalar escapes. A combining mark or ZWJ
+        // after the escaped letter must not hide a tab or line break (#285).
+        var iterator = s.unicodeScalars.makeIterator()
         while let ch = iterator.next() {
             if ch == "\\", let next = iterator.next() {
                 switch next {
                 case "n": out.append("\n")
                 case "r": out.append("\r")
                 case "t": out.append("\t")
-                default: out.append(next)   // \" \\ and anything else literal
+                default: out.unicodeScalars.append(next)   // \" \\ and anything else literal
                 }
             } else {
-                out.append(ch)
+                out.unicodeScalars.append(ch)
             }
         }
         return out
