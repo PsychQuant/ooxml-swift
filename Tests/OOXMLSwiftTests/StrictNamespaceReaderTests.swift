@@ -118,6 +118,53 @@ final class StrictNamespaceReaderTests: XCTestCase {
         XCTAssertFalse(xml.contains(transitional), xml)
     }
 
+    /// Same edit when the old elements sit in an mc:AlternateContent wrapper.
+    /// Looking inside the wrapper has two namespace tests of its own.
+    func testEditingAStrictTablePropertyInsideAlternateContent() {
+        let markupCompatibility = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+        let content = """
+            <w:tblLayout w:type="fixed"/><w:tblLook w:val="04A0"/>\
+            <w:tblStylePr w:type="firstRow"><w:rPr><w:b w:val="0"/></w:rPr></w:tblStylePr>\
+            <w:tblStylePr w:type="lastRow"><w:rPr><w:i/></w:rPr></w:tblStylePr>
+            """
+        var properties = TableProperties()
+        properties.rawChildren = [PreservedTableProperty(
+            qualifiedName: "mc:AlternateContent",
+            localName: "AlternateContent",
+            namespaceURI: markupCompatibility,
+            styleProjectionIndex: nil,
+            representedStyleTypes: ["firstRow", "lastRow"],
+            slotPosition: 130,
+            sourceOrder: 0,
+            representedWMLNames: ["tblLayout", "tblLook", "tblStylePr"],
+            namespaceBindings: ["mc": markupCompatibility, "w": strict],
+            xml: """
+                <mc:AlternateContent><mc:Choice Requires="w15">\(content)</mc:Choice>\
+                <mc:Fallback>\(content)</mc:Fallback></mc:AlternateContent>
+                """)]
+        let lastRow = TableConditionalStyle(type: .lastRow, properties: .init(italic: true))
+        var table = Table(rows: [TableRow(cells: [TableCell(text: "A")])], properties: properties)
+        table.sourcePropertyProjection = TableSourcePropertyProjection(
+            tableIndent: nil,
+            explicitLayout: .fixed,
+            conditionalStyles: [
+                TableConditionalStyle(type: .firstRow, properties: .init(bold: false)), lastRow,
+            ])
+        table.explicitLayout = .autofit
+        table.conditionalStyles = [
+            TableConditionalStyle(type: .firstRow, properties: .init(bold: true)), lastRow,
+        ]
+
+        let output = table.extendedTablePropertiesXML()
+        func count(_ text: String) -> Int { output.components(separatedBy: text).count - 1 }
+        XCTAssertEqual(count("<w:tblLayout "), 1, output)
+        XCTAssertTrue(output.contains(#"w:type="autofit""#), output)
+        XCTAssertEqual(count(#"w:type="firstRow""#), 1, output)
+        XCTAssertFalse(output.contains(#"<w:b w:val="0"/>"#), output)
+        XCTAssertEqual(count(#"w:type="lastRow""#), 2, output)
+        XCTAssertEqual(count("<w:tblLook "), 2, output)
+    }
+
     // MARK: - Fixtures
 
     private func read<T>(

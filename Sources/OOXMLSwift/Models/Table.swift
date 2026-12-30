@@ -737,8 +737,7 @@ internal let wordprocessingMLNamespace =
 ///
 /// A lookup by namespace has to accept both. A Strict document binds `w:` to
 /// the Strict URI, so comparing with the Transitional URI alone finds none of
-/// its elements or attributes. Serialization keeps the source document's own
-/// binding and does not go through here.
+/// its elements or attributes.
 internal func isWordprocessingMLNamespace(_ uri: String?) -> Bool {
     guard let uri else { return false }
     return PackageInspector.wordprocessingNamespaces.contains(uri)

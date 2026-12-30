@@ -25,11 +25,10 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
-- **讀 Strict 格式（ISO/IEC 29500-1）的 .docx 時，內文文字、字元格式與表格屬性不再消失**（#308，v3.8.0 起的退步）。Strict 文件的 `w:` 綁在 `http://purl.oclc.org/ooxml/wordprocessingml/main`；reader 有五處以命名空間比對時只認得 Transitional 的 URI，找不到 `w:t`、`w:rPr`，文字讀成空字串而不報錯。
+- **讀 Strict 格式（ISO/IEC 29500-1）的 .docx 時，內文文字、字元格式與表格屬性不再消失**（#308）。Strict 文件的 `w:` 綁在 `http://purl.oclc.org/ooxml/wordprocessingml/main`；reader 有五處以命名空間比對時只認得 Transitional 的 URI，找不到 `w:t`、`w:rPr`、`w:tblPr` 的子元素，文字讀成空字串而不報錯。文字與字元格式從 v3.8.0 開始，表格屬性從 v2.0.0 就讀不到。
   - 這五處改用 `isWordprocessingMLNamespace`，兩個 URI 都接受（清單沿用 `PackageInspector.wordprocessingNamespaces`）。其他命名空間的 `t`、`rPr` 仍然不當成 WordprocessingML。
-  - 屬性也一起修正：以前 Strict 文件的 `w:val="0"` 讀不到，會被當成「開」。
-  - 編輯 Strict 文件再存檔，文字留在原處，`w:` 維持原本的 Strict URI。
-  - 還沒有涵蓋的：Strict 套件的 relationship 類型用另一組 URI，`RelationshipType` 只認得 Transitional 的，所以頁首、頁尾、圖片、超連結可能讀不到；`w:w="100%"` 這種百分比寬度也還不支援。
+  - 編輯 Strict 文件的內文再存檔，文字留在原處，`word/document.xml` 的 `w:` 維持原本的 Strict URI。
+  - 還沒有涵蓋的（#309）：Strict 專用的寫法讀不到，例如帶單位的長度（`w:w="250pt"`、`"100%"`）、`start`／`end` 對齊與縮排，被編輯到的段落或表格存檔後會少掉這些值；樣式、頁首頁尾、圖片與超連結的關聯也還沒有支援 Strict。
 - **`WordDSLSwift` 寫出的文字，頭尾有空白時 `<w:t>` 帶 `xml:space="preserve"`**（#259）。以前 DSL 建的 run 都不帶這個屬性，Word 會把 `<w:t>` 頭尾的空白去掉，所以段落裡格式不同的文字相鄰時（一般字接斜體、斜體接超連結）交界處的空格不見，字黏在一起。
   - DSL 建 run 的每一處（一般段落、Tab／換行／書籤所在的段落、超連結、表格儲存格）現在依 typed serializer 的同一條規則（頭或尾是空白，或有連續兩個空白）設定 `RunPayload.preserveSpace`。
   - **行為改變**：只有純文字、而文字符合上面那條規則的 DSL 段落（例如 `Paragraph { "  indented" }`、`Paragraph { "a  b" }`），op log 從一個 `appendParagraph(text:)` 變成 `appendParagraph(text: "")` 加一個只有一個 run 的 `setRuns`。這與 `ReverseExtractor` 對同一種 run 的寫法相同；`appendParagraph` 的 `text` 寫出的 `<w:t>` 沒有辦法帶屬性。不符合規則的段落（頭尾沒有空白，中間也沒有連續兩個空白）不變。空白的判定是 Swift 的 `Character.isWhitespace`。`setRuns` 以段落的 id 找段落，所以 id 是空字串、或與前面的段落重複時，仍用 `appendParagraph(text:)`：文字留在原來的段落，但沒有 `xml:space="preserve"`，頭尾的空白在 Word 裡一樣會被去掉。
