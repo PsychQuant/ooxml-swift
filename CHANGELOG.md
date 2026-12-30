@@ -71,6 +71,10 @@ All notable changes to ooxml-swift will be documented in this file.
   - 已知限制：非 ASCII 前綴宣告在 part 根元素（`<w:document>`、頁首、頁尾、註腳、尾註的根）上時，`DocxReader.read` 仍然拒絕。根元素屬性名稱另有一道只收 ASCII 的檢查（`DocxReader.validateAttrName`，XML 強化時加的），這次沒有動。宣告在內層元素上的可以讀。
   - 範圍：只改 reader 讀名稱的部分。文字節點與屬性值裡不合法的 UTF-8 仍以 U+FFFD 取代。`XmlNode`、`XmlAttribute` 上以 `String ==` 比對名稱的查詢（例如 `attributeValue(prefix:localName:)`）仍然不分合成形與分解形。
 
+### Changed
+
+- **`updateAllFields(isolatePerContainer:)` 的語意寫成文件，並整理標題計數的宣告位置**（#47、#49、#50）：新增 `references/updateAllFields-isolation.md`，說明兩種模式下計數器的範圍、回傳值、標題重設在容器裡的行為，以及哪些 part 會被標成已修改；函式的 doc comment 連到這份文件，並新增 `UpdateAllFieldsIsolationSemanticsTests` 逐列對應。程式行為沒有改變：註腳與章節附註的標題計數基準改為整組宣告一次（和它們的計數器一致），並在四個容器迴圈與走訪函式上註明這個 `inout` 參數在容器端不會被寫入。
+
 ## [3.22.0] - 2026-11-10
 
 ### Fixed
