@@ -71,6 +71,10 @@ All notable changes to ooxml-swift will be documented in this file.
   - **行為改變**：讀檔後 `hyperlinkReferences` 不再是空陣列，`WordDocument` 的 `==` 也會比到它。對讀進來的文件刪除頁首、頁尾、註腳、尾註裡的超連結時，不再順帶清掉 `hyperlinkReferences` 裡同 id 的項目；那個項目是正文自己的關係，各 part 的 id 互不相干。
   - 已知限制：strict 命名空間的超連結關係不列入 `hyperlinkReferences`，照舊原樣保留，`updateHyperlink` 改不到它的網址。多個超連結共用同一個關係時，對其中一個改網址，其他的會一起改。刪除超連結時只看其他正文超連結有沒有在用同一個關係；如果還有原樣保留的 raw 元素（例如包在 `w:ins` 裡的超連結）在用，關係列仍會被移除。
 
+### Changed
+
+- **`updateAllFields(isolatePerContainer:)` 的語意寫成文件，並整理標題計數的宣告位置**（#47、#49、#50）：新增 `references/updateAllFields-isolation.md`，說明兩種模式下計數器的範圍、回傳值、標題重設在容器裡的行為，以及哪些 part 會被標成已修改；函式的 doc comment 連到這份文件，並新增 `UpdateAllFieldsIsolationSemanticsTests` 逐列對應。程式行為沒有改變：註腳與章節附註的標題計數基準改為整組宣告一次（和它們的計數器一致），並在四個容器迴圈與走訪函式上註明這個 `inout` 參數在容器端不會被寫入。
+
 ## [3.22.0] - 2026-11-10
 
 ### Fixed
