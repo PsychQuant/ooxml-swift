@@ -67,6 +67,10 @@ All notable changes to ooxml-swift will be documented in this file.
   - 讀公式文字的 `OMMLParser` 一併調整，`<m:sub/>` 與 `<m:sub></m:sub>` 都讀成空欄位。它以前只認得長形式，遇到自閉合的空欄位會拿到內層公式的同名欄位：隱藏上下限的 `∑xᵢ` 會讀成 `∑ixi`，全文擷取、文字定位與取代都受影響。現在每個欄位只取自己的直接子元素，根號也只看自己的 `m:radPr` 有沒有標 `m:degHide`。
   - 順帶的行為改變：巢狀下標 `(xᵢ)ⱼ` 的文字從 `xii` 變成 `xij`；檔案裡標了 `<m:degHide m:val="1"/>` 但仍留著內容的根次，不再出現在公式文字裡。
 
+### Changed
+
+- **`updateAllFields(isolatePerContainer:)` 的語意寫成文件，並整理標題計數的宣告位置**（#47、#49、#50）：新增 `references/updateAllFields-isolation.md`，說明兩種模式下計數器的範圍、回傳值、標題重設在容器裡的行為，以及哪些 part 會被標成已修改；函式的 doc comment 連到這份文件，並新增 `UpdateAllFieldsIsolationSemanticsTests` 逐列對應。程式行為沒有改變：註腳與章節附註的標題計數基準改為整組宣告一次（和它們的計數器一致），並在四個容器迴圈與走訪函式上註明這個 `inout` 參數在容器端不會被寫入。
+
 ## [3.22.0] - 2026-11-10
 
 ### Fixed
