@@ -32,6 +32,11 @@ All notable changes to ooxml-swift will be documented in this file.
 
 - **DocxForm：`rewriteDocument` 可指定讀取上限與暫存目錄前綴**（#240 的其中兩項）— `DocxPackage.rewriteDocument` 新增三個有預設值的參數：`limit` 與 `maxEntries` 原樣傳給 `read`（與 `read`／`readParts` 相同，預設仍是 512 MB 與 10,000 個 entry），路徑由模型提供的呼叫端可以收更低的上限；`stagingPrefix` 決定輸出檔旁那個私有暫存目錄的名稱前綴。預設前綴由 `.macdoc-form-` 改為 `.docx-form-`（`DocxPackage.defaultStagingPrefix`），不再帶單一呼叫端的名字。前綴為空、超過 64 個位元組、或含 `/`、`\`、控制字元（U+0000 到 U+001F、U+007F 到 U+009F，含 NUL）時，在讀寫任何東西之前就以 `writeFailed` 拒絕；其他檔案系統不接受的前綴（例如 APFS 不收未指派的字碼）要到建立暫存目錄時才會失敗，不留下任何輸出，訊息會指出是哪個前綴。`DocxPackageError.tooLarge` 的訊息改為寫出實際套用的上限：不是整數 MB 時改用 KB 或位元組（以前 2999 個位元組的上限會寫成 0 MB，1.5 MB 會寫成 1 MB），整數 MB 的訊息不變；`read` 與 `readParts` 的訊息相同。既有呼叫不需要改。訊息裡的 CLI 旗標名稱（#240 第一項）這次沒有動，要與 macdoc 的 CLI 測試一起調整。
 
+- **內部重構：走訪 `BodyChild` 的共用機制 `BodyChildVisitor`／`BodyChildWalker`，`DocumentWalker.walkAllParagraphs` 先改用它**（#28 的第一步）。各個手寫的 walker 各自決定要不要進表格儲存格、巢狀表格與 content control；現在由 visitor 的三個屬性寫明，預設都進入。沒有公開 API，走訪的順序與範圍都和以前相同。
+  - 分成唯讀與可修改兩個版本，耗時都與表格列數成正比。`Table.rows`、`TableRow.cells`、`TableCell.paragraphs` 是計算屬性，以 `table.rows[r].cells[c].paragraphs[p]` 逐段傳成 `inout` 時，每一段都會複製整個 `rows` 陣列，耗時隨列數平方成長。每次讀檔的書籤 id 校正都會走訪全文，所以兩個版本都不用這種寫法，並各有一個列數 1000 對 4000 的比例測試。
+  - 可修改的版本寫回儲存格時不改變段落與巢狀表格的數量，所以儲存格的區塊順序紀錄（#248）仍然有效。
+  - 其餘 walker 還沒有改用：取代文字、文字搜尋、修訂傳遞、欄位更新各需要能擲出錯誤的 visit、提早結束、列欄位置或是否在 body 頂層的資訊，目前的 protocol 沒有提供。
+
 ### Fixed
 
 - **讀 Strict 格式（ISO/IEC 29500-1）的 .docx 時，內文文字、字元格式與表格屬性不再消失**（#308）。Strict 文件的 `w:` 綁在 `http://purl.oclc.org/ooxml/wordprocessingml/main`；reader 有五處以命名空間比對時只認得 Transitional 的 URI，找不到 `w:t`、`w:rPr`、`w:tblPr` 的子元素，文字讀成空字串而不報錯。文字與字元格式從 v3.8.0 開始，表格屬性從 v2.0.0 就讀不到。
