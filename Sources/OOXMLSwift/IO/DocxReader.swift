@@ -3097,6 +3097,29 @@ public struct DocxReader {
         // children) via complementary mechanisms. Keep local until parseRun
         // gains a second pre-consumer that would benefit from `@testable`
         // introspection.
+        //
+        // Foreign-namespace note (#19): the typed `rPr` lookup above matches by
+        // namespace URI (`wordChild`), so the `rPr` container is found under any
+        // prefix bound to the transitional WordprocessingML URI. This allowlist
+        // matches by local name only. A lookalike such as
+        // `<x:rPr xmlns:x="other-ns">` is therefore neither parsed as run
+        // properties nor kept in `rawElements`; foreign children whose local
+        // name is not in this set are kept. Intentional, the same policy as the
+        // paragraph-level `pPr` note (#14, in `parseParagraph`): silent-drop is
+        // the conservative response to malformed input. If a real-world
+        // document ever carries a foreign `rPr` that matters, make this
+        // allowlist check the namespace too; the lookup already does.
+        //
+        // Two other losses are not part of that policy: the input is valid
+        // OOXML and the typed lookups fall short.
+        //   - Another prefix for the transitional URI: inside `rPr`,
+        //     `parseRunProperties` reads only `b`, `i`, `strike` and `noProof`
+        //     by namespace URI. Its other typed properties (`rStyle`, `rFonts`,
+        //     `sz`, `color`, `u`, ...) are looked up by the literal `w:` name
+        //     but skipped by local name, so they are neither parsed nor kept.
+        //     `drawing` is lost the same way in this function.
+        //   - Strict OOXML binds `w` to another URI, so `t` is dropped here
+        //     along with `rPr`: the run loses its text, not only its formatting.
         let recognizedRunChildren: Set<String> = ["rPr", "t", "drawing", "oMath", "oMathPara"]
         var collectedRawElements: [RawElement] = []
         for child in element.children ?? [] {
