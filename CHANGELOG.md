@@ -66,6 +66,10 @@ All notable changes to ooxml-swift will be documented in this file.
 - **`wrapCaptionSequenceFields(insertBookmark: true)` 的書籤標記跟著 SEQ 欄位走**（#24）。包住 SEQ 欄位的 `<w:bookmarkStart>`／`<w:bookmarkEnd>` 兩個 run 原本沒有繼承來源 run 的 `position`。從檔案讀進來的段落，run 都帶 `position`，寫出時依它排序，沒有 `position` 的標記會被排到段落最後，書籤就不再包住欄位（與 PsychQuant/che-word-mcp#267 修掉的 SEQ run 問題同一類）。現在兩個標記 run 與 SEQ run 一樣繼承來源 run 的 `position`。
   - 程式建立的段落（run 沒有 `position`）輸出不變。
 
+### Changed
+
+- **`updateAllFields(isolatePerContainer:)` 的語意寫成文件，並整理標題計數的宣告位置**（#47、#49、#50）：新增 `references/updateAllFields-isolation.md`，說明兩種模式下計數器的範圍、回傳值、標題重設在容器裡的行為，以及哪些 part 會被標成已修改；函式的 doc comment 連到這份文件，並新增 `UpdateAllFieldsIsolationSemanticsTests` 逐列對應。程式行為沒有改變：註腳與章節附註的標題計數基準改為整組宣告一次（和它們的計數器一致），並在四個容器迴圈與走訪函式上註明這個 `inout` 參數在容器端不會被寫入。
+
 ## [3.22.0] - 2026-11-10
 
 ### Fixed
