@@ -69,6 +69,10 @@ All notable changes to ooxml-swift will be documented in this file.
   - 還沒有涵蓋的：段落層內容控制項與 `<mc:AlternateContent>` 裡的圖片（內容是原始 XML 字串，沒有 `Drawing`），以及 tree-backed 讀法（`wireTreeBackedViews: true`）下段落的 `runs` 不帶 `drawing`，這幾種尺寸仍是 `0x0`。
   - `updateImage`、`setImageStyle`、`deleteImage` 找圖片的範圍這次沒有動。
 
+### Changed
+
+- **`updateAllFields(isolatePerContainer:)` 的語意寫成文件，並整理標題計數的宣告位置**（#47、#49、#50）：新增 `references/updateAllFields-isolation.md`，說明兩種模式下計數器的範圍、回傳值、標題重設在容器裡的行為，以及哪些 part 會被標成已修改；函式的 doc comment 連到這份文件，並新增 `UpdateAllFieldsIsolationSemanticsTests` 逐列對應。程式行為沒有改變：註腳與章節附註的標題計數基準改為整組宣告一次（和它們的計數器一致），並在四個容器迴圈與走訪函式上註明這個 `inout` 參數在容器端不會被寫入。
+
 ## [3.22.0] - 2026-11-10
 
 ### Fixed
