@@ -19,6 +19,10 @@ All notable changes to ooxml-swift will be documented in this file.
   - `[BodyChild].blocks(showing:)`：依指定的修訂檢視列出段落與表格，標記不在該檢視裡的段落接到下一段（`BodyBlock`），中間夾著書籤或註解範圍的標記時也一樣。表格列的插入與刪除不套用。
   - raw XML 裡只有空白的 `w:t`，讀取介面會還原；寫出的 raw XML 不變，仍是 #249。行內 `w:sdt` 之後的空白仍受 #249 的形態 2a 影響。
   - 讀檔時多記下 run、`w:fldSimple`、巢狀內容控制項的子元素順序。這些紀錄不參與 `==`，也不寫出；對應的內容被改過之後就不再使用。寫檔與接受／拒絕修訂的行為不變。
+- **`DocxForm`：回報缺少的段落 ID、字級推定的依據，並可預覽表格選取**（macdoc#373、#374、#375）。`classify` 的順序與回傳型別、字級的推定方式都不變。
+  - `FormClassifier.classificationReport(documentXML:numberingXML:withCells:)` 回傳 `ClassificationReport`：分類結果，加上讀不到 `w14:paraId` 的段落數。
+  - `FormResult.fieldSizeEvidence`（`FieldSizeEvidence`）：推定字級時的填寫段落數、有明確字級的段落數與實際採用的樣本數。沒有寫明、從樣式繼承的字級仍不解析。
+  - `FormPlan.previewTableDefaults(in:)` 列出 `apply` 會選取或略過的儲存格（`TableCellPreview`：座標、原因、段落 ID、前 30 字），不改檔案。
 - **`DocxForm`：`FormComparison.compare` 比對兩份填好的同一張表**（macdoc#333）。同一層的表格依文字相同的儲存格與格線配對並維持順序，巢狀表格在配對到的儲存格裡各自配對；找不到對應的表回報為只有一份有。儲存格依格線位置配對，回報文字（含清單項目符號、舊式核取方塊與下拉欄位的狀態）、`w:highlight`、`w:shd`、`w:sym` 的字型、垂直合併延續格裡的文字，以及 `docProps/core.xml` 作者與最後修改者的不同；兩份都有的內容不列出，追蹤修訂刪除或移走的文字不算。列數、欄數或合併方式不同的表、格線無法判讀的表各只回報一次，不逐格比。表格以外的段落、文字方塊、圖片、自動編號、字色、底線、刪除線、整段或整格的底色，以及來自樣式的螢光與底色都不比。主文件的根元素不是 `w:document` 時丟出 `FormComparisonError`。只讀，不寫任何檔案。
 - **`<w:rFonts>` 帶 `w:cs` 的文件可以升級成 typed 腳本，不再整份落 raw**（#260）：reverse 讀到 run 或段落標記的 `<w:rFonts>` 帶 `w:cs`（或 `w:cstheme`）時，原本以 `rFonts-attr` 放棄整個 `word/document.xml`。typed model 的 writer 設字型時寫出的正是四個屬性都有的 `<w:rFonts w:ascii=… w:hAnsi=… w:eastAsia=… w:cs=…/>`，所以 che-word-mcp 自己產生、只設過字型的文件，匯出的腳本只剩一行 JSON。
   - `RunPayload` 新增三個選填欄位：`fontCs`（`w:cs`）、`fontCsTheme`（`w:cstheme`）、`fontAttributeOrder`（`<w:rFonts>` 屬性在來源裡的順序）。三者都放在 `init` 參數的最後、預設 `nil`，既有呼叫端不必改。
@@ -44,6 +48,11 @@ All notable changes to ooxml-swift will be documented in this file.
   - 這五處改用 `isWordprocessingMLNamespace`，兩個 URI 都接受（清單沿用 `PackageInspector.wordprocessingNamespaces`）。其他命名空間的 `t`、`rPr` 仍然不當成 WordprocessingML。
   - 編輯 Strict 文件的內文再存檔，文字留在原處，`word/document.xml` 的 `w:` 維持原本的 Strict URI。
   - 還沒有涵蓋的（#309）：Strict 專用的寫法讀不到，例如帶單位的長度（`w:w="250pt"`、`"100%"`）、`start`／`end` 對齊與縮排，被編輯到的段落或表格存檔後會少掉這些值；樣式、頁首頁尾、圖片與超連結的關聯也還沒有支援 Strict。
+- **填寫 `// @slot-raw` 的段落時，表單標籤不再跟著套上待填空格的底線**（macdoc#343）。以前整段套用最長的 run 的格式，待填空格比標籤長時，標籤也加了底線。
+  - 主要格式改取有可見文字的 run 中最長的一個；只有空白或 `_` 的 run 不算，除非整段都是。
+  - 範本有帶底線、只含空白的 run 時，填入值裡連續 3 個以上的半形空格另成一個 run，套用最長的待填空格的格式；段首的空格當成縮排，不拆。全形空格與不斷行空格不在此列。所以填完的段落可以有好幾個 run，以前固定是一個。
+- **slot 的填寫值含換行或 tab 時報錯，不再無聲寫成別的內容**（macdoc#325）。DSL、`appendParagraph`、`setRuns` 與 `// @slot-raw` 四種寫法都檢查 LF、CR 與 tab，錯誤指出 slot 名稱與行號，不附填寫的內容。沒有改過的預設值照樣可以重播：原文有換行或 tab 的段落，匯出時改用 `// @slot` 指示行並保留原文。
+  - 解碼字串跳脫時逐 Unicode scalar 處理，`\n`、`\t` 後面接組合符號或 ZWJ 時不再變成一般文字（#285 的一部分；以組合符號開頭的字串仍無法匯入，但會報錯）。
 - **`WordDSLSwift` 寫出的文字，頭尾有空白時 `<w:t>` 帶 `xml:space="preserve"`**（#259）。以前 DSL 建的 run 都不帶這個屬性，Word 會把 `<w:t>` 頭尾的空白去掉，所以段落裡格式不同的文字相鄰時（一般字接斜體、斜體接超連結）交界處的空格不見，字黏在一起。
   - DSL 建 run 的每一處（一般段落、Tab／換行／書籤所在的段落、超連結、表格儲存格）現在依 typed serializer 的同一條規則（頭或尾是空白，或有連續兩個空白）設定 `RunPayload.preserveSpace`。
   - **行為改變**：只有純文字、而文字符合上面那條規則的 DSL 段落（例如 `Paragraph { "  indented" }`、`Paragraph { "a  b" }`），op log 從一個 `appendParagraph(text:)` 變成 `appendParagraph(text: "")` 加一個只有一個 run 的 `setRuns`。這與 `ReverseExtractor` 對同一種 run 的寫法相同；`appendParagraph` 的 `text` 寫出的 `<w:t>` 沒有辦法帶屬性。不符合規則的段落（頭尾沒有空白，中間也沒有連續兩個空白）不變。空白的判定是 Swift 的 `Character.isWhitespace`。`setRuns` 以段落的 id 找段落，所以 id 是空字串、或與前面的段落重複時，仍用 `appendParagraph(text:)`：文字留在原來的段落，但沒有 `xml:space="preserve"`，頭尾的空白在 Word 裡一樣會被去掉。
@@ -67,10 +76,11 @@ All notable changes to ooxml-swift will be documented in this file.
     - slot 不會綁到已經被 undo 的 `setRuns`。
     - 無法填入的 slot 改丟 `slotDesignationFailure`：同一個 paraId 有兩個以上的頂層段落（以前會把第一段的文字寫進每一段，不填值也會；先刪除再以同一個 paraId 新增的段落只算新的那一個）、段落沒有可替換的文字、最後的內容來自後面的 `setText`／`setParagraphContent`（例如帶書籤的段落）或段落後來被刪除、paraId 是空字串、slot 名稱或 paraId 有指示行寫不進去的內容（頭尾空白、任何換行或控制字元；單獨的 `\r` 也會結束 `//` 註解，後面的字會變成腳本裡的程式碼）。
     - 沒有指定 slot 時，匯出結果不變。
-  - **以前匯出的腳本**：沒有 slot 的，以及 `ReverseExtractor` 產生的 log（`macdoc word reverse`、`export_script` 的預設路徑）匯出的帶 slot 腳本，照常可以匯入。下列三種帶 slot 的腳本現在會被拒絕，要重新匯出；前兩種的 slot 本來就沒有作用，填什麼都不會進到文件；第三種會蓋掉其他段落的文字：
+  - **以前匯出的腳本**：沒有 slot 的，以及 `ReverseExtractor` 產生的 log（`macdoc word reverse`、`export_script` 的預設路徑）匯出的帶 slot 腳本，照常可以匯入。下列四種帶 slot 的腳本現在會被拒絕，要重新匯出；前兩種的 slot 本來就沒有作用，填什麼都不會進到文件；第三種會蓋掉其他段落的文字；第四種分不出換行是原文還是填寫的內容（macdoc#325）：
     - 用 3.22.0 或更早版本，從 `source: .word` 的 log（例如 `apply(operations:source: .word)` 或同等的 sidecar）對單純段落指定 slot 匯出的腳本。
     - 用 3.22.0 或更早版本，從後面還有 op 蓋掉同一段落的 log 匯出、而且內文引用的預設值不是空字串的腳本。
     - `// @slot` 指到的 paraId 有兩個以上段落的腳本。內文引用同一個 slot 的兩個段落（`Paragraph(…) { slot }` 寫兩次）仍然可以匯入，兩段都套用同一個值。
+    - slot 寫在 `Paragraph` 內文、預設值含換行或 tab 的腳本，即使沒有改過值。
 - **XML 空白的判定改成逐 Unicode scalar，不再漏掉 CRLF**（#256、#257）。Swift 把 CR LF 當成一個 `Character`，它不等於 `" "`、`"\t"`、`"\n"`、`"\r"` 中的任何一個，逐 `Character` 比對這四個會漏掉它（與 #163 同一個成因）。新增內部的 `Character.isXMLWhitespace`（U+0020、U+0009、U+000A、U+000D，逐 scalar），下列三處改用它：
   - `OperationReducer.setFragmentText`：`setRunFormatInRange` 拆開 run 之後，頭或尾是 CRLF 的片段現在也帶 `xml:space="preserve"`（#256）。頭尾改看第一個與最後一個 scalar，所以「空格加組合符號」開頭的片段也算。
   - `WhitespaceOverlay`：`<w:t`、`<w:delText` 後面直接接 CRLF 時現在被認成標籤名稱的邊界。以前這個元素不被計數，同一個 part 裡它之後的保留空白序號都錯位一格（#257）。
