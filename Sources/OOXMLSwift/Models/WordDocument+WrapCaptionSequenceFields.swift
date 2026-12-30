@@ -314,7 +314,7 @@ extension WordDocument {
             // paragraph the runs carry a source position and are emitted in
             // position order; a marker run left without one falls out of that
             // order and lands away from the field it wraps (same failure as
-            // #93 had for the SEQ run itself).
+            // PsychQuant/che-word-mcp#267 had for the SEQ run itself).
             startRun.position = preRun.position
             newRuns.append(startRun)
             newRuns.append(seqRun)

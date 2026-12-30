@@ -4,7 +4,7 @@ import XCTest
 /// PsychQuant/ooxml-swift#24: with `insertBookmark: true`,
 /// `wrapCaptionSequenceFields` builds a `<w:bookmarkStart>` run and a
 /// `<w:bookmarkEnd>` run around the SEQ run. The SEQ run inherits the source
-/// run's `position` (#93); the two marker runs did not, so in a paragraph
+/// run's `position` (PsychQuant/che-word-mcp#267); the two marker runs did not, so in a paragraph
 /// loaded by the reader (runs carry `position > 0`) the markers were emitted
 /// apart from the field they wrap.
 final class Issue24BookmarkMarkerPositionTests: XCTestCase {
