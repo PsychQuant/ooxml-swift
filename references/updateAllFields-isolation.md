@@ -5,7 +5,7 @@
 public mutating func updateAllFields(isolatePerContainer: Bool = false) -> [String: Int]
 ```
 
-實作在 `Sources/OOXMLSwift/Models/WordDocument+UpdateAllFields.swift`。本文每一列行為都有測試對應，見 `Tests/OOXMLSwiftTests/UpdateAllFieldsIsolationSemanticsTests.swift` 與 `UpdateAllFieldsCounterIsolationTests.swift`。
+實作在 `Sources/OOXMLSwift/Models/WordDocument+UpdateAllFields.swift`。計數範圍與 `\s N` 重設的兩張對照表，測試見 `Tests/OOXMLSwiftTests/UpdateAllFieldsIsolationSemanticsTests.swift` 與 `UpdateAllFieldsCounterIsolationTests.swift`；表格裡的 SEQ 與標題見 `Issue94UpdateAllFieldsContainerCoverageTests.swift`。`Heading1` 不會被認成標題、包在超連結等元素裡的 SEQ 不更新，是讀程式碼得到的，沒有測試。
 
 ## 它做什麼
 
@@ -41,7 +41,7 @@ public mutating func updateAllFields(isolatePerContainer: Bool = false) -> [Stri
 ### 什麼時候傳 `true`
 
 - 頁首、頁尾、註腳裡的編號和本文無關，各自要從 1 開始時，傳 `true`。
-- 預設的 `false` 是為了相容舊版行為：所有容器共用一組計數器。每個識別字只出現在一個容器（或只出現在本文）時，兩種模式寫進欄位的數字相同；回傳值仍然不同（見上表）。
+- 預設的 `false` 是為了相容舊版行為：所有容器共用一組計數器。每個識別字只出現在一個容器（或只出現在本文），而且那個容器裡的 SEQ 沒有帶 `\s N` 時，兩種模式寫進欄位的數字相同。回傳值只在識別字出現在本文以外的容器時才不同（見上表）；只出現在本文的識別字，兩種模式回傳的數字也相同。
 
 ## 標題重設（`\s N`）
 
@@ -60,7 +60,7 @@ SEQ 欄位帶 `\s N` 時，遇到新的第 N 層標題就從 1 重新算。
 
 ## 哪些 part 會被標成已修改
 
-只有快取結果**真的被改寫**的 part 才會被標成已修改。數字本來就正確的頁首、頁尾不會被重寫，這是為了不讓頁首裡的浮水印、圖形等內容因為不必要的重新序列化而受影響（#42）。同一份文件連續呼叫兩次，第二次不會標任何 part。
+只有快取結果**真的被改寫**的 part 才會被標成已修改。數字本來就正確的頁首、頁尾不會被重寫，這是為了不讓頁首裡的浮水印、圖形等內容因為不必要的重新序列化而受影響（PsychQuant/che-word-mcp#42）。同一份文件連續呼叫兩次，第二次不會標任何 part。
 
 ## 實作上的備註
 

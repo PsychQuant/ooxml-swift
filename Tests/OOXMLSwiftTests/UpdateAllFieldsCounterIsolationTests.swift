@@ -11,8 +11,8 @@ import XCTest
 /// 2. Isolation flag resets counters per container family
 ///
 /// The flag's full semantics are written up in
-/// `references/updateAllFields-isolation.md`; each row of that document is
-/// pinned by `UpdateAllFieldsIsolationSemanticsTests`.
+/// `references/updateAllFields-isolation.md`; its tables are pinned by
+/// `UpdateAllFieldsIsolationSemanticsTests`.
 final class UpdateAllFieldsCounterIsolationTests: XCTestCase {
 
     private func captionParagraph(identifier: String, initialCached: String = "0") -> Paragraph {
