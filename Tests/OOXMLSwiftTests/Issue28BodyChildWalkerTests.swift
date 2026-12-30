@@ -160,10 +160,11 @@ final class Issue28BodyChildWalkerTests: XCTestCase {
     /// rows. `DocxReader` runs the read-only walk on every read.
     ///
     /// Scale: 1000 → 4000 rows. In a debug build that indexed form measured a
-    /// ratio of 15 between these sizes, while the linear walk takes about 50 ms
-    /// at the small end. The 32 cells per row only raise the linear cost above
-    /// `XCTAssertScalesLinearly`'s noise floor; the rows share one cells array,
-    /// which keeps the input small.
+    /// ratio of 16 to 19 between these sizes, while the linear walks take about
+    /// 50 ms at the small end. The 32 cells per row only raise the linear cost
+    /// above `XCTAssertScalesLinearly`'s noise floor; the rows share one cells
+    /// array, which keeps the input small. A regression makes each of the two
+    /// tests take one to two minutes, not hours.
     private func makeLongTable(rows: Int) -> [BodyChild] {
         let row = TableRow(cells: (0..<32).map { TableCell(text: "c\($0)") })
         return [.table(Table(rows: Array(repeating: row, count: rows)))]
