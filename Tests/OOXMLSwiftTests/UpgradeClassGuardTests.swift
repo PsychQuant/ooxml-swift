@@ -101,6 +101,23 @@ final class UpgradeClassGuardTests: XCTestCase {
                 docGridType: "linesAndChars", docGridLinePitch: 286,
                 pageSizeCode: 9, sectionType: "continuous")),
         ]),
+        ("rFonts cs + source attribute order (#260)", [
+            .appendParagraph(in: nil, paragraph: ParagraphPayload(
+                text: "", paraId: "P1",
+                paragraphMarkRun: RunPayload(
+                    text: "", fontAscii: "Times New Roman", fontEastAsia: "標楷體",
+                    fontHAnsi: "Times New Roman",
+                    fontCs: "Mangal", fontCsTheme: "minorBidi",
+                    fontAttributeOrder: ["ascii", "hAnsi", "eastAsia", "cs", "cstheme"]))),
+            .setRuns(target: ElementID(rawString: "w14:paraId=P1"), runs: [
+                RunPayload(text: "typed writer order", fontAscii: "Times New Roman",
+                           fontEastAsia: "標楷體", fontHAnsi: "Times New Roman",
+                           fontCs: "Mangal",
+                           fontAttributeOrder: ["ascii", "hAnsi", "eastAsia", "cs"]),
+                RunPayload(text: "canonical order", fontAscii: "Times New Roman",
+                           fontCs: "Mangal", fontCsTheme: "minorBidi"),
+            ]),
+        ]),
     ]
 
     /// Parameterized guard: every upgrade class must (1) actually upgrade
