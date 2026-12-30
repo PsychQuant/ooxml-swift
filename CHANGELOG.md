@@ -69,6 +69,10 @@ All notable changes to ooxml-swift will be documented in this file.
   - **行為改變**：來源檔本身就有未宣告的前綴時，該 part 被重寫的那次存檔會順帶補上宣告。overlay 模式下沒有改動的 part 仍原樣保留。
   - 已知限制：表裡沒有的前綴（`w16cid`、`w16se`、`wp14` 等）不會補；宣告只加在寫出的位元組上，記憶體中的 tree 不變；`getAllParagraphs()` 的走訪範圍不變（仍不進巢狀表格）。
 
+### Changed
+
+- **`updateAllFields(isolatePerContainer:)` 的語意寫成文件，並整理標題計數的宣告位置**（#47、#49、#50）：新增 `references/updateAllFields-isolation.md`，說明兩種模式下計數器的範圍、回傳值、標題重設在容器裡的行為，以及哪些 part 會被標成已修改；函式的 doc comment 連到這份文件，並新增 `UpdateAllFieldsIsolationSemanticsTests` 逐列對應。程式行為沒有改變：註腳與章節附註的標題計數基準改為整組宣告一次（和它們的計數器一致），並在四個容器迴圈與走訪函式上註明這個 `inout` 參數在容器端不會被寫入。
+
 ## [3.22.0] - 2026-11-10
 
 ### Fixed
