@@ -3614,7 +3614,7 @@ public struct DocxReader {
     static let MAX_TABLE_NEST_DEPTH = 5
 
     private static func isWordprocessingMLElement(_ element: XMLElement) -> Bool {
-        element.uri == wordprocessingMLNamespace
+        isWordprocessingMLNamespace(element.uri)
             || (element.uri == nil && element.name?.hasPrefix("w:") == true)
     }
 
@@ -3633,7 +3633,7 @@ public struct DocxReader {
     ) -> String? {
         (element.attributes ?? []).first { attribute in
             guard attribute.localName == localName else { return false }
-            return attribute.uri == wordprocessingMLNamespace
+            return isWordprocessingMLNamespace(attribute.uri)
                 || (attribute.uri == nil && attribute.name?.hasPrefix("w:") == true)
         }?.stringValue
     }
