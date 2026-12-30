@@ -1012,14 +1012,19 @@ public struct DocxReader {
         // `DocumentWalker.walkAllParagraphs` instead of the private
         // `Self.walkAllParagraphs` duplicate. Same recursion shape, single
         // source of truth — verify R5 P2 #13 (DA C4 walker centralization).
+        //
+        // #232: ids come from the file. An id at or above
+        // `IdAllocation.ceiling` is left out of the calibration: `+ 1` on
+        // `Int.max` trapped here, while reading the file. The counter then
+        // starts past the largest ordinary id and counts up, so it cannot
+        // reach the out-of-range one.
         var maxBookmarkId = 0
+        func note(_ id: Int) {
+            if id < IdAllocation.ceiling, id > maxBookmarkId { maxBookmarkId = id }
+        }
         DocumentWalker.walkAllParagraphs(in: document) { para, _ in
-            for bookmark in para.bookmarks where bookmark.id > maxBookmarkId {
-                maxBookmarkId = bookmark.id
-            }
-            for marker in para.bookmarkMarkers where marker.id > maxBookmarkId {
-                maxBookmarkId = marker.id
-            }
+            for bookmark in para.bookmarks { note(bookmark.id) }
+            for marker in para.bookmarkMarkers { note(marker.id) }
         }
         // v0.19.6+ (#212): also walk body-level `.bookmarkMarker` BodyChild
         // entries (TOC anchors that wrap multiple paragraphs land at body
@@ -1029,7 +1034,7 @@ public struct DocxReader {
             for child in children {
                 switch child {
                 case .bookmarkMarker(let marker):
-                    if marker.id > maxBookmarkId { maxBookmarkId = marker.id }
+                    note(marker.id)
                 case .contentControl(_, let inner):
                     collectBodyLevelBookmarkIds(inner)
                 case .paragraph, .table, .rawBlockElement:
