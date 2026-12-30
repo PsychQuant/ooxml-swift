@@ -74,12 +74,25 @@ public struct CleanupSkip: Equatable {
     }
 }
 
+/// Coverage of automatic field-size selection in the original document
+/// (macdoc#374). A field is one distinct paragraph after table expansion.
+public struct FieldSizeEvidence: Equatable {
+    public let totalFields: Int
+    /// Fields contributing at least one explicit size to the mode.
+    public let fieldsWithExplicitSize: Int
+    /// Number of votes, including multiple sized text runs in a single field.
+    /// A field without text can contribute its paragraph mark instead.
+    public let sampleCount: Int
+}
+
 public struct FormResult {
     public let documentXML: [UInt8]
     /// The size applied to `--field` paragraphs, when any were named.
     public let fieldSize: FieldSize?
     /// True when the size was derived from the fields rather than given.
-    public let fieldSizeWasDerived: Bool
+    public var fieldSizeWasDerived: Bool { fieldSizeEvidence != nil }
+    /// Nil for a caller-specified size or a plan with no fields.
+    public let fieldSizeEvidence: FieldSizeEvidence?
     /// Runs holding a box glyph that were left alone because they carry other content.
     public let skippedCheckboxRuns: Int
     /// Fields whose cell cleanup was skipped, in plan order.
@@ -162,16 +175,17 @@ public struct FormPlan: Equatable {
         _ = try FormOperations.checkDeletions(removals, tables: tables, truncateFrom: truncateFrom, in: editor.index)
 
         var size: FieldSize?
-        var derived = false
+        var evidence: FieldSizeEvidence?
         if !fields.isEmpty {
             if let given = fieldSize {
                 size = given
             } else {
-                guard let half = FormOperations.mode(try FormOperations.collectFieldSizes(fields, in: editor.index)) else {
+                let samples = try FormOperations.collectFieldSizes(fields, in: editor.index)
+                guard let half = FormOperations.mode(samples.sizes) else {
                     throw FormError.noFieldSize
                 }
                 size = FieldSize(halfPoints: half)
-                derived = true
+                evidence = samples.evidence
             }
         }
 
@@ -199,7 +213,7 @@ public struct FormPlan: Equatable {
 
         // 3. The result must be well-formed XML.
         try Self.checkWellFormed(editor.bytes)
-        return FormResult(documentXML: editor.bytes, fieldSize: size, fieldSizeWasDerived: derived,
+        return FormResult(documentXML: editor.bytes, fieldSize: size, fieldSizeEvidence: evidence,
                           skippedCheckboxRuns: skipped, skippedCleanups: cleanupSkips,
                           addedFinalParagraph: addedFinalParagraph, tableDefaultsReports: expansion.reports)
     }

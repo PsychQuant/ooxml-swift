@@ -214,9 +214,12 @@ enum FormOperations {
     /// Explicit sizes contributed by the designated fields, per the spec:
     /// each own run with text contributes its own `w:sz`; a field without
     /// any run with text contributes its paragraph-mark `w:sz`.
-    static func collectFieldSizes(_ ids: [String], in index: XMLTagIndex) throws -> [Int] {
+    static func collectFieldSizes(_ ids: [String], in index: XMLTagIndex) throws
+        -> (sizes: [Int], evidence: FieldSizeEvidence) {
         var sizes: [Int] = []
+        var contributingFields = 0
         for id in ids {
+            let before = sizes.count
             let p = try locate(id, in: index)
             let textRuns = FormLocator.ownRuns(of: p, in: index)
                 .filter { !FormLocator.runText($0, in: index).isEmpty }
@@ -228,8 +231,10 @@ enum FormOperations {
                     if let size = explicitSize(of: ownRPr(of: r, in: index), in: index) { sizes.append(size) }
                 }
             }
+            if sizes.count > before { contributingFields += 1 }
         }
-        return sizes
+        return (sizes, FieldSizeEvidence(totalFields: ids.count, fieldsWithExplicitSize: contributingFields,
+                                         sampleCount: sizes.count))
     }
 
     /// Most common value, ties to the larger value; nil when empty.
