@@ -287,15 +287,25 @@ extension RawChannelSlotTests {
 
     /// A `// @slot-raw` directive in a script with NO word/document.xml
     /// carryPart refuses — never a silent no-op (verify round 2, Codex HIGH).
+    /// The script declares and supplies `ghost`, so the missing carry is the
+    /// only thing wrong with it (#95 refuses an undeclared slot name first).
     func testRawDirectiveWithoutDocumentCarryRefuses() throws {
         let script = """
             // @slot-raw ghost DEAD0000
             import WordDSLSwift
 
-            let document = WordDocument {
+            func makeDocument(
+                ghost: String
+            ) -> WordDocument {
+                WordDocument {
                 Section(id: "main") {
                 }
+                }
             }
+
+            let document = makeDocument(
+                ghost: "值"
+            )
             """
         XCTAssertThrowsError(try ScriptImporter.parse(source: script)) { error in
             guard case TranscodeError.rawSlotExecutionFailure(_, let reason) = error else {
