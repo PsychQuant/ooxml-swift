@@ -46,6 +46,16 @@ extension WordDocument {
         resyncBodyFromDocumentTree()
     }
 
+    /// `apply(operations:)` with the op IDs chosen by the caller, so a caller
+    /// that reports failures can map the ID in an error back to its own
+    /// reference for the operation (#261). Timestamps and sources are
+    /// assigned as in `apply(operations:)`.
+    mutating func apply(operations: [Operation], opIDs: [UUID],
+                        source: OpSource = .swift) throws {
+        try appendAndMaterialize(operations, source: source, replayOpIDs: opIDs)
+        resyncBodyFromDocumentTree()
+    }
+
     /// Applies a fully formed operation log while preserving every entry's
     /// identity, timestamp, and source. Use this for script/JSONL replay:
     /// control operations and `lib:<producer-opID>` references rely on those
