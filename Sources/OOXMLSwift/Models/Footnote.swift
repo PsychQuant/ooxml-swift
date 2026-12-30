@@ -142,8 +142,8 @@ public struct FootnotesCollection: Equatable {
     /// 取得下一個可用的腳註 ID
     mutating func nextFootnoteId() -> Int {
         // 腳註 ID 從 1 開始（0 和 -1 是保留的分隔符）
-        let maxId = footnotes.map { $0.id }.max() ?? 0
-        return max(1, maxId + 1)
+        // #232: ids come from the file; one at Int.max made `+ 1` trap.
+        IdAllocation.nextId(after: footnotes.map { $0.id }, whenEmpty: 1, floor: 1)
     }
 
     /// 產生完整的 footnotes.xml 內容
@@ -314,8 +314,8 @@ public struct EndnotesCollection: Equatable {
     /// 取得下一個可用的尾註 ID
     mutating func nextEndnoteId() -> Int {
         // 尾註 ID 從 1 開始（0 和 -1 是保留的分隔符）
-        let maxId = endnotes.map { $0.id }.max() ?? 0
-        return max(1, maxId + 1)
+        // #232: ids come from the file; one at Int.max made `+ 1` trap.
+        IdAllocation.nextId(after: endnotes.map { $0.id }, whenEmpty: 1, floor: 1)
     }
 
     /// 產生完整的 endnotes.xml 內容
