@@ -56,7 +56,7 @@ internal enum DocumentWalker {
     /// key the paragraph lives in. Recurses into table cells, nested tables,
     /// and block-level content-control children so callers see the same
     /// universe regardless of where the paragraph is nested.
-    static func walkAllParagraphs(in document: WordDocument, visit: @escaping (Paragraph, _ partKey: String) -> Void) {
+    static func walkAllParagraphs(in document: WordDocument, visit: (Paragraph, _ partKey: String) -> Void) {
         // Body
         walkBodyChildren(document.body.children, partKey: bodyPartKey, visit: visit)
         // Headers — v0.19.5+ (#56 R5 P0 #6): walk bodyChildren so paragraphs
@@ -83,10 +83,13 @@ internal enum DocumentWalker {
     private static func walkBodyChildren(
         _ children: [BodyChild],
         partKey: String,
-        visit: @escaping (Paragraph, _ partKey: String) -> Void
+        visit: (Paragraph, _ partKey: String) -> Void
     ) {
-        var visitor = PartParagraphVisitor(initialState: partKey, visit: visit)
-        BodyChildWalker.walk(children, visitor: &visitor)
+        // The visitor stores `visit`, but does not outlive this call.
+        withoutActuallyEscaping(visit) { visit in
+            var visitor = PartParagraphVisitor(initialState: partKey, visit: visit)
+            BodyChildWalker.walk(children, visitor: &visitor)
+        }
     }
 
     // MARK: - findUnrecognizedChild
