@@ -1825,8 +1825,14 @@ public enum OperationReducer {
     /// (its whitespace was interior), so it cannot be inherited.
     private static func setFragmentText(_ t: XmlNode, _ text: String) {
         t.children = [XmlNode.text(text)]
-        let isXMLWhitespace: (Character) -> Bool = { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" }
-        if let first = text.first, let last = text.last, isXMLWhitespace(first) || isXMLWhitespace(last) {
+        // Judged on the first and last Unicode scalar, not on the first and
+        // last `Character`. Swift reads CR LF as one `Character`, and a space
+        // followed by a combining mark as one `Character` too; neither equals
+        // `" "`, `"\t"`, `"\n"` or `"\r"`, so a fragment edged by either would
+        // otherwise go without the attribute (#256).
+        let scalars = text.unicodeScalars
+        if let first = scalars.first, let last = scalars.last,
+           first.isXMLWhitespace || last.isXMLWhitespace {
             t.setAttribute(prefix: "xml", localName: "space", value: "preserve")
         }
     }
@@ -2196,22 +2202,19 @@ public enum OperationReducer {
     /// Builds a `<w:rPr>` from a RunPayload's formatting fields, or nil when
     /// none are set. Children follow CT_RPr schema order: rFonts, b, bCs, i,
     /// iCs, color, sz, szCs, u, vertAlign. rFonts attributes follow Word's
-    /// observed order: ascii, eastAsia, hAnsi, hint, asciiTheme,
-    /// eastAsiaTheme, hAnsiTheme. Shared by run rPr and the pPr/rPr
-    /// paragraph-mark properties (word-canonical-forms task 3.1).
+    /// observed order: ascii, eastAsia, hAnsi, cs, hint, asciiTheme,
+    /// eastAsiaTheme, hAnsiTheme, cstheme — unless the payload recorded a
+    /// different source order in `fontAttributeOrder` (#260), which is then
+    /// stamped back. Shared by run rPr and the pPr/rPr paragraph-mark
+    /// properties (word-canonical-forms task 3.1).
     private static func makeRPr(_ run: RunPayload) -> XmlNode? {
         var rPrChildren: [XmlNode] = []
-        if run.fontAscii != nil || run.fontEastAsia != nil || run.fontHAnsi != nil
-            || run.fontHint != nil || run.fontAsciiTheme != nil
-            || run.fontEastAsiaTheme != nil || run.fontHAnsiTheme != nil {
+        let fontAttributes = run.rFontsAttributesInStampOrder
+        if !fontAttributes.isEmpty {
             let rFonts = XmlNode.element(prefix: "w", localName: "rFonts")
-            if let v = run.fontAscii { rFonts.setAttribute(prefix: "w", localName: "ascii", value: v) }
-            if let v = run.fontEastAsia { rFonts.setAttribute(prefix: "w", localName: "eastAsia", value: v) }
-            if let v = run.fontHAnsi { rFonts.setAttribute(prefix: "w", localName: "hAnsi", value: v) }
-            if let v = run.fontHint { rFonts.setAttribute(prefix: "w", localName: "hint", value: v) }
-            if let v = run.fontAsciiTheme { rFonts.setAttribute(prefix: "w", localName: "asciiTheme", value: v) }
-            if let v = run.fontEastAsiaTheme { rFonts.setAttribute(prefix: "w", localName: "eastAsiaTheme", value: v) }
-            if let v = run.fontHAnsiTheme { rFonts.setAttribute(prefix: "w", localName: "hAnsiTheme", value: v) }
+            for attribute in fontAttributes {
+                rFonts.setAttribute(prefix: "w", localName: attribute.localName, value: attribute.value)
+            }
             rPrChildren.append(rFonts)
         }
         func appendOnOff(_ localName: String, _ value: Bool?) {
