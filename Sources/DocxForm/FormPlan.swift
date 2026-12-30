@@ -139,8 +139,14 @@ public struct FormPlan: Equatable {
 
     /// Every paragraph id the plan names, without duplicates, in plan order.
     var namedIds: [String] {
-        unique(fields + tableDefaults.map(\.anchor) + tickList + insertions.map(\.anchor) + removals + removedTables
-            + (truncateFrom.map { [$0] } ?? []))
+        var ids = fields
+        ids += tableDefaults.map(\.anchor)
+        ids += tickList
+        ids += insertions.map(\.anchor)
+        ids += removals
+        ids += removedTables
+        if let truncateFrom { ids.append(truncateFrom) }
+        return unique(ids)
     }
 
     public func apply(toDocumentXML input: [UInt8]) throws -> FormResult {
@@ -191,7 +197,12 @@ public struct FormPlan: Equatable {
 
         // 2. Run the operations in the fixed order. A --table-defaults anchor
         // only says which table is meant, so it is not kept from cleanup.
-        let protected = Set(fields + ticks + insertions.map(\.anchor) + removals + tables + (truncateFrom.map { [$0] } ?? []))
+        var protected = Set(fields)
+        protected.formUnion(ticks)
+        protected.formUnion(insertions.map(\.anchor))
+        protected.formUnion(removals)
+        protected.formUnion(tables)
+        if let truncateFrom { protected.insert(truncateFrom) }
         var cleanupSkips: [CleanupSkip] = []
         if let size {
             for id in fields {
@@ -243,8 +254,13 @@ public struct FormPlan: Equatable {
         // A paragraph another operation names inside a removed table would
         // vanish with it while the command reports success (macdoc#250).
         // A --table-defaults anchor comes first, so a conflict names the id the caller wrote.
-        let others = unique(tableDefaults.map(\.anchor) + fields + ticks + insertions.map(\.anchor) + removals
-            + (truncateFrom.map { [$0] } ?? []))
+        var otherTargets = tableDefaults.map(\.anchor)
+        otherTargets += fields
+        otherTargets += ticks
+        otherTargets += insertions.map(\.anchor)
+        otherTargets += removals
+        if let truncateFrom { otherTargets.append(truncateFrom) }
+        let others = unique(otherTargets)
         for tableId in unique(removedTables) {
             let range = index.elementRange(try FormOperations.tableToRemove(tableId, in: index))
             for id in others where range.contains(index.tags[try FormOperations.locate(id, in: index)].start) {
