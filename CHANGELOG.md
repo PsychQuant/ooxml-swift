@@ -65,6 +65,10 @@ All notable changes to ooxml-swift will be documented in this file.
   - 同一個寫法的另外兩處一併處理：讀檔時校正書籤計數器（書籤 id 是 `Int.max` 的檔案以前一讀就 trap，現在略過這種 id，計數器從一般範圍的最大 id 之後開始），以及 `rId` 配號（`rId9223372036854775807`；寫檔時與編輯時新增關聯都經過同一個配號器）。
   - `addHeaderOfType`、`cloneHeaderForSection` 用檔名 `headerN.xml` 的 `N` 算下一個索引，也改用同一條規則。
 
+### Changed
+
+- **`updateAllFields(isolatePerContainer:)` 的語意寫成文件，並整理標題計數的宣告位置**（#47、#49、#50）：新增 `references/updateAllFields-isolation.md`，說明兩種模式下計數器的範圍、回傳值、標題重設在容器裡的行為，以及哪些 part 會被標成已修改；函式的 doc comment 連到這份文件，並新增 `UpdateAllFieldsIsolationSemanticsTests` 逐列對應。程式行為沒有改變：註腳與章節附註的標題計數基準改為整組宣告一次（和它們的計數器一致），並在四個容器迴圈與走訪函式上註明這個 `inout` 參數在容器端不會被寫入。
+
 ## [3.22.0] - 2026-11-10
 
 ### Fixed
