@@ -142,6 +142,9 @@ enum RawChannelSlotSurgery {
     /// refused before splitting the value.
     static func substituted(span: ParagraphSpan, xml: String,
                             value: String, slotName: String) throws -> String {
+        if let reason = SlotTextPolicy.violation(in: value) {
+            throw TranscodeError.rawSlotExecutionFailure(name: slotName, reason: reason)
+        }
         let escaped = try escapedTextValue(value, slotName: slotName)
         let fragment = String(xml[span.range])
         let openingTag: String
