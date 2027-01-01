@@ -33,6 +33,11 @@ All notable changes to ooxml-swift will be documented in this file.
   - **行為改變**：`<w:rFonts>` 屬性順序和 reducer 不同、但不帶 `w:cs` 的文件（例如 `ascii hAnsi eastAsia`），以前是 `byte-mismatch`，現在也會升級。
   - 範圍：記錄的只有 `<w:rFonts>` 的屬性順序，`<w:rPr>` 子元素的順序仍須與 reducer 相同。九個屬性以外的 `<w:rFonts>` 屬性照舊以 `rFonts-attr` 落 raw。`appendParagraph` 的 op 快速路徑沒有改：帶 `rFonts.cs` 或 `rFonts.csTheme` 的 run 仍走 typed 路徑，寫出的位元組與以前相同。
 
+- **`word/settings.xml` 的 `<w:documentProtection>` 有了型別模型，可以讀取、設定、移除**（#113）：以前這個元素只留在原樣保存的設定樹裡，呼叫端看不到文件有沒有限制編輯，也沒有 API 能加上或拿掉限制。新增 `WordDocument.documentProtection: DocumentProtection?`（`nil` 表示沒有這個元素）與值型別 `DocumentProtection`，欄位是 `edit`（`none`／`readOnly`／`comments`／`trackedChanges`／`forms`，不認得的值以 `.unknown(原字串)` 保留）、`formatting`、`enforcement`；其餘屬性（密碼雜湊用的 `w:hashValue`、`w:saltValue`、`w:spinCount`、`w:algorithmName`，以及舊式的 `w:hash`、`w:salt`、`w:crypt*`）依原順序放在唯讀的 `preservedAttributes`，寫回時原樣輸出。
+  - 讀：依元素的 local name 比對，Strict 命名空間的設定檔一樣讀得到；開關值 `1`／`true`／`on` 與 `0`／`false`／`off` 都認得。屬性不存在時 `edit` 是 `.none`，`formatting` 與 `enforcement` 是 false。讀取不會把 `settings.xml` 標成已修改。
+  - 寫：值沒有變就不動這個元素。沒有動到設定的存檔，`settings.xml` 逐位元組不變；因為其他設定（追蹤修訂、`evenAndOddHeaders`）而重寫時，元素的屬性、順序與值照舊。值有變時只改有變的屬性，密碼雜湊留著。原本沒有元素時，插在 `CT_Settings` 規定的位置（`doNotTrackFormatting` 之後、`autoFormatOverride` 之前）。設為 `nil` 時移除元素。
+  - 不計算也不驗證密碼雜湊：`DocumentProtection(edit:formatting:enforcement:)` 建出來的保護沒有密碼。把這樣的值指定給有密碼的文件，會換掉整個元素，雜湊也一併拿掉。`hasPasswordHash` 可以查元素是否帶有雜湊。
+
 ### Changed
 
 - **DocxForm：`rewriteDocument` 可指定讀取上限與暫存目錄前綴**（#240 的其中兩項）— `DocxPackage.rewriteDocument` 新增三個有預設值的參數：`limit` 與 `maxEntries` 原樣傳給 `read`（與 `read`／`readParts` 相同，預設仍是 512 MB 與 10,000 個 entry），路徑由模型提供的呼叫端可以收更低的上限；`stagingPrefix` 決定輸出檔旁那個私有暫存目錄的名稱前綴。預設前綴由 `.macdoc-form-` 改為 `.docx-form-`（`DocxPackage.defaultStagingPrefix`），不再帶單一呼叫端的名字。前綴為空、超過 64 個位元組、或含 `/`、`\`、控制字元（U+0000 到 U+001F、U+007F 到 U+009F，含 NUL）時，在讀寫任何東西之前就以 `writeFailed` 拒絕；其他檔案系統不接受的前綴（例如 APFS 不收未指派的字碼）要到建立暫存目錄時才會失敗，不留下任何輸出，訊息會指出是哪個前綴。`DocxPackageError.tooLarge` 的訊息改為寫出實際套用的上限：不是整數 MB 時改用 KB 或位元組（以前 2999 個位元組的上限會寫成 0 MB，1.5 MB 會寫成 1 MB），整數 MB 的訊息不變；`read` 與 `readParts` 的訊息相同。既有呼叫不需要改。訊息裡的 CLI 旗標名稱（#240 第一項）這次沒有動，要與 macdoc 的 CLI 測試一起調整。

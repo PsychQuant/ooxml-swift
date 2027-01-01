@@ -211,6 +211,32 @@ public struct WordDocument: Equatable {
     /// settings.xml — when true, headers/footers of type `even` apply to even pages.
     public var evenAndOddHeaders: Bool = false
 
+    /// PsychQuant/ooxml-swift#113: `<w:documentProtection>` of
+    /// `word/settings.xml` as read by `DocxReader`; `nil` when the document
+    /// has no such element. Behind the public `documentProtection`, so the
+    /// reader can fill it without marking the settings part dirty.
+    internal var documentProtectionStorage: DocumentProtection?
+
+    /// The document's editing restrictions, `<w:documentProtection>` in
+    /// settings.xml (PsychQuant/ooxml-swift#113). `nil` means the element is
+    /// absent.
+    ///
+    /// Assigning a different value rewrites that element on the next save
+    /// (or inserts it at its `CT_Settings` position); assigning `nil` removes
+    /// it. Assigning the value already held changes nothing and leaves
+    /// settings.xml byte-preserved. A password-protected document keeps its
+    /// hash attributes through a save and through edits of the typed fields
+    /// (`documentProtection?.edit = .comments`); see `DocumentProtection`.
+    /// No password is hashed or checked here.
+    public var documentProtection: DocumentProtection? {
+        get { documentProtectionStorage }
+        set {
+            guard newValue != documentProtectionStorage else { return }
+            documentProtectionStorage = newValue
+            markTypedDirty("word/settings.xml")
+        }
+    }
+
     /// v0.19.0+ (PsychQuant/che-word-mcp#56): every attribute (including all
     /// `xmlns:*` namespace declarations and `mc:Ignorable`) found on the source
     /// `<w:document>` root element. Populated by `DocxReader.read(from:)` from
