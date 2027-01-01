@@ -90,8 +90,9 @@ public enum OMMLParser {
         return nil
     }
 
-    /// Count opens of `<m:tagName>` or `<m:tagName ` or `<m:tagName/>` in range.
-    /// Rejects prefix matches like `<m:rPr` when looking for `<m:r`.
+    /// Count opens of `<m:tagName>` or `<m:tagName ` in range. Rejects prefix
+    /// matches like `<m:rPr` when looking for `<m:r`, and self-closing
+    /// `<m:tagName/>`, which has no close tag to pair with (#220).
     private static func countExactOpens(in xml: Substring, tagName: String, range: Range<Substring.Index>) -> Int {
         let openPattern = "<m:\(tagName)"
         var count = 0
@@ -101,7 +102,9 @@ public enum OMMLParser {
             let afterIdx = found.upperBound
             if afterIdx < xml.endIndex {
                 let c = xml[afterIdx]
-                if c == " " || c == ">" || c == "/" {
+                if c == " " || c == ">" || c == "/",
+                   let tagEnd = xml.range(of: ">", range: afterIdx..<xml.endIndex),
+                   xml[xml.index(before: tagEnd.lowerBound)] != "/" {
                     count += 1
                 }
             }
@@ -183,7 +186,9 @@ public enum OMMLParser {
     private static func parseMathRadical(_ block: String) -> MathRadical {
         let radicandXML = extractInner(block, childTag: "m:e") ?? ""
         let degreeXML = extractInner(block, childTag: "m:deg") ?? ""
-        let hasDegree = !degreeXML.isEmpty && !block.contains("<m:degHide m:val=\"1\"/>")
+        // Only this radical's own properties: a nested one may hide its degree.
+        let propertiesXML = extractInner(block, childTag: "m:radPr") ?? ""
+        let hasDegree = !degreeXML.isEmpty && !propertiesXML.contains("<m:degHide m:val=\"1\"")
         return MathRadical(
             radicand: parseChildren(radicandXML),
             degree: hasDegree ? parseChildren(degreeXML) : nil
@@ -225,32 +230,32 @@ public enum OMMLParser {
         )
     }
 
+    /// Inner XML of the first direct child `<childTag>` of `block`: `""` when
+    /// the child is empty, in either form (`<m:sub/>` or `<m:sub></m:sub>`),
+    /// `nil` when there is no such child. An element of the same name deeper
+    /// inside belongs to a nested formula and is never returned (#220).
     private static func extractInner(_ block: String, childTag: String) -> String? {
-        let openPattern = "<\(childTag)>"
-        let closePattern = "</\(childTag)>"
-        guard let openRange = block.range(of: openPattern) else { return nil }
-        var searchStart = openRange.upperBound
-        var depth = 1
-        while searchStart < block.endIndex {
-            guard let nextClose = block.range(of: closePattern, range: searchStart..<block.endIndex) else {
-                return nil
+        guard var remaining = innerXML(of: block[...]) else { return nil }
+        let openPattern = "<\(childTag)"
+        while let open = remaining.range(of: "<m:") {
+            guard let (child, rest) = extractBlock(remaining[open.lowerBound...]) else { return nil }
+            if child.hasPrefix(openPattern),
+               let next = child.dropFirst(openPattern.count).first,
+               next == " " || next == ">" || next == "/" {
+                return innerXML(of: child).map(String.init) ?? ""
             }
-            var tmp = searchStart
-            while tmp < nextClose.lowerBound {
-                if let nested = block.range(of: openPattern, range: tmp..<nextClose.lowerBound) {
-                    depth += 1
-                    tmp = nested.upperBound
-                } else {
-                    break
-                }
-            }
-            depth -= 1
-            if depth == 0 {
-                return String(block[openRange.upperBound..<nextClose.lowerBound])
-            }
-            searchStart = nextClose.upperBound
+            remaining = rest
         }
         return nil
+    }
+
+    /// What stands between the open and close tag of `block`, `nil` when the
+    /// element is self-closing.
+    private static func innerXML(of block: Substring) -> Substring? {
+        guard let openTagEnd = block.range(of: ">"),
+              block[block.index(before: openTagEnd.lowerBound)] != "/",
+              let closeTag = block.range(of: "</", options: .backwards) else { return nil }
+        return block[openTagEnd.upperBound..<closeTag.lowerBound]
     }
 
     private static func decodeXMLEntities(_ s: String) -> String {

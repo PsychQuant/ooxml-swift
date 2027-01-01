@@ -1787,7 +1787,7 @@ public struct DocxReader {
                 // raw XML so they round-trip byte-equivalent. Architectural
                 // pattern: same as `Run.rawElements` (v0.14.0+, #52).
                 children.append(.rawBlockElement(
-                    RawElement(name: el.localName ?? "unknown", xml: el.xmlString)
+                    RawElement(name: el.localName ?? "unknown", xml: el.xmlString(options: .nodeCompactEmptyElement))
                 ))
                 // v0.19.11+ (#59 B-CONT P0-B): scanner counted any `<w:t>`
                 // inside this raw-captured body-level element during pre-scan,
@@ -1991,7 +1991,7 @@ public struct DocxReader {
                 // hyperlink insertions silently lost the hyperlink on round-trip.
                 if Self.hasNonRunChild(childElement) {
                     paragraph.unrecognizedChildren.append(
-                        UnrecognizedChild(name: "ins", rawXML: childElement.xmlString, position: childPosition)
+                        UnrecognizedChild(name: "ins", rawXML: childElement.xmlString(options: .nodeCompactEmptyElement), position: childPosition)
                     )
                     // v0.19.11+ (#59 B-CONT P0-B): scanner counted any `<w:t>`
                     // inside this raw-captured wrapper during pre-scan, but
@@ -2049,7 +2049,7 @@ public struct DocxReader {
 
                 if Self.hasNonRunChild(childElement) {
                     paragraph.unrecognizedChildren.append(
-                        UnrecognizedChild(name: "del", rawXML: childElement.xmlString, position: childPosition)
+                        UnrecognizedChild(name: "del", rawXML: childElement.xmlString(options: .nodeCompactEmptyElement), position: childPosition)
                     )
                     // v0.19.11+ (#59 B-CONT P0-B): see "ins" case for rationale.
                     Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
@@ -2111,7 +2111,7 @@ public struct DocxReader {
 
                 if Self.hasNonRunChild(childElement) {
                     paragraph.unrecognizedChildren.append(
-                        UnrecognizedChild(name: "moveFrom", rawXML: childElement.xmlString, position: childPosition)
+                        UnrecognizedChild(name: "moveFrom", rawXML: childElement.xmlString(options: .nodeCompactEmptyElement), position: childPosition)
                     )
                     // v0.19.11+ (#59 B-CONT P0-B): see "ins" case for rationale.
                     Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
@@ -2151,7 +2151,7 @@ public struct DocxReader {
 
                 if Self.hasNonRunChild(childElement) {
                     paragraph.unrecognizedChildren.append(
-                        UnrecognizedChild(name: "moveTo", rawXML: childElement.xmlString, position: childPosition)
+                        UnrecognizedChild(name: "moveTo", rawXML: childElement.xmlString(options: .nodeCompactEmptyElement), position: childPosition)
                     )
                     // v0.19.11+ (#59 B-CONT P0-B): see "ins" case for rationale.
                     Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
@@ -2238,7 +2238,7 @@ public struct DocxReader {
                 // v0.19.0+ (#56) Phase 4: smart tag raw-carrier. Stored verbatim
                 // because its <w:smartTagPr> child surface is vendor-specific.
                 paragraph.smartTags.append(
-                    SmartTagBlock(rawXML: childElement.xmlString, position: childPosition)
+                    SmartTagBlock(rawXML: childElement.xmlString(options: .nodeCompactEmptyElement), position: childPosition)
                 )
                 // v0.19.12+ (#59 B-CONT-2 P0, R2 finding): scanner counts inner
                 // `<w:t>` elements during pre-scan; parser doesn't descend into
@@ -2248,7 +2248,7 @@ public struct DocxReader {
             case "customXml":
                 // v0.19.0+ (#56) Phase 4: custom XML wrapper raw-carrier.
                 paragraph.customXmlBlocks.append(
-                    CustomXmlBlock(rawXML: childElement.xmlString, position: childPosition)
+                    CustomXmlBlock(rawXML: childElement.xmlString(options: .nodeCompactEmptyElement), position: childPosition)
                 )
                 // v0.19.12+ (#59 B-CONT-2 P0): see smartTag case.
                 Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
@@ -2256,7 +2256,7 @@ public struct DocxReader {
             case "dir":
                 // v0.19.0+ (#56) Phase 4: directional override (RTL / LTR) wrapper.
                 paragraph.bidiOverrides.append(
-                    BidiOverrideBlock(element: .dir, rawXML: childElement.xmlString, position: childPosition)
+                    BidiOverrideBlock(element: .dir, rawXML: childElement.xmlString(options: .nodeCompactEmptyElement), position: childPosition)
                 )
                 // v0.19.12+ (#59 B-CONT-2 P0): see smartTag case.
                 Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
@@ -2264,7 +2264,7 @@ public struct DocxReader {
             case "bdo":
                 // v0.19.0+ (#56) Phase 4: bidirectional override wrapper.
                 paragraph.bidiOverrides.append(
-                    BidiOverrideBlock(element: .bdo, rawXML: childElement.xmlString, position: childPosition)
+                    BidiOverrideBlock(element: .bdo, rawXML: childElement.xmlString(options: .nodeCompactEmptyElement), position: childPosition)
                 )
                 // v0.19.12+ (#59 B-CONT-2 P0): see smartTag case.
                 Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
@@ -2368,7 +2368,7 @@ public struct DocxReader {
                 paragraph.unrecognizedChildren.append(
                     UnrecognizedChild(
                         name: name,
-                        rawXML: childElement.xmlString,
+                        rawXML: childElement.xmlString(options: .nodeCompactEmptyElement),
                         position: childPosition
                     )
                 )
@@ -2752,7 +2752,7 @@ public struct DocxReader {
                 // they round-trip byte-equivalent. Same architectural pattern as
                 // parseBodyChildren default: branch.
                 children.append(.rawBlockElement(
-                    RawElement(name: childElement.localName ?? "unknown", xml: childElement.xmlString)
+                    RawElement(name: childElement.localName ?? "unknown", xml: childElement.xmlString(options: .nodeCompactEmptyElement))
                 ))
                 // v0.19.12+ (#59 B-CONT-2 P0, Codex finding): mirror of body
                 // raw fallback fix — scanner counts inner `<w:t>` during pre-scan
@@ -2899,7 +2899,7 @@ public struct DocxReader {
                 runs.append(run)
                 children.append(.run(run))
             } else {
-                let raw = childElement.xmlString
+                let raw = childElement.xmlString(options: .nodeCompactEmptyElement)
                 children.append(.rawXML(raw))
                 // v0.19.12+ (#59 B-CONT-2 P0, R2 finding): nested non-`<w:r>`
                 // hyperlink children (e.g., `<w:fldSimple>`, `<mc:AlternateContent>`,
@@ -3033,7 +3033,7 @@ public struct DocxReader {
         // canonicalization). For Phase 3 this is acceptable; if we ever need
         // strict byte equality, callers can mark the part dirty and the original
         // ZIP entry stays preserved-by-default via overlay mode.
-        let rawXML = element.xmlString
+        let rawXML = element.xmlString(options: .nodeCompactEmptyElement)
 
         // Walk children to find <mc:Fallback> and extract its <w:r> children.
         // v0.19.11+ (#59 B-CONT P0-B): also count `<w:t>` in <mc:Choice> branches
@@ -3135,7 +3135,7 @@ public struct DocxReader {
         // 🆕 檢查是否為 OMML 公式 (m:oMath 或 m:oMathPara)
         // 使用 children 遍歷取代 XPath，避免 O(n²) 效能問題
         if let oMathElement = findFirstDescendant(of: element, localNames: ["oMath", "oMathPara"]) {
-            run.rawXML = oMathElement.xmlString
+            run.rawXML = oMathElement.xmlString(options: .nodeCompactEmptyElement)
             run.semantic = SemanticAnnotation.ommlFormula
         }
 
@@ -3208,7 +3208,7 @@ public struct DocxReader {
                 continue
             }
             collectedRawElements.append(
-                RawElement(name: localName, xml: childElement.xmlString)
+                RawElement(name: localName, xml: childElement.xmlString(options: .nodeCompactEmptyElement))
             )
             // v0.19.11+ (#59 B-CONT P0-B): scanner counted any `<w:t>` inside
             // this raw-captured `<w:r>` direct child during pre-scan, but
@@ -4213,7 +4213,7 @@ public struct DocxReader {
                 namespaceBindings: namespaceBindingsUsed(
                     in: child,
                     inheritedNamespaces: namespaceContext),
-                xml: child.xmlString))
+                xml: child.xmlString(options: .nodeCompactEmptyElement)))
         }
 
         // Foundation serializes a child without namespace declarations that
