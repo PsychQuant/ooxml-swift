@@ -82,6 +82,17 @@ final class Issue248CellBlockOrderTests: XCTestCase {
         return (url, String(decoding: out, as: UTF8.self))
     }
 
+    /// The text below `node`. `XMLDocument` drops whitespace-only text on macOS
+    /// and keeps it on Linux, so it is left out here. Walks the children: on
+    /// macOS the XPath `.//text()` also returned text that follows the element.
+    private func visibleText(_ node: XMLNode) -> String {
+        if node.kind == .text {
+            let text = node.stringValue ?? ""
+            return text.allSatisfy(\.isWhitespace) ? "" : text
+        }
+        return (node.children ?? []).map(visibleText).joined()
+    }
+
     /// The block children of a `<w:tc>`, in order: a paragraph is its text
     /// (`<empty>` when it has none), a table is `T[...]` with its cells'
     /// own signatures inside.
@@ -91,12 +102,7 @@ final class Issue248CellBlockOrderTests: XCTestCase {
             guard let el = child as? XMLElement else { continue }
             switch el.name {
             case "w:p":
-                // `XMLDocument` drops whitespace-only text on macOS and keeps it
-                // on Linux, so it is left out of the signature here.
-                let text = ((try? el.nodes(forXPath: ".//text()")) ?? [])
-                    .compactMap(\.stringValue)
-                    .filter { !$0.allSatisfy(\.isWhitespace) }
-                    .joined()
+                let text = visibleText(el)
                 parts.append(text.isEmpty ? "<empty>" : text)
             case "w:tbl":
                 let cells = el.elements(forName: "w:tr").flatMap { $0.elements(forName: "w:tc") }

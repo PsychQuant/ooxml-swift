@@ -24,33 +24,9 @@ All notable changes to ooxml-swift will be documented in this file.
   - `FormResult.fieldSizeEvidence`（`FieldSizeEvidence`）：推定字級時的填寫段落數、有明確字級的段落數與實際採用的樣本數。沒有寫明、從樣式繼承的字級仍不解析。
   - `FormPlan.previewTableDefaults(in:)` 列出 `apply` 會選取或略過的儲存格（`TableCellPreview`：座標、原因、段落 ID、前 30 字），不改檔案。
 - **`DocxForm`：`FormComparison.compare` 比對兩份填好的同一張表**（macdoc#333）。同一層的表格依文字相同的儲存格與格線配對並維持順序，巢狀表格在配對到的儲存格裡各自配對；找不到對應的表回報為只有一份有。儲存格依格線位置配對，回報文字（含清單項目符號、舊式核取方塊與下拉欄位的狀態）、`w:highlight`、`w:shd`、`w:sym` 的字型、垂直合併延續格裡的文字，以及 `docProps/core.xml` 作者與最後修改者的不同；兩份都有的內容不列出，追蹤修訂刪除或移走的文字不算。列數、欄數或合併方式不同的表、格線無法判讀的表各只回報一次，不逐格比。表格以外的段落、文字方塊、圖片、自動編號、字色、底線、刪除線、整段或整格的底色，以及來自樣式的螢光與底色都不比。主文件的根元素不是 `w:document` 時丟出 `FormComparisonError`。只讀，不寫任何檔案。
-- **可以在 Linux 上編譯與測試**（#289）— `OOXMLSwift` 在 Linux 用 swift-crypto 取代 CryptoKit；macOS 的相依套件不變。CI 新增 Linux 的 job，會實際執行測試（#235）。
+- **可以在 Linux 上編譯與測試**（#289）— `OOXMLSwift` 在 Linux 用 swift-crypto 取代 CryptoKit；macOS 的相依套件不變。CI 現在在 macOS 與 Linux 都實際執行測試，以前只在 macOS 編譯（#235）。
   - Linux 的 Foundation 有幾處和 macOS 不同，會無聲讀錯、刪檔或當掉，都改成兩邊一致：`XMLParser.parse()` 對中途截斷的 XML 回報成功；`attribute(forName:)` 找不到預設命名空間元素的屬性；`localName`、`prefix`、`uri` 對沒有前綴的節點會讀到無效的記憶體；`replaceItemAt` 失敗時會刪掉既有的檔案。
   - 套件裡的 `XMLElement` 是 `FoundationXML` 的型別，Linux 上的呼叫端要自己 `import FoundationXML`。
-- **腳本的 slot 值可以由呼叫端提供**（PsychQuant/macdoc#328）— `ScriptImporter.parse(source:slotValues:)` 與 `scriptPipelineExecute` 新增的最後一個參數 `slotValues: [String: SlotValue]`（預設空）。`SlotValue` 是一個字串或一個字串清單，可以直接寫字面值：`["title": "…", "body": ["…", "…"]]`。
-  - 給了的 slot 用給的值，其餘用腳本呼叫處的值；三種 slot 形式都適用，值的限制與呼叫處相同。值是文字，不是 Swift 原始碼，不用跳脫。
-  - 腳本沒有宣告的名稱以新的 `ScriptPipelineError.unknownSlotNames` 拒絕，一次列出全部名稱，不寫出檔案；型別不符是 `ScriptPipelineError.wrongSlotValueType`。`TranscodeError` 沒有新增 case。
-- **slot 可以只取代標籤之後的文字**（PsychQuant/macdoc#326）— `SlotDesignation(name:paraId:after:)`，腳本寫成 `// @slot-raw-after <name> <paraId> "<標籤>"`。只適用整份帶在 raw channel 的 `word/document.xml`。
-  - 標籤以前（含標籤）的內容逐位元組不變，包括 tab、符號與格式；標籤結束在 run 中間時，那個 run 在該處分開。
-  - 標籤必須剛好出現一次，可以跨 run。空標籤、找不到、出現多次，或結束在超連結、內容控制項、追蹤修訂、文字方塊、欄位裡，或標籤之後有跨段落的欄位時拒絕；匯入時再檢查一次。
-  - 之後的內容換成一個 run，格式依整段替換的同一套規則，只在被取代的範圍裡挑。書籤、註解範圍等成對標記與註解引用保留在新文字後面。
-- **slot 可以是清單，每個元素一個段落**（PsychQuant/macdoc#327）— `SlotDesignation(name:paraId:isList:)`，參數型別寫 `[String]`，呼叫處寫單行陣列，指示行是 `// @slot-raw-list <name> <paraId>`。範圍同上。
-  - 第一個元素填進指定的段落，其餘在它後面各成一段，段落與文字格式相同；不複製編號、分頁、分節符與修訂記號。段落帶分節符時，分節符移到最後一段。
-  - 新段落的 `w14:paraId` 由錨點與序號算出，同一份腳本每次相同，且不與任何 part 裡的重複。
-  - 空陣列與 `[""]` 同義。只有一個元素且等於原文時，一個位元組都不動。
-- **腳本可以參照範本檔，不內嵌它的內容**（PsychQuant/macdoc#329）— `ScriptExporter.exportTemplateReference(template:templatePath:slots:)` 寫出一行 `// @template <相對路徑> sha256=<雜湊>`，取代所有 `carryPart`。
-  - `scriptPipelineExecute` 以腳本所在的資料夾找範本。檔案不在、雜湊不符（`ScriptPipelineError.templateChanged`）或輸出路徑就是範本（`outputIsTemplate`，`overwrite` 也一樣）時拒絕，不寫出檔案。
-  - 這種腳本不能再有自己的操作或段落。直接呼叫 `ScriptImporter.parse(source:)` 會被拒絕，要改用 `parse(source:slotValues:templateLoader:)`。
-  - 另新增 `RawPartChannel.readAllParts(from: Data)`。
-- **DocxForm：回報刪除後失去錨點的註解**（PsychQuant/macdoc#262）— `FormResult.commentsWithoutAnchor` 列出範圍標記與引用都被刪掉的註解 id，`commentsWithoutRange` 列出只剩引用的註解 id，都依第一次出現的順序。註解的內容仍留在 `word/comments.xml`：這個函式庫照舊只改 `word/document.xml`。
-- **DocxForm：可以原地勾選段落裡的方框**（PsychQuant/macdoc#259、PsychQuant/macdoc#330）— 新增 `BoxTick(paragraphId:ordinal:)` 與 `FormPlan.boxTicks`（`init` 的最後一個參數，預設空）。勾選只換那一個字元：□ 變 ■、☐ 變 ☑，其他 run、格式與文字都不動，方框與標籤字級不同時各自保留。用 slot 填 `■` 會把整段收成一個 run，標籤會變成方框的字級。
-  - 編號從 1 起算，段落裡所有方框（已勾的也算）依文件順序一起數，所以同一格的編號不會因為前面勾了沒而改變。省略編號時，段落必須剛好只有一個未勾的方框。
-  - 段落沒有方框、編號超出範圍、指到已勾的方框，都以 `FormError.cannotTickBox` 拒絕，不寫出任何內容。方框屬於核取方塊內容控制項（`w14:checkbox`）或在 `mc:AlternateContent` 裡時也拒絕：只換字元會和 Word 記錄的狀態或實際顯示的版本不一致。
-  - `<w:t>` 裡用字元參照（`&#9633;`）或 CDATA 寫的方框也能勾，同樣只換那一個字元。`mc:AlternateContent` 裡的方框每個版本各算一個。
-  - 操作順序為 field、tick-list、tick、insert、checkbox-font、remove、truncate。
-  - `FormError` 多了一個 case；對它寫窮舉 `switch` 的呼叫端要補上。
-  - **行為改變**：段落自己的 `<w:sym>` 是 Wingdings 的 `F06F`（空方框）或 `F0FE`（已勾）時，`FormClassifier` 把它列為 `checkbox-line`，以前是 `table-field` 或 `body`。只認這兩個碼位，其他字型與碼位照舊。勾選時 `F06F` 換成 `F0FE`；`checkboxFont` 不改這種方框的字型，因為換了字型碼位就失去意義。
-  - 被追蹤修訂刪除（`w:del`）或移走（`w:moveFrom`）的方框不算：不編號、不能勾，也不讓段落列為 `checkbox-line`（移走的方框字元以前會算）。
 - **`<w:rFonts>` 帶 `w:cs` 的文件可以升級成 typed 腳本，不再整份落 raw**（#260）：reverse 讀到 run 或段落標記的 `<w:rFonts>` 帶 `w:cs`（或 `w:cstheme`）時，原本以 `rFonts-attr` 放棄整個 `word/document.xml`。typed model 的 writer 設字型時寫出的正是四個屬性都有的 `<w:rFonts w:ascii=… w:hAnsi=… w:eastAsia=… w:cs=…/>`，所以 che-word-mcp 自己產生、只設過字型的文件，匯出的腳本只剩一行 JSON。
   - `RunPayload` 新增三個選填欄位：`fontCs`（`w:cs`）、`fontCsTheme`（`w:cstheme`）、`fontAttributeOrder`（`<w:rFonts>` 屬性在來源裡的順序）。三者都放在 `init` 參數的最後、預設 `nil`，既有呼叫端不必改。
   - 只加欄位不夠：typed writer 的屬性順序是 `ascii hAnsi eastAsia cs`，reducer 固定寫 `ascii eastAsia hAnsi …`（Word 的順序），重建後位元組不同，文件會改以 `byte-mismatch` 落 raw。所以 reverse 在來源順序與 reducer 的固定順序不同時，把來源順序記進 `fontAttributeOrder`，reducer 照這個順序寫回；順序相同時不記。
@@ -74,6 +50,8 @@ All notable changes to ooxml-swift will be documented in this file.
   - 可修改的版本寫回儲存格時不改變段落與巢狀表格的數量，所以儲存格的區塊順序紀錄（#248）仍然有效。
   - 其餘 walker 還沒有改用：取代文字、文字搜尋、修訂傳遞、欄位更新各需要能擲出錯誤的 visit、提早結束、列欄位置或是否在 body 頂層的資訊，目前的 protocol 沒有提供。
 - **`Endnote` 與 `EndnotesCollection` 搬到自己的檔案**（#46）：`Models/Footnote.swift` 原本同時放了註腳與章節附註兩組型別，現在拆成 `Footnote.swift`（`Footnote`、`FootnotesCollection`、`FootnoteError`）與 `Endnote.swift`（`Endnote`、`EndnotesCollection`、`EndnoteError`）。純搬移，宣告內容與行為都沒有改變。
+
+- **`updateAllFields(isolatePerContainer:)` 的語意寫成文件，並整理標題計數的宣告位置**（#47、#49、#50）：新增 `references/updateAllFields-isolation.md`，說明兩種模式下計數器的範圍、回傳值、標題重設在容器裡的行為，以及哪些 part 會被標成已修改；函式的 doc comment 連到這份文件，並新增 `UpdateAllFieldsIsolationSemanticsTests` 逐列對應。程式行為沒有改變：註腳與章節附註的標題計數基準改為整組宣告一次（和它們的計數器一致），並在四個容器迴圈與走訪函式上註明這個 `inout` 參數在容器端不會被寫入。
 
 ### Fixed
 
@@ -186,10 +164,6 @@ All notable changes to ooxml-swift will be documented in this file.
   - 判斷依解析後的結構，不是字串比對：文字內容、屬性值、註解裡的「w14:」不算使用；前綴已在較內層元素宣告（surgical writer 與 graft 路徑宣告在段落本身）也不算缺漏。沒有缺漏的 part 位元組不變；根元素已有宣告時不會重複加；`mc:Ignorable` 不新增也不修改。
   - **行為改變**：來源檔本身就有未宣告的前綴時，該 part 被重寫的那次存檔會順帶補上宣告。overlay 模式下沒有改動的 part 仍原樣保留。
   - 已知限制：表裡沒有的前綴（`w16cid`、`w16se`、`wp14` 等）不會補；宣告只加在寫出的位元組上，記憶體中的 tree 不變；`getAllParagraphs()` 的走訪範圍不變（仍不進巢狀表格）。
-
-### Changed
-
-- **`updateAllFields(isolatePerContainer:)` 的語意寫成文件，並整理標題計數的宣告位置**（#47、#49、#50）：新增 `references/updateAllFields-isolation.md`，說明兩種模式下計數器的範圍、回傳值、標題重設在容器裡的行為，以及哪些 part 會被標成已修改；函式的 doc comment 連到這份文件，並新增 `UpdateAllFieldsIsolationSemanticsTests` 逐列對應。程式行為沒有改變：註腳與章節附註的標題計數基準改為整組宣告一次（和它們的計數器一致），並在四個容器迴圈與走訪函式上註明這個 `inout` 參數在容器端不會被寫入。
 
 ## [3.22.0] - 2026-11-10
 
