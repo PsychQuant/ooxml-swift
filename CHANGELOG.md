@@ -46,6 +46,7 @@ All notable changes to ooxml-swift will be documented in this file.
   - 分成唯讀與可修改兩個版本，耗時都與表格列數成正比。`Table.rows`、`TableRow.cells`、`TableCell.paragraphs` 是計算屬性，以 `table.rows[r].cells[c].paragraphs[p]` 逐段傳成 `inout` 時，每一段都會複製整個 `rows` 陣列，耗時隨列數平方成長。每次讀檔的書籤 id 校正都會走訪全文，所以兩個版本都不用這種寫法，並各有一個列數 1000 對 4000 的比例測試。
   - 可修改的版本寫回儲存格時不改變段落與巢狀表格的數量，所以儲存格的區塊順序紀錄（#248）仍然有效。
   - 其餘 walker 還沒有改用：取代文字、文字搜尋、修訂傳遞、欄位更新各需要能擲出錯誤的 visit、提早結束、列欄位置或是否在 body 頂層的資訊，目前的 protocol 沒有提供。
+- **`Endnote` 與 `EndnotesCollection` 搬到自己的檔案**（#46）：`Models/Footnote.swift` 原本同時放了註腳與章節附註兩組型別，現在拆成 `Footnote.swift`（`Footnote`、`FootnotesCollection`、`FootnoteError`）與 `Endnote.swift`（`Endnote`、`EndnotesCollection`、`EndnoteError`）。純搬移，宣告內容與行為都沒有改變。
 
 ### Fixed
 
