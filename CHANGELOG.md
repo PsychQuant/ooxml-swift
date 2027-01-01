@@ -106,6 +106,11 @@ All notable changes to ooxml-swift will be documented in this file.
   - 寫：寫 `<w:trackRevisions/>`，放在 `CT_Settings` 規定的位置（`revisionView` 之後、`doNotTrackMoves` 之前）。`trackRevisions` 排序用的後繼元素表依 `wml.xsd` 補齊；以前 66 個裡少了 28 個，來源檔裡旗標之後第一個出現的元素不在表裡時會插錯位置。`evenAndOddHeaders` 的那張表這次沒有動。
   - **行為改變**：Word 存成審閱模式的文件，`isTrackChangesEnabled()` 現在是 true；以前因為讀成 false 而丟出 `trackChangesNotEnabled` 的操作，現在會執行並產生 revision。這種文件沒有呼叫過 `enableTrackChanges(author:)`，revision 的作者是預設的 `Unknown`。
   - 舊檔的轉換：只有 `<w:trackChanges/>` 的檔案，`settings.xml` 下一次被重寫時（改追蹤設定或 `evenAndOddHeaders`）會換成 `<w:trackRevisions/>`。用 `DocxWriter.write(_:to:)` 存檔而沒有動到設定時不會重寫，舊元素留著；`DocxWriter.writeData(_:)` 每次都重寫所有 part，舊元素一律換掉。`settings.xml` 被重寫而追蹤是關的時候，明寫為關的 `<w:trackRevisions w:val="0"/>` 會被拿掉（沒有這個元素就是關）。
+- **`getImages()` 回報表格、區塊層內容控制項、超連結、簡單功能變數裡圖片的實際尺寸**（#136）。尺寸查找原本只看頂層 body 段落的 run，表格儲存格（含巢狀表格）、區塊層內容控制項、超連結、`<w:fldSimple>` 裡的圖片一律是 `0x0`，和 body 沒有引用的圖片分不出來。現在先走訪一次 `word/document.xml` 的所有段落建索引再查表。
+  - header／footer／註腳不在走訪範圍：它們有各自的 rels，同一個 rId 指的是別的東西。
+  - 同一張圖被引用多次時的取法不變（段落內取第一個，段落之間取文件順序最後一個）。
+  - 還沒有涵蓋的：段落層內容控制項與 `<mc:AlternateContent>` 裡的圖片（內容是原始 XML 字串，沒有 `Drawing`），以及 tree-backed 讀法（`wireTreeBackedViews: true`）下段落的 `runs` 不帶 `drawing`，這幾種尺寸仍是 `0x0`。
+  - `updateImage`、`setImageStyle`、`deleteImage` 找圖片的範圍這次沒有動。
 
 ### Changed
 
