@@ -137,6 +137,15 @@ All notable changes to ooxml-swift will be documented in this file.
     - 先看整個片段能不能解析，再回報結構元素：沒有關閉的 `<w:sdt>` 以前回 `disallowedElement("w:sdt")`，現在回 `parseError`。
   - 程式建立的文件（`documentRootAttributes` 是空的）以 writer 實際寫出的 root open tag 當作 namespace 脈絡，所以 `r:`、`w14:` 這些 writer 會宣告的 prefix 在片段裡可以直接使用。從檔案讀進來的文件，root 沒有宣告 `r` 時片段同樣可以直接用 `r:`；`w14` 只有在文件的段落帶 `w14:paraId` 時 writer 才會補宣告，所以不算在內，片段要用就得自己宣告。
   - doc comment 原本把這項檢查稱為 whitelist，改成實際的規則：只擋三個結構元素的禁止清單，加上片段必須能解析。
+- **`FieldParser.parse(paragraph:)` 現在也回報超連結、`w:fldSimple`、`mc:AlternateContent` 的 fallback、行內內容控制項（SDT）裡的欄位**（#26）：以前只掃段落的直屬 run，這四種位置裡的欄位（例如包在超連結裡的 `SEQ`，或 `<w:fldSimple w:instr=" SEQ Table \* ARABIC ">`）完全不會出現在結果裡。
+  - 新增 `ParsedFieldLocation`（`.paragraphRun`、`.hyperlinkRun(hyperlinkIndex:)`、`.fieldSimple(index:)`、`.alternateContentFallbackRun(alternateContentIndex:)`、`.contentControl(index:)`）與 `ParsedField.location`。`ParsedField` 的初始化式多一個參數 `location`，預設值是 `.paragraphRun`，既有呼叫端不用改。
+  - **呼叫端要注意**：`startRunIdx`、`endRunIdx`、`cachedResultRunIdx` 是相對於 `location` 所指的 run 陣列，只有 `.paragraphRun` 的索引才能拿去索引 `Paragraph.runs`。`fldSimple` 沒有 `fldChar` run，起訖索引是 `-1`，`cachedResultRunIdx` 指向 `fieldSimples[index].runs` 裡第一個有文字的 run；內容控制項的內容是 XML 字串而不是 run，起訖索引是 `-1`，`cachedResultRunIdx` 是 `nil`。
+  - 回傳順序是 `Paragraph.toXML()` 輸出子元素的順序：reader 記了來源位置的子元素依位置排，由 API 建立、沒有位置的排在後面。只有直屬 run 的段落，結果與以前相同。
+  - `mc:Choice` 不解析：它與 fallback 是同一份內容，兩邊都回報會把一個欄位算成兩個。巢狀在行內內容控制項裡的內容控制項也會掃，回報的是外層控制項的索引。
+  - `updateAllFields` 的結果不變：只有直屬 run 的 `SEQ` 會計數與改寫，這四種位置裡的 `SEQ` 仍然不計數、不改寫。以前是解析不到，現在是解析到之後略過，避免把容器內的索引當成段落直屬 run 的索引去改寫。
+  - 還沒有涵蓋的：超連結或 `fldSimple` 裡不是 run 的子元素（例如超連結裡的 `w:fldSimple`），以及內容控制項內容裡的 `w:fldSimple`。
+  - 行內內容控制項的內容裡，一個欄位的指令被 Word 拆成多個 `w:instrText` run 時，現在合併成一個欄位回報（以 `fldChar` 的 begin 到對應的 end 為界，巢狀欄位各自獨立）；不在任何 begin 到 end 範圍內的 `w:instrText` 仍是一個元素一筆。
+  - 自我結束的 `<w:instrText/>` 不再被當成起始標籤而把後面的內容吞成指令。這一項也影響段落直屬 run 的欄位（#26 之前就有的路徑）。
 
 ### Changed
 
