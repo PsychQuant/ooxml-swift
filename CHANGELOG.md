@@ -69,6 +69,7 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Changed
 
+- **忽略數學上下標的文字比對變快**（#207）— `AnchorLookupOptions.canonicalizeMathScriptVariants` 先看有沒有需要轉換的字元，沒有就直接回傳原文；有的話只處理那幾個字元，不再把整段正規化。轉換結果不變。1200 段中英文、Linux、最佳化編譯：純比對的時間從關閉選項時的約 4.5 至 10 倍降到約 1.4 至 2 倍。
 - **行內公式的插入**（#21、#22、#23）
   - **行為改變**：`insertEquation(at: InsertLocation, …, displayMode: false)` 收到段落索引以外的定位時，改丟 `InsertLocationError.inlineModeRequiresParagraphIndexForAnchor(_:)`，帶著定位的種類（例如 `afterText`）。舊的 `inlineModeRequiresParagraphIndex` 保留但不再丟出。這是新的 case，對這個 enum 寫窮舉 `switch` 的呼叫端要補上。
   - 找段落與插入合併成一次走訪，不再經過已棄用的 `Int?` 版本。剛插入的行內公式不必存檔再讀，文字定位就找得到，和獨立公式一樣。
