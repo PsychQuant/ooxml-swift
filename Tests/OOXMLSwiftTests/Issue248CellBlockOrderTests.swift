@@ -405,6 +405,27 @@ final class Issue248CellBlockOrderTests: XCTestCase {
         XCTAssertEqual(try signature(save(doc).xml), "A,T[N1],B")
     }
 
+    /// A content control around a whole row or a whole cell is not read, and
+    /// its texts still count in the whitespace overlay (#249).
+    func testASkippedRowOrCellDoesNotShiftTheWhitespaceOverlay() throws {
+        let spaced = #"<w:p><w:r><w:t xml:space="preserve">  </w:t></w:r><w:r><w:t>Q</w:t></w:r></w:p>"#
+        func cellXML(_ content: String) -> String { "<w:tc><w:tcPr/>\(content)</w:tc>" }
+        let wrappedRow = "<w:sdt><w:sdtContent><w:tr>\(cellXML(p("S")))</w:tr></w:sdtContent></w:sdt>"
+        let wrappedCell = "<w:sdt><w:sdtContent>\(cellXML(p("S")))</w:sdtContent></w:sdt>"
+        for rows in [
+            "<w:tr>\(cellXML(p("X0")))</w:tr>\(wrappedRow)<w:tr>\(cellXML(spaced))</w:tr>",
+            "<w:tr>\(cellXML(p("X0")))\(wrappedCell)\(cellXML(spaced))</w:tr>",
+        ] {
+            let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+                + "<w:document \(Self.namespaces)><w:body><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"5000\"/></w:tblGrid>"
+                + "\(rows)</w:tbl><w:sectPr/></w:body></w:document>"
+            var doc = try readAutoClosing(from: makeDocx(xml))
+            try doc.updateCell(tableIndex: 0, row: 0, col: 0, text: "X1")
+            let saved = try save(doc).xml
+            XCTAssertTrue(saved.contains(#"<w:t xml:space="preserve">  </w:t>"#), saved)
+        }
+    }
+
     /// Replacing the whole array with one of the SAME length keeps the
     /// record: the new paragraphs take the positions the old ones had. That
     /// is the same write an in-place edit makes, and the two cannot be told

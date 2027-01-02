@@ -102,6 +102,7 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
+- **包住整列或整格的內容控制項不再讓後面的保留空白錯位**（#249 的一部分）— 被略過的列與格裡的 `<w:t>` 現在計入空白 overlay 的序號。
 - **儲存格加減段落或巢狀表格之後，其他內容維持來源順序**（#252）— `A, 表格, B` 加一段，存成 `A, 表格, B, 新段`，以前是 `A, B, 新段, 表格, 空段`。加在中間的放在它後面那個同類 block 之前，移除的只拿掉自己的位置，所以移除再放回去會得到原來的儲存格。
 - **第一次新增註解、註腳、尾註、清單定義或設定時，存檔會登記這個 part**（#203、PsychQuant/che-word-mcp#301）— 從檔案讀入的文件以前只在新增頁首、頁尾、圖片、超連結，或呼叫端自己標記時，才重寫 `[Content_Types].xml` 與 `word/_rels/document.xml.rels`。所以第一個註解會寫出 `word/comments.xml`，卻沒有 Override 與 relationship，Word 顯示空白的註解。現在比對的是這次實際寫出的 part。
   - 來源沒有 `docProps/core.xml` 或 `docProps/app.xml` 時，第一次寫出它們的存檔也在 `_rels/.rels` 加上關係。以前檔案寫了，標題與作者等屬性卻讀不到。
