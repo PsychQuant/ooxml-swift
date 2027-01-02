@@ -250,6 +250,35 @@ final class Issue203NewPartRegistrationTests: XCTestCase {
         XCTAssertEqual(saved.parts["word/footnotes.xml"], notes("footnote"))
     }
 
+    /// The reader looks for comments and notes at fixed paths. Writing a second
+    /// part would take the ones it did not read out of the document.
+    func testACommentOrNoteIsRefusedWhenTheSourceKeepsThemInAnotherPart() throws {
+        let comments = #"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:comments xmlns:w="\#(w)"><w:comment w:id="0" w:author="Reviewer"><w:p><w:r><w:t>old</w:t></w:r></w:p></w:comment></w:comments>"#
+        let source = try package(
+            parts: ["word/comments2.xml": comments, "word/footnotes2.xml": notes("footnote")],
+            overrides: [("/word/comments2.xml", typeBase + "comments+xml"), ("/word/footnotes2.xml", typeBase + "footnotes+xml")],
+            rels: [#"<Relationship Id="rId5" Type="\#(relBase)comments" Target="comments2.xml"/>"#,
+                   #"<Relationship Id="rId6" Type="\#(relBase)footnotes" Target="footnotes2.xml"/>"#])
+        var commented = try readAutoClosing(from: source)
+        _ = try commented.insertComment(text: "new", author: "Reviewer", paragraphIndex: 0)
+        var noted = try readAutoClosing(from: source)
+        _ = try noted.insertFootnote(text: "new", paragraphIndex: 0)
+        for (document, part) in [(commented, "/word/comments2.xml"), (noted, "/word/footnotes2.xml")] {
+            let output = temporaryFile()
+            XCTAssertThrowsError(try DocxWriter.write(document, to: output)) { error in
+                guard case WordError.invalidDocx(let message) = error else { return XCTFail("\(error)") }
+                XCTAssertTrue(message.contains(part), message)
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+        }
+
+        var edited = try readAutoClosing(from: source)
+        edited.appendParagraph(Paragraph(text: "three"))
+        let saved = try save(edited)
+        XCTAssertEqual(saved.rows("comments"), ["rId5 comments2.xml"])
+        XCTAssertEqual(saved.parts["word/comments2.xml"], comments)
+    }
+
     func testFirstCommentKeepsTheMainPartsContentType() throws {
         var document = try readAutoClosing(from: package(mainType: "template.main+xml"))
         _ = try document.insertComment(text: "check", author: "Reviewer", paragraphIndex: 0)

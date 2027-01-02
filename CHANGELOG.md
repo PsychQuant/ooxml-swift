@@ -108,7 +108,8 @@ All notable changes to ooxml-swift will be documented in this file.
   - 來源沒有的 `fontTable.xml`、`settings.xml`、`docProps/*` 不再被登記成不存在的 part；範本與含巨集文件的主 part 保留原本的 content type；圖片的 `Target` 與註解、註腳、尾註的 relationship id 保留來源的寫法；用單引號寫的 `[Content_Types].xml` 不再遺失原有的宣告。
   - 刪掉最後一個註解、註腳或尾註後存檔，舊內容不再留在檔案裡。
   - 把最後一個已解決的註解改回未解決，或刪掉最後一個有回覆或已解決的註解後存檔，`commentsExtended.xml` 也跟著更新。以前舊檔原樣留下，重新開啟又是已解決。
-  - **行為改變**：來源的 rels 不合規時（例如同一個 id 宣告兩次、含 XML 註解），第一次新增上述 part 的存檔會以具名錯誤拒絕。以前存得出去，但新的 part 沒有登記。
+  - **行為改變**：來源的 rels 不合規時（例如同一個 id 宣告兩次），或寫法是合併程式讀不了的（屬性用單引號、含 XML 註解）時，第一次新增上述 part 的存檔會以具名錯誤拒絕。以前存得出去，但新的 part 沒有登記。
+  - **行為改變**：來源的註解、註腳或尾註放在別的檔名（例如 `word/comments2.xml`）時，新增這一類內容的存檔以 `WordError.invalidDocx` 拒絕。本函式庫只讀固定的檔名，照寫會讓原有的內容整批從文件消失。其他編輯照常存檔。
 - **同一種 relationship 宣告兩次時，第二個不再無聲消失**（#201）— settings、numbering、註解、註腳、尾註的第二個關係原樣保留。styles 與 fontTable 指到兩個不同的 part 時，以既有的 `DocumentFormattingProfileError.duplicateRelationship` 拒絕寫出（PsychQuant/macdoc#196 的規則），以前第二個先被丟掉，這個檢查看不到。
 - **執行腳本時，檔案系統的錯誤改用 `ScriptPipelineError`**（#108）— 輸出資料夾不存在、沒有寫入權限、檔名太長、寫出失敗，以及腳本、範本或比對用的檔案讀不出來，以前丟出 Foundation 的原始錯誤，還指著呼叫端沒聽過的暫存檔。現在新增五個 case：`outputDirectoryMissing`、`outputDirectoryNotWritable`、`outputNameTooLong`、`outputWriteFailed`、`inputUnreadable`，訊息只寫呼叫端給的路徑。對 `ScriptPipelineError` 寫窮舉 `switch` 的呼叫端要補上。
   - 暫存檔名不再包含輸出檔名，所以檔案系統接受的檔名都能用，以前要再短 52 個字元。

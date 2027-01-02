@@ -280,6 +280,7 @@ public struct DocxWriter {
             relsTree = registeringNewParts(of: document, in: tree)
             document.xmlTrees[relsPath] = relsTree
         }
+        if overlayMode { try refuseReplacingUnreadPart(document) }
         try source.validateRelationshipsBeforeWrite(rewritesRelationships: needsDocumentRels || relsTree != nil) {
             if let relsTree { return try XmlTreeWriter.serialize(relsTree) }
             if needsDocumentRels { return Data(try documentRelationshipsXML(document).utf8) }
@@ -607,6 +608,30 @@ public struct DocxWriter {
             SingletonPart(path: "word/endnotes.xml", type: EndnotesCollection.relationshipType,
                           isPresent: !document.endnotes.endnotes.isEmpty),
         ]
+    }
+
+    /// `DocxReader` reads comments and notes at fixed paths, so a source that
+    /// keeps them in another part (`word/comments2.xml`) has entries the model
+    /// never listed. Word follows one relationship per type: writing a second
+    /// part would take the source's entries out of the document, and its
+    /// references would point at the new ones. Refused before anything is
+    /// written.
+    private static func refuseReplacingUnreadPart(_ document: WordDocument) throws {
+        let written = singletonParts(of: document).filter {
+            fixedSlotLiterals[$0.path] == nil && $0.isPresent && overlayWrites($0.path, document)
+        }
+        guard !written.isEmpty, let archive = document.archiveTempDir,
+              let data = try? Data(contentsOf: archive.appendingPathComponent("word/_rels/document.xml.rels")) else { return }
+        let rows = PackageInspector.scanRelsDescriptors(data, part: "word/_rels/document.xml.rels").descriptors
+        for part in written {
+            let targets = rows.filter { $0.type == part.type && $0.targetMode != "External" }
+                .map { ProfileXML.normalizedRelationshipTarget($0.target) }
+            guard !targets.contains("/" + part.path), let other = targets.first(where: {
+                FileManager.default.fileExists(atPath: archive.appendingPathComponent(String($0.dropFirst())).path)
+            }) else { continue }
+            throw WordError.invalidDocx(
+                "the package keeps this content in \(other), which this library does not read; writing /\(part.path) would take the existing entries out of the document (PsychQuant/ooxml-swift#203). Re-save the file from Word first.")
+        }
     }
 
     /// `tree` (the main part's relationships) with a row for every
