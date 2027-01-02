@@ -1525,6 +1525,11 @@ public struct DocxReader {
         let relsTree = try XmlTreeReader.parse(Self.utf8TreeInputData(relsData, part: "word/_rels/document.xml.rels"))
         let relsXML = try XMLDocument(xmlString: Self.typedModelInputXML(from: relsTree), options: [])
 
+        try appendRelationships(in: relsXML, to: &collection)
+        return collection
+    }
+
+    private static func appendRelationships(in relsXML: XMLDocument, to collection: inout RelationshipsCollection) throws {
         // 取得所有 Relationship 節點
         let relNodes = try relsXML.nodes(forXPath: "//*[local-name()='Relationship']")
 
@@ -1551,8 +1556,37 @@ public struct DocxReader {
             )
             collection.relationships.append(relationship)
         }
+    }
 
-        return collection
+    // MARK: - Blocks from a tree
+
+    /// The body blocks `nodes` read as: what `parseBodyChildren` returns for a
+    /// body that holds them, declared as in `root` (PsychQuant/ooxml-swift#106).
+    /// `relationships` is the tree of the part's relationships, if it has any.
+    static func bodyBlocks(
+        from nodes: [XmlNode], declaredIn root: XmlNode, relationships: XmlTree?,
+        styles: [Style], numbering: Numbering
+    ) throws -> [BodyChild] {
+        guard !nodes.isEmpty else { return [] }
+        let declarations = root.attributes.filter { $0.prefix == "xmlns" || ($0.prefix == nil && $0.localName == "xmlns") }
+        let holder = XmlNode.element(
+            prefix: root.prefix, localName: root.localName, namespaceURI: root.namespaceURI,
+            attributes: declarations, children: nodes)
+        let xml = try ProfileXML.string(holder)
+        let document = try XMLDocument(xmlString: xml, options: [])
+        guard let element = document.rootElement() else { return [] }
+        var collection = RelationshipsCollection()
+        if let relationships {
+            let rels = try XMLDocument(xmlString: typedModelInputXML(from: relationships), options: [])
+            try appendRelationships(in: rels, to: &collection)
+        }
+        let context = whitespaceContext(for: document, readFrom: try XmlTreeReader.parse(Data(xml.utf8)))
+        var tables: [Table] = []
+        return try withWhitespaceContext(context) {
+            try parseBodyChildren(
+                in: element, relationships: collection, styles: styles, numbering: numbering,
+                collectingTablesInto: &tables)
+        }
     }
 
     // MARK: - Image Extraction

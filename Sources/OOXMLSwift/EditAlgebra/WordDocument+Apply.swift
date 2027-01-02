@@ -648,16 +648,15 @@ extension WordDocument {
     /// which assert two apply paths produce equal docs). Callers who want
     /// fresh body.children after apply call this method explicitly.
     ///
-    /// **Narrow scope** (documented limitations):
-    /// - `<w:p>`, `<w:tbl>` and body-level `<w:bookmarkStart>`/`<w:bookmarkEnd>`
-    ///   become typed body children. Elements with no typed BodyChild case
-    ///   (`<w:sdt>`, vendor extensions) are still NOT re-typed; they remain in
-    ///   xmlTrees but disappear from body.children. If your doc has those and
-    ///   you rely on body.children to round-trip them, read from xmlTrees
-    ///   directly. See #106 for why that half is harder.
-    /// - Only document.xml's body is resynced. styles, headers, footers,
-    ///   numbering, footnotes, endnotes remain stale relative to new
-    ///   xmlTrees.
+    /// The result has the same kinds of blocks, in the same order, as
+    /// `DocxReader` gives for the same XML (#106). A block the operations left
+    /// alone keeps everything the reader read, and a save after a later typed
+    /// edit still writes it from its source bytes. A paragraph or table whose
+    /// node was changed or made by an operation has the text of its runs and
+    /// nothing else.
+    ///
+    /// Only document.xml's body is resynced. styles, headers, footers,
+    /// numbering, footnotes, endnotes remain stale relative to new xmlTrees.
     ///
     /// Safe to call multiple times — each call rebuilds from scratch.
     ///
@@ -670,66 +669,78 @@ extension WordDocument {
             $0.kind == .element && $0.localName == "body"
         }) else { return }
 
-        var newChildren: [BodyChild] = []
-        var newTables: [Table] = []
-
-        for child in bodyNode.children where child.kind == .element {
+        // The nodes the reader makes a block of.
+        let nodes = bodyNode.children.filter { child in
+            guard child.kind == .element else { return false }
             switch child.localName {
-            case "p":
-                newChildren.append(.paragraph(Paragraph(xmlNode: child)))
-            case "tbl":
-                let t = Table(xmlNode: child)
-                newChildren.append(.table(t))
-                newTables.append(t)
-            case "sectPr":
-                // Parsed separately into sectionProperties; skip from body
-                continue
-            case "bookmarkStart":
-                // #106: body-level bookmark markers ARE typed body children —
-                // DocxReader emits them (its #212 fix) and downstream indexes
-                // against them. Dropping them here made a text edit silently
-                // shrink the caller's view of the body by two entries.
-                //
-                // Re-typed from attributes alone, so this needs none of the
-                // node-level XML serialization that the `default` branch below
-                // still waits on. Construction mirrors DocxReader exactly,
-                // including its "skip when w:id is absent or non-numeric"
-                // behaviour: agreeing with the reader matters more here than
-                // being independently more permissive, since the two views are
-                // supposed to describe the same document.
-                if let idStr = child.attributeValue(prefix: "w", localName: "id"),
-                   let id = Int(idStr) {
-                    newChildren.append(.bookmarkMarker(BookmarkRangeMarker(
-                        kind: .start,
-                        id: id,
-                        position: 0,
-                        name: child.attributeValue(prefix: "w", localName: "name"))))
-                }
-            case "bookmarkEnd":
-                if let idStr = child.attributeValue(prefix: "w", localName: "id"),
-                   let id = Int(idStr) {
-                    newChildren.append(.bookmarkMarker(BookmarkRangeMarker(
-                        kind: .end, id: id, position: 0)))
-                }
-            default:
-                // Still dropped: body-level elements with no typed BodyChild
-                // case (`<w:sdt>`, vendor extensions, other EG_BlockLevelElts).
-                // The bytes survive in xmlTrees, but they leave the typed view.
-                //
-                // Fixing these means landing them as `.rawBlockElement`, which
-                // needs one `XmlNode` serialized back to XML — an ability this
-                // layer does not have. `XmlTreeWriter.emitElement` is private
-                // and takes `sourceBytes`/`dirtyMap`; DocxReader gets away with
-                // it only because it holds a Foundation `XMLElement` and can
-                // call `.xmlString`. Tracked as the remaining half of #106,
-                // pinned by an XCTExpectFailure test so closing that half
-                // cannot pass unnoticed.
-                continue
+            case "sectPr": return false   // sectionProperties
+            case "bookmarkStart", "bookmarkEnd":
+                return child.attributeValue(prefix: "w", localName: "id").flatMap { Int($0) } != nil
+            default: return true
             }
         }
+        var blocks = nodes.map { blockAsRead($0) }
+        // A block read before stands for one node; an operation may have put
+        // copies of it in the body.
+        var taken = Set<Int>()
+        for k in blocks.indices {
+            guard let index = blocks[k]?.bodySourceIdentity.index else { continue }
+            if !taken.insert(index).inserted { blocks[k] = nil }
+        }
+        readMissing(&blocks, from: nodes, root: docTree.root)
 
-        self.body.children = newChildren
-        self.body.tables = newTables
+        self.body.children = blocks.compactMap { $0 }
+        self.body.tables = Self.tables(in: self.body.children)
+    }
+
+    /// The block the reader made of `node`, or of the node it is a copy of;
+    /// nil when it was changed since, or does not come from the reading this
+    /// document holds.
+    private func blockAsRead(_ node: XmlNode) -> BodyChild? {
+        guard let base = bodySourceBaseline, node.isAsRead,
+              let k = base.blockIndex(of: node.copiedFrom ?? node) else { return nil }
+        return base.snapshot[k].connected(to: node)
+    }
+
+    /// Fills the gaps in `blocks` by reading their nodes. A paragraph or table
+    /// that is not as parsed anywhere stays connected to its node, from which
+    /// it takes its text.
+    private func readMissing(_ blocks: inout [BodyChild?], from nodes: [XmlNode], root: XmlNode) {
+        var toRead: [Int] = []
+        for k in blocks.indices where blocks[k] == nil {
+            switch nodes[k].localName {
+            case "p" where !nodes[k].isAsRead: blocks[k] = .paragraph(Paragraph(xmlNode: nodes[k]))
+            case "tbl" where !nodes[k].isAsRead: blocks[k] = .table(Table(xmlNode: nodes[k]))
+            default: toRead.append(k)
+            }
+        }
+        let read = try? DocxReader.bodyBlocks(
+            from: toRead.map { nodes[$0] }, declaredIn: root,
+            relationships: xmlTrees["word/_rels/document.xml.rels"], styles: styles, numbering: numbering)
+        for (position, k) in toRead.enumerated() {
+            if let read, read.count == toRead.count {
+                blocks[k] = read[position].connected(to: nodes[k])
+                continue
+            }
+            // Not readable on its own, such as an undeclared prefix.
+            switch nodes[k].localName {
+            case "p": blocks[k] = .paragraph(Paragraph(xmlNode: nodes[k]))
+            case "tbl": blocks[k] = .table(Table(xmlNode: nodes[k]))
+            default: blocks[k] = .rawBlockElement(RawElement(name: nodes[k].localName, xml: nodes[k].inlineSourceXML))
+            }
+        }
+    }
+
+    /// The tables among `blocks`, in order, as the reader lists them: with
+    /// those in content controls, without those in cells.
+    private static func tables(in blocks: [BodyChild]) -> [Table] {
+        blocks.flatMap { block -> [Table] in
+            switch block {
+            case .table(let table): return [table]
+            case .contentControl(_, let children): return tables(in: children)
+            case .paragraph, .bookmarkMarker, .rawBlockElement: return []
+            }
+        }
     }
 
     /// Apply a sequence of Edits in order, folding each result into the next

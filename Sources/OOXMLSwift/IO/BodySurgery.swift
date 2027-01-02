@@ -60,6 +60,25 @@ extension BodyChild {
     }
 }
 
+extension BodyChild {
+    /// This block, just read from `node` or from a copy of it, with `node` as
+    /// its node if it is a paragraph or a table.
+    func connected(to node: XmlNode) -> BodyChild {
+        switch self {
+        case .paragraph(var paragraph):
+            paragraph.xmlNode = node
+            paragraph.isReadInFull = true
+            return .paragraph(paragraph)
+        case .table(var table):
+            table.xmlNode = node
+            table.isReadInFull = true
+            return .table(table)
+        case .contentControl, .bookmarkMarker, .rawBlockElement:
+            return self
+        }
+    }
+}
+
 /// The body of `word/document.xml` as `DocxReader` read it.
 struct BodySourceBaseline {
     /// Identifies this reading; a block stamped by another reading (a value
@@ -80,6 +99,8 @@ struct BodySourceBaseline {
     let blockNodeIndex: [Int]
     /// `document.body.children` at read time.
     let snapshot: [BodyChild]
+    /// Index in `snapshot` by the identity of the block's node.
+    private let indexByNode: [ObjectIdentifier: Int]
     /// `document.sectionProperties` at read time.
     let sectionProperties: SectionProperties
     /// `document.documentRootAttributes` at read time. Surgery keeps the
@@ -110,8 +131,17 @@ struct BodySourceBaseline {
                 uniquingKeysWith: { first, _ in first }),
             bodyChildren: body.children, ranges: ranges,
             blockNodeIndex: index, snapshot: document.body.children,
+            indexByNode: Dictionary(uniqueKeysWithValues: index.enumerated().map {
+                (ObjectIdentifier(body.children[$1]), $0)
+            }),
             sectionProperties: document.sectionProperties,
             rootAttributes: document.documentRootAttributes)
+    }
+
+    /// The block read from `node`; nil when `node` is not one of the nodes that
+    /// were read.
+    func blockIndex(of node: XmlNode) -> Int? {
+        indexByNode[ObjectIdentifier(node)]
     }
 
     /// The tree's root and body and, for each typed block, the index of its
@@ -204,7 +234,13 @@ enum BodySurgery {
         let sectionBefore: String
         let sectionAfter: String
         do {
-            after = try current.map { try treeEditedXML($0, base) ?? DocxWriter.xmlForBodyChild($0) }
+            let live = document.xmlTrees["word/document.xml"]
+            let liveNodes = Set((live?.body?.children ?? []).map { ObjectIdentifier($0) })
+            after = try current.map { block in
+                if let xml = try treeEditedXML(block, base) { return xml }
+                if let live, let xml = try operationXML(block, live, liveNodes) { return xml }
+                return try DocxWriter.xmlForBodyChild(block)
+            }
             sectionBefore = base.sectionProperties.toXML()
             sectionAfter = document.sectionProperties.toXML()
         } catch {
@@ -314,6 +350,28 @@ enum BodySurgery {
         guard node.hasDirtyNode,
               try DocxWriter.xmlForBodyChild(block) == DocxWriter.xmlForBodyChild(base.snapshot[id.index]) else { return nil }
         return String(decoding: try XmlTreeWriter.serialize(node, sourceBytes: base.sourceBytes), as: UTF8.self)
+    }
+
+    /// The node of a paragraph or table that an operation changed or made
+    /// (`resyncBodyFromDocumentTree`), written as the tree writer would (#106).
+    /// The typed view of such a block has the text of its runs and nothing
+    /// else, and its `runs` are written to the node. Nil for any other block,
+    /// and for one whose typed fields say something the node does not.
+    private static func operationXML(_ block: BodyChild, _ live: XmlTree, _ liveNodes: Set<ObjectIdentifier>) throws -> String? {
+        let node: XmlNode
+        let fromNode: BodyChild
+        switch block {
+        case .paragraph(let paragraph):
+            guard let its = paragraph.xmlNode, !paragraph.isReadInFull else { return nil }
+            (node, fromNode) = (its, .paragraph(Paragraph(xmlNode: its)))
+        case .table(let table):
+            guard let its = table.xmlNode, !table.isReadInFull else { return nil }
+            (node, fromNode) = (its, .table(Table(xmlNode: its)))
+        default: return nil
+        }
+        guard liveNodes.contains(ObjectIdentifier(node)),
+              try DocxWriter.xmlForBodyChild(block) == DocxWriter.xmlForBodyChild(fromNode) else { return nil }
+        return String(decoding: try XmlTreeWriter.serialize(node, sourceBytes: live.sourceBytes), as: UTF8.self)
     }
 
     /// For each block as read, the index of the current block that is still

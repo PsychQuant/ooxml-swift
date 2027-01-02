@@ -272,7 +272,7 @@ public struct Paragraph: Equatable {
     /// Whether the stored fields say what `xmlNode` says.
     internal var storedFieldsMatchNode: Bool {
         guard isReadInFull, let node = xmlNode else { return false }
-        return !node.hasDirtyNode
+        return node.isAsRead
     }
 
     /// Lets go of `xmlNode` when the stored fields hold all of its content, so

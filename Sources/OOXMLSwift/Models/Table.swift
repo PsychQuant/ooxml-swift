@@ -118,7 +118,7 @@ public struct Table: Equatable {
     /// Whether the stored fields say what `xmlNode` says.
     internal var storedFieldsMatchNode: Bool {
         guard isReadInFull, let node = xmlNode else { return false }
-        return !node.hasDirtyNode
+        return node.isAsRead
     }
 
     /// See `Paragraph.detachFromNode()`.

@@ -110,6 +110,10 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
+- **套用操作之後，typed body 和 reader 讀同一份 XML 的結果相同**（#106）— `setParagraphText`、`apply(operations:)`、`apply(log:)` 與 `resyncBodyFromDocumentTree()` 重建 `body.children` 時：
+  - 內容控制項與沒有 typed 表示的 body 子元素（範圍標記、廠商擴充）留在原位，以前從 `body.children` 消失，後面的索引因此位移。`body.tables` 也包含內容控制項裡的表格。
+  - 操作沒有動到的段落與表格保留讀到的完整內容（格式、圖、定位字元），以前只剩文字。所以之後再做 typed 修改並存檔，不會把其他段落寫成純文字；沒動到的區塊沿用來源的 bytes，操作改過的區塊由它的節點寫出。
+  - 操作改過或新增的段落與表格，typed 檢視仍只有文字。
 - **改寫一個段落或表格時，原樣保留的 XML 不再遺失空白與文字方塊**（#249 的形態 1、2a、4）— 改表格的一格會重寫整張表格，其他儲存格裡的這些內容以前因此遺失：
   - 帶 `xml:space="preserve"`、只有空白的文字，在文字方塊、混有非 run 子元素的修訂、內容控制項、公式裡存檔後變成空字串。Foundation 剖析時會丟掉它們；現在剖析後先放回去，再取原樣的 XML。
   - 文字方塊裡有公式時，整個 run 會被換成那個公式。現在 run 完整保留。**行為改變**：這種 run 的 `rawXML` 不再是公式，`semantic` 也不再是 `ommlFormula`；公式直接在 run 底下時照舊。

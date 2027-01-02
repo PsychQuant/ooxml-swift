@@ -108,6 +108,11 @@ public final class XmlNode {
     /// verbatim and re-emits dirty sub-trees from typed fields.
     public private(set) var isDirty: Bool
 
+    /// For a node made by `deepClone`: the node as it was parsed, until this
+    /// one changes. A copy has no source bytes of its own, so it is dirty, and
+    /// this is what still says that its content is the one that was read (#106).
+    internal private(set) var copiedFrom: XmlNode?
+
     // MARK: - Init (private — use factory methods)
 
     private init(
@@ -251,6 +256,7 @@ public final class XmlNode {
     /// walks the tree and recurses anyway. Ancestor invalidation happens
     /// implicitly because the writer always inspects every dirty descendant.
     public func markDirty() {
+        copiedFrom = nil
         guard !isDirty else { return }
         isDirty = true
         sourceRange = nil
@@ -259,6 +265,18 @@ public final class XmlNode {
     /// Whether this node or one below it was changed or made in code.
     internal var hasDirtyNode: Bool {
         isDirty || children.contains(where: \.hasDirtyNode)
+    }
+
+    /// Whether this node and everything below it hold what was parsed, in the
+    /// parsed node itself or in a copy of it.
+    internal var isAsRead: Bool {
+        (!isDirty || copiedFrom != nil) && children.allSatisfy(\.isAsRead)
+    }
+
+    /// Records, for a copy of `node`, what it is a copy of.
+    fileprivate func noteCopy(of node: XmlNode) {
+        libraryUUID = node.libraryUUID
+        copiedFrom = node.copiedFrom ?? (node.isDirty ? nil : node)
     }
 
     /// Looks up an attribute value by namespace prefix + local name.
@@ -293,6 +311,7 @@ public final class XmlNode {
 // - Attributes are copied (XmlAttribute is a value type; array copy gives
 //   a fresh attribute array independent of the source).
 // - `libraryUUID` is copied by value (UUID is value type).
+// - `copiedFrom` names the parsed node the clone still equals, if any.
 // - `sourceRange` is set to `nil` and `isDirty` is `true` on every node in
 //   the clone (synthesized nodes are by definition dirty per the v0.30.0
 //   contract — they have no source bytes the writer can copy verbatim).
@@ -311,15 +330,15 @@ extension XmlNode {
                 children: children.map { $0.deepClone() },
                 sourceRange: nil
             )
-            cloned.libraryUUID = libraryUUID
+            cloned.noteCopy(of: self)
             return cloned
         case .text:
             let cloned = XmlNode.text(textContent, sourceRange: nil)
-            cloned.libraryUUID = libraryUUID
+            cloned.noteCopy(of: self)
             return cloned
         case .comment:
             let cloned = XmlNode.comment(textContent, sourceRange: nil)
-            cloned.libraryUUID = libraryUUID
+            cloned.noteCopy(of: self)
             return cloned
         case .processingInstruction:
             let cloned = XmlNode.processingInstruction(
@@ -327,7 +346,7 @@ extension XmlNode {
                 data: textContent,
                 sourceRange: nil
             )
-            cloned.libraryUUID = libraryUUID
+            cloned.noteCopy(of: self)
             return cloned
         }
     }
