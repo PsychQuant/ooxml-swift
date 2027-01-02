@@ -425,6 +425,13 @@ final class ContentControlMutationTests: XCTestCase {
         xml.components(separatedBy: "</w:t>").dropLast().map { String($0.split(separator: ">").last ?? "") }
     }
 
+    func testACommentAsContentIsNoTextInAParagraphEither() throws {
+        var doc = try readControl("old")
+        try doc.replaceContentControlContent(id: 1, contentXML: "<!-- nothing -->")
+        XCTAssertEqual(try savedContent(doc), "<w:r><!-- nothing --></w:r>")
+        XCTAssertEqual(try reopened(doc).getParagraphs().first?.contentControls.count, 1)
+    }
+
     func testAControlInsideAnotherHoldsNoParagraphEither() {
         let inner = ContentControl(sdt: StructuredDocumentTag(id: 2, type: .plainText), content: "in")
         var paragraph = Paragraph()

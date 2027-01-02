@@ -6086,8 +6086,8 @@ extension WordDocument {
     /// The content is checked before it is applied, the way it will be
     /// written: XML (`ContentControl.isXML`, which the writer uses too, or
     /// comments only) goes into the document as it stands, with a paragraph
-    /// around what may not stand among blocks; anything else is text, which
-    /// the writer escapes. Controls nested in the old content go too.
+    /// around what may not stand among blocks, and a run around comments in a
+    /// paragraph; anything else is text, which the writer escapes. Controls nested in the old content go too.
     ///
     /// A fragment is parsed (namespace-aware) as the content of the
     /// `<w:document>` open tag the writer emits for this document: the
@@ -6128,8 +6128,10 @@ extension WordDocument {
         let block: BodyChild = Self.isWrittenAsXML(contentXML)
             ? .rawBlockElement(RawElement(name: "sdtContent", xml: SDTContentLevel.block(contentXML)))
             : .paragraph(Paragraph(text: contentXML))
+        // In a paragraph, a comment alone would be text for the writer.
+        let content = SDTContentLevel.isOnlyComments(contentXML) ? "<w:r>\(contentXML)</w:r>" : contentXML
         let result = try mutateContentControl(id: id, blocks: [block]) { control in
-            control.content = contentXML
+            control.content = content
             control.children = []
         }
         guard result else { throw WordError.contentControlNotFound(id) }
