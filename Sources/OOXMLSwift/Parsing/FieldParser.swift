@@ -347,6 +347,15 @@ public enum FieldParser {
         return tree?.root.children.map(\.textContent).joined() ?? String(escaped)
     }
 
+    /// The SEQ fields in raw XML: their names and instructions.
+    static func sequences(inXML xml: String) -> [(identifier: String, instrText: String)] {
+        guard xml.contains("SEQ") else { return [] }
+        return fieldsInXML(xml).compactMap { field in
+            guard case .sequence(let sequence) = dispatchParse(instrText: field.instrText) else { return nil }
+            return (sequence.identifier, field.instrText)
+        }
+    }
+
     private static func fieldsInXML(_ xml: String) -> [XMLField] {
         // Group 1: the kind of a `<w:fldChar>`. Group 2: the text of one
         // `<w:instrText>` element. Group 3: the text of one `<w:t>`.

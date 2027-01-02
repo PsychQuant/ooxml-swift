@@ -10,6 +10,9 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Added
 
+- **`updateAllFields(onStaleResult:)`：呼叫端可以知道哪些 SEQ 沒有更新**（#56）— 文件留著舊的編號。以前只在 standard error 印警告，呼叫端無法和「沒有這種欄位」分辨。`StaleFieldResult` 帶有序列名稱、欄位指令、說明文字，以及這個欄位有沒有計數（`isCounted`）。
+  - 在原樣保留的內容裡的 SEQ（例如儲存格裡的區塊內容控制項）沒有計數，以前完全沒有回報。
+  - 不傳這個參數時照舊印警告。
 - **`WordDocument.deleteHeader(id:)` 與 `deleteFooter(id:)`**（PsychQuant/che-word-mcp#303）— 依 relationship id 刪除頁首或頁尾，並移除所有指向它的 `w:headerReference`／`w:footerReference`：文件最後一節的三種類型、段落結束的各節，以及內容控制項裡的段落。存檔時 part 與它的關係檔一起離開封裝，`[Content_Types].xml` 與 rels 不再列它；另一個關係還在用同一個 part 時，part 留著。找不到 id 時拒絕，文件不變。
   - 某一節少了某種參照時，顯示前一節的頁首或頁尾，這是格式本身的規則。
   - **行為改變**：呼叫端直接從 `headers`／`footers` 移除項目時，存檔也會刪掉那個 part 檔。以前檔案留在封裝裡，沒有內容類型宣告。

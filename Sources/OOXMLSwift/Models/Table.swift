@@ -370,6 +370,21 @@ extension RawElement {
 }
 
 extension Table {
+    /// The raw elements kept between its rows, cells and blocks, without those
+    /// of nested tables.
+    var ownRawBlocks: [RawElement] {
+        func raw(_ places: [TablePlace]?) -> [RawElement] {
+            (places ?? []).compactMap { if case .raw(let element) = $0 { return element } else { return nil } }
+        }
+        return raw(_rowPlaces) + rows.flatMap { row in
+            raw(row._cellPlaces) + row.cells.flatMap { cell in
+                (cell._blockOrder ?? []).compactMap { kind in
+                    if case .raw(let element) = kind { return element } else { return nil }
+                }
+            }
+        }
+    }
+
     /// Applies `edit` to every raw element kept in the table, in its nested
     /// tables too; an element goes when it returns nil. Returns whether
     /// anything changed.

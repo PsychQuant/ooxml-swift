@@ -11,6 +11,34 @@ import Foundation
 // Return value: dictionary mapping SEQ identifier to final counter value.
 // Callers learn which identifiers were updated.
 
+/// A SEQ field that `WordDocument.updateAllFields` could not give its number:
+/// the document still shows the old one (#56).
+public struct StaleFieldResult: Equatable, Sendable {
+    /// The name of the sequence, such as `Figure`.
+    public let identifier: String
+    /// The instruction of the field, such as `SEQ Figure \\* ARABIC`.
+    public let instruction: String
+    /// Whether the field was counted. One in XML the library keeps without
+    /// reading it is not, so the numbers after it are too low.
+    public let isCounted: Bool
+    /// What happened, for a log or a person.
+    public let message: String
+
+    fileprivate init(_ field: ParsedField, in place: String) {
+        if case .sequence(let sequence) = field.field { identifier = sequence.identifier } else { identifier = "" }
+        instruction = field.instrText
+        isCounted = true
+        message = "the number of a SEQ field could not be written into \(place) and may be stale (\(field.instrText))"
+    }
+
+    fileprivate init(uncounted identifier: String, _ instruction: String) {
+        self.identifier = identifier
+        self.instruction = instruction
+        isCounted = false
+        message = "a SEQ field is in content that is kept as it was read, so it is neither counted nor renumbered (\(instruction))"
+    }
+}
+
 extension WordDocument {
 
     /// Recompute SEQ field cached results across the entire document.
@@ -51,8 +79,17 @@ extension WordDocument {
     /// direct children of the paragraph. An AlternateContent counts once; its
     /// choices get the same numbers when they hold the same fields. Not
     /// covered: a `fldSimple` inside a hyperlink or a content control.
+    ///
+    /// **A result that could not be written (#56)**: the document keeps the old
+    /// text. `onStaleResult` is called for each such field; without it a warning
+    /// goes to standard error.
     @discardableResult
-    public mutating func updateAllFields(isolatePerContainer: Bool = false) -> [String: Int] {
+    public mutating func updateAllFields(
+        isolatePerContainer: Bool = false, onStaleResult: ((StaleFieldResult) -> Void)? = nil
+    ) -> [String: Int] {
+        let report = onStaleResult ?? { stale in
+            FileHandle.standardError.write(Data("Warning: updateAllFields: \(stale.message)\n".utf8))
+        }
         var counters: [String: Int] = [:]
         // heading-reset state: for each level N (1-9), how many times we've
         // seen a heading at that level. When a SEQ with resetLevel=N is
@@ -82,7 +119,8 @@ extension WordDocument {
                 counters: &counters,
                 lastResetHeadingCount: &lastResetHeadingCount,
                 currentHeadingCount: &currentHeadingCount,
-                isTopLevel: true
+                isTopLevel: true,
+                report: report
             ) {
                 bodyDirty = true
             }
@@ -132,7 +170,8 @@ extension WordDocument {
                     counters: &headerCounters,
                     lastResetHeadingCount: &headerLastReset,
                     currentHeadingCount: &containerHeadingCount,
-                    isTopLevel: false
+                    isTopLevel: false,
+                    report: report
                 ) {
                     headerDirty = true
                 }
@@ -159,7 +198,8 @@ extension WordDocument {
                     counters: &footerCounters,
                     lastResetHeadingCount: &footerLastReset,
                     currentHeadingCount: &containerHeadingCount,
-                    isTopLevel: false
+                    isTopLevel: false,
+                    report: report
                 ) {
                     footerDirty = true
                 }
@@ -189,7 +229,8 @@ extension WordDocument {
                     counters: &footnotesCounters,
                     lastResetHeadingCount: &footnotesLastReset,
                     currentHeadingCount: &footnotesContainerHeadingCount,
-                    isTopLevel: false
+                    isTopLevel: false,
+                    report: report
                 ) {
                     footnotesDirty = true
                 }
@@ -215,7 +256,8 @@ extension WordDocument {
                     counters: &endnotesCounters,
                     lastResetHeadingCount: &endnotesLastReset,
                     currentHeadingCount: &endnotesContainerHeadingCount,
-                    isTopLevel: false
+                    isTopLevel: false,
+                    report: report
                 ) {
                     endnotesDirty = true
                 }
@@ -260,7 +302,8 @@ extension WordDocument {
         counters: inout [String: Int],
         lastResetHeadingCount: inout [String: Int],
         currentHeadingCount: inout [Int: Int],
-        isTopLevel: Bool
+        isTopLevel: Bool,
+        report: (StaleFieldResult) -> Void
     ) -> Bool {
         var anyDirty = false
         switch child {
@@ -271,11 +314,12 @@ extension WordDocument {
             if processParagraph(&para,
                                 counters: &counters,
                                 lastResetHeadingCount: &lastResetHeadingCount,
-                                currentHeadingCount: currentHeadingCount) {
+                                currentHeadingCount: currentHeadingCount, report: report) {
                 anyDirty = true
             }
             child = .paragraph(para)
         case .table(var table):
+            reportUncounted(in: table.ownRawBlocks, report: report)
             // Walk every cell paragraph + nested tables. All marked
             // non-top-level so heading-count is unaffected.
             for r in 0..<table.rows.count {
@@ -285,7 +329,7 @@ extension WordDocument {
                         if processParagraph(&para,
                                             counters: &counters,
                                             lastResetHeadingCount: &lastResetHeadingCount,
-                                            currentHeadingCount: currentHeadingCount) {
+                                            currentHeadingCount: currentHeadingCount, report: report) {
                             anyDirty = true
                         }
                         table.rows[r].cells[c].paragraphs[p] = para
@@ -297,7 +341,8 @@ extension WordDocument {
                             counters: &counters,
                             lastResetHeadingCount: &lastResetHeadingCount,
                             currentHeadingCount: &currentHeadingCount,
-                            isTopLevel: false
+                            isTopLevel: false,
+                            report: report
                         ) {
                             anyDirty = true
                         }
@@ -315,16 +360,27 @@ extension WordDocument {
                     counters: &counters,
                     lastResetHeadingCount: &lastResetHeadingCount,
                     currentHeadingCount: &currentHeadingCount,
-                    isTopLevel: false
+                    isTopLevel: false,
+                    report: report
                 ) {
                     anyDirty = true
                 }
             }
             child = .contentControl(cc, children: children)
-        case .bookmarkMarker, .rawBlockElement:
+        case .rawBlockElement(let element):
+            reportUncounted(in: [element], report: report)
+        case .bookmarkMarker:
             break
         }
         return anyDirty
+    }
+
+    private func reportUncounted(in elements: [RawElement], report: (StaleFieldResult) -> Void) {
+        for element in elements {
+            for field in FieldParser.sequences(inXML: element.xml) {
+                report(StaleFieldResult(uncounted: field.identifier, field.instrText))
+            }
+        }
     }
 
     /// Process one paragraph: find SEQ fields, increment counters (with reset
@@ -338,7 +394,8 @@ extension WordDocument {
         _ para: inout Paragraph,
         counters: inout [String: Int],
         lastResetHeadingCount: inout [String: Int],
-        currentHeadingCount: [Int: Int]
+        currentHeadingCount: [Int: Int],
+        report: (StaleFieldResult) -> Void
     ) -> Bool {
         let fields = FieldParser.parse(paragraph: para)
         guard !fields.isEmpty else { return false }
@@ -372,7 +429,7 @@ extension WordDocument {
             switch field.location {
             case .paragraphRun:
                 var runs = para.runs
-                if rewriteResult(of: field, sequence: id, in: &runs, to: newText) {
+                if rewriteResult(of: field, in: &runs, to: newText, report: report) {
                     para.runs = runs
                     rewroteSomething = true
                 }
@@ -380,7 +437,7 @@ extension WordDocument {
                 var hyperlink = para.hyperlinks[index]
                 let typedRuns = hyperlink.children.filter { if case .run = $0 { return true } else { return false } }
                 let childrenFollowRuns = typedRuns == hyperlink.runs.map { HyperlinkChild.run($0) }
-                if rewriteResult(of: field, sequence: id, in: &hyperlink.runs, to: newText) {
+                if rewriteResult(of: field, in: &hyperlink.runs, to: newText, report: report) {
                     if childrenFollowRuns {
                         // Keep `children` equal to `runs`, or the writer moves
                         // everything that is not a run behind the runs.
@@ -394,7 +451,7 @@ extension WordDocument {
                     rewroteSomething = true
                 }
             case .fieldSimple(let index):
-                if rewriteResult(ofFieldSimple: &para.fieldSimples[index], field: field, sequence: id, to: newText) {
+                if rewriteResult(ofFieldSimple: &para.fieldSimples[index], field: field, to: newText, report: report) {
                     rewroteSomething = true
                 }
             case .contentControl(let index):
@@ -412,7 +469,7 @@ extension WordDocument {
             let reported = fields.filter { $0.location == .contentControl(index: index) }
             let failed = FieldParser.setResults(results, in: &control, ordinal: &ordinal)
                 .filter { !hidesResult(reported[$0]) }
-            if !failed.isEmpty { warnStaleResult("a content control") }
+            for field in failed { report(StaleFieldResult(reported[field], in: "a content control")) }
             if control != para.contentControls[index] {
                 para.contentControls[index] = control
                 rewroteSomething = true
@@ -428,13 +485,14 @@ extension WordDocument {
             guard let rawXML = rewritten?.xml, failed.isEmpty else {
                 // The raw XML is what gets written; runs that disagree with it
                 // would make the document impossible to save.
-                warnStaleResult("an AlternateContent")
+                let stale = rewritten == nil ? Array(results.keys) : failed
+                for field in stale.sorted() { report(StaleFieldResult(reported[field], in: "an AlternateContent")) }
                 continue
             }
             guard rawXML != old.rawXML else { continue }
             var runs = old.fallbackRuns
             for (ordinal, text) in results {
-                _ = rewriteResult(of: reported[ordinal], sequence: "", in: &runs, to: text)
+                _ = rewriteResult(of: reported[ordinal], in: &runs, to: text, report: report)
             }
             para.alternateContents[index] = AlternateContent(
                 rawXML: rawXML, fallbackRuns: runs, position: old.position)
@@ -448,16 +506,12 @@ extension WordDocument {
         return false
     }
 
-    private func warnStaleResult(_ place: String) {
-        FileHandle.standardError.write(
-            Data("Warning: updateAllFields could not rewrite the cached value of a SEQ in \(place). It may be stale.\n".utf8))
-    }
-
     /// Set the rendered result of a `fldSimple`: every run in it is the
     /// result, so the number goes into the first text run and the others are
     /// emptied. Without one, a run is added, unless the field hides its result.
     private func rewriteResult(
-        ofFieldSimple fieldSimple: inout FieldSimple, field: ParsedField, sequence id: String, to newText: String
+        ofFieldSimple fieldSimple: inout FieldSimple, field: ParsedField, to newText: String,
+        report: (StaleFieldResult) -> Void
     ) -> Bool {
         guard let first = field.cachedResultRunIdx else {
             if case .sequence(let sequence) = field.field, sequence.hideResult { return false }
@@ -465,7 +519,7 @@ extension WordDocument {
             return true
         }
         var runs = fieldSimple.runs
-        var rewrote = rewriteResult(of: field, sequence: id, in: &runs, to: newText)
+        var rewrote = rewriteResult(of: field, in: &runs, to: newText, report: report)
         for index in runs.indices.dropFirst(first + 1) where !runs[index].text.isEmpty && runs[index].rawXML == nil {
             runs[index].text = ""
             rewrote = true
@@ -477,7 +531,7 @@ extension WordDocument {
     /// Set the cached result of a field whose runs are in `runs`, the array
     /// its `location` names. Returns whether anything changed.
     private func rewriteResult(
-        of field: ParsedField, sequence id: String, in runs: inout [Run], to newText: String
+        of field: ParsedField, in runs: inout [Run], to newText: String, report: (StaleFieldResult) -> Void
     ) -> Bool {
         // Rewrite cachedResult run.
         //
@@ -513,9 +567,7 @@ extension WordDocument {
                     // FieldParser saw a SEQ with a cached-result run, but our
                     // rewrite regex couldn't locate the cached <w:t>...</w:t>
                     // block. The cached value may now be stale.
-                    FileHandle.standardError.write(
-                        Data("Warning: updateAllFields could not rewrite cached value for SEQ '\(id)' (instrText: '\(field.instrText)'). Cached value may be stale; potential XML schema drift. (#54)\n".utf8)
-                    )
+                    report(StaleFieldResult(field, in: "its run"))
                 }
             } else {
                 // Canonical 5-run form: dedicated cached-value run.
