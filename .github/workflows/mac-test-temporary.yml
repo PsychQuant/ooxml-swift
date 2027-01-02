@@ -15,40 +15,31 @@ jobs:
   tests:
     runs-on: macos-latest
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [asan, loop]
     steps:
       - uses: actions/checkout@v4
-      - name: Look for memory errors, or repeat the suites where the run stopped
+      - name: Build #291's merge over another build, as on 2026-12-30, then clean
         run: |
-          log="$RUNNER_TEMP/test.log"; bad=0
-          report() {
-            grep -E "Fatal|unexpected signal|ERROR: AddressSanitizer|SUMMARY|error: -\[" "$log" | head -20
-            tail -40 "$log"
-            sleep 15
-            for f in ~/Library/Logs/DiagnosticReports/*.ips; do
-              [ -e "$f" ] && { echo "--- $f"; head -c 40000 "$f"; }
-            done
+          log="$RUNNER_TEMP/test.log"
+          go() {
+            git fetch -q --depth 1 origin $1 && git checkout -q --force FETCH_HEAD || exit 1
+            swift build --build-tests > "$log" 2>&1; echo "RESULT build $1: exit $?"
           }
-          for ref in 320b699995f527a7aed7530709eb9bd68634d650 1f52355; do
-            git fetch -q origin claude/ready-prs-0102
-            [ $ref = 1f52355 ] || git fetch -q --depth 1 origin $ref
-            git checkout -q --force $ref || exit 1
-            if [ "${{ matrix.mode }}" = asan ]; then
-              swift test --sanitize=address --filter 'Issue2|InlineFragment|Issue5|Issue4|ContentControl|SDT|Revision' > "$log" 2>&1; rc=$?
-              echo "RESULT $ref asan: exit $rc"; grep -E "Executed [0-9]+ tests" "$log" | tail -1
-              [ $rc = 0 ] || { bad=1; report; }
-            else
-              swift build --build-tests > "$log" 2>&1 || { tail -20 "$log"; exit 1; }
-              ok=0
-              for i in $(seq 1 40); do
-                MallocScribble=1 MallocPreScribble=1 swift test --skip-build --filter 'Issue24|Issue25|Issue26|Issue23' > "$log" 2>&1; rc=$?
-                if [ $rc = 0 ]; then ok=$((ok + 1)); else echo "round $i: exit $rc"; bad=1; report; break; fi
-              done
-              echo "RESULT $ref loop: $ok rounds without a failure"
-            fi
+          try() {
+            swift test --skip-build --filter WordDSLSwiftTests > "$log" 2>&1; rc=$?
+            echo "RESULT $1: exit $rc"
+            grep -E "Executed [0-9]+ tests|unexpected signal|Fatal|error: " "$log" | tail -6
+            [ $rc = 0 ] || tail -5 "$log"
+          }
+          go 7fc6c3e8d710873fa8a13c472d7863481d853bf1
+          go 320b699995f527a7aed7530709eb9bd68634d650
+          grep -E "Compiling|Emitting" "$log" | grep -c WordDSLSwift
+          try "over the build of #305"
+          sleep 15
+          for f in ~/Library/Logs/DiagnosticReports/*.ips; do
+            [ -e "$f" ] && { echo "--- $f"; head -c 60000 "$f" | grep -oE '"(type|signal|indicator|symbol)" *: *"[^"]*"' | head -40; }
           done
-          exit $bad
+          rm -rf .build
+          swift build --build-tests > "$log" 2>&1; echo "RESULT clean build: exit $?"
+          try "after a clean build"
+          exit 0
         shell: bash {0}
