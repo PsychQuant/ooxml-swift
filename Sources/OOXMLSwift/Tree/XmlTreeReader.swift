@@ -639,6 +639,19 @@ private func isNameScalar(_ value: UInt32, isFirst: Bool) -> Bool {
     }
 }
 
+/// Whether `name` is an XML 1.0 `Name` (production [5]).
+func isXMLName(_ name: String) -> Bool {
+    var isFirst = true
+    for scalar in name.unicodeScalars {
+        let accepted = scalar.isASCII
+            ? isNameCharacter(UInt8(scalar.value), isFirst: isFirst)
+            : isNameScalar(scalar.value, isFirst: isFirst)
+        guard accepted else { return false }
+        isFirst = false
+    }
+    return !isFirst
+}
+
 private func splitQualifiedName(_ qname: String) -> (prefix: String?, localName: String) {
     // Split on the `:` code point, not on a `Character`: a name character
     // that extends a grapheme cluster (U+200C, U+200D, a combining mark) may
@@ -653,24 +666,25 @@ private func splitQualifiedName(_ qname: String) -> (prefix: String?, localName:
     return (nil, qname)
 }
 
-private func decodeXmlEntities(_ s: String, position: Int) throws -> String {
-    if !s.contains("&") { return s }
-    var result = ""
-    result.reserveCapacity(s.count)
+func decodeXmlEntities(_ s: String, position: Int) throws -> String {
+    guard s.utf8.contains(UInt8(ascii: "&")) else { return s }
+    // By scalar: a combining mark after `;` is one Character with it.
+    let scalars = s.unicodeScalars
+    var result = String.UnicodeScalarView()
     var i = s.startIndex
     while i < s.endIndex {
-        let c = s[i]
+        let c = scalars[i]
         if c != "&" {
             result.append(c)
-            i = s.index(after: i)
+            i = scalars.index(after: i)
             continue
         }
-        guard let semi = s[i...].firstIndex(of: ";") else {
+        guard let semi = scalars[i...].firstIndex(of: ";") else {
             throw XmlTreeReaderError.invalidEntityReference(
                 reference: String(s[i...]), at: position
             )
         }
-        let ref = String(s[s.index(after: i)..<semi])
+        let ref = String(scalars[scalars.index(after: i)..<semi])
         switch ref {
         case "amp": result.append("&")
         case "lt": result.append("<")
@@ -686,7 +700,7 @@ private func decodeXmlEntities(_ s: String, position: Int) throws -> String {
                         reference: ref, at: position
                     )
                 }
-                result.append(Character(scalar))
+                result.append(scalar)
             } else if ref.hasPrefix("#") {
                 let dec = String(ref.dropFirst())
                 guard let scalarValue = UInt32(dec),
@@ -695,14 +709,14 @@ private func decodeXmlEntities(_ s: String, position: Int) throws -> String {
                         reference: ref, at: position
                     )
                 }
-                result.append(Character(scalar))
+                result.append(scalar)
             } else {
                 throw XmlTreeReaderError.invalidEntityReference(
                     reference: ref, at: position
                 )
             }
         }
-        i = s.index(after: semi)
+        i = scalars.index(after: semi)
     }
-    return result
+    return String(result)
 }

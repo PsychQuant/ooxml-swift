@@ -24,7 +24,7 @@ final class DocxReaderIntegrationTests: XCTestCase {
     private func roundTrip(_ document: WordDocument) throws -> WordDocument {
         let docxURL = tempDir.appendingPathComponent("test.docx")
         try DocxWriter.write(document, to: docxURL)
-        return try DocxReader.read(from: docxURL)
+        return try readAutoClosing(from: docxURL)
     }
 
     // MARK: - Basic Paragraph

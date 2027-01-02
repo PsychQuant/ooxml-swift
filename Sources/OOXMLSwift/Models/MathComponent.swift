@@ -31,10 +31,7 @@ public extension Array where Element == MathComponent {
 /// XML escape for math text (narrower than the Field helper — only the three
 /// metacharacters that MUST NOT appear raw inside `<m:t>`).
 private func escapeMathXML(_ string: String) -> String {
-    return string
-        .replacingOccurrences(of: "&", with: "&amp;")
-        .replacingOccurrences(of: "<", with: "&lt;")
-        .replacingOccurrences(of: ">", with: "&gt;")
+    return string.xmlEscaped(.text)
 }
 
 private func combine(_ components: [MathComponent]) -> String {
@@ -64,11 +61,14 @@ public struct MathRun: MathComponent {
     }
 
     public func toOMML() -> String {
+        let scalars = text.unicodeScalars
+        let needsSpace = [scalars.first, scalars.last].contains { $0?.isXMLWhitespace == true }
+        let open = needsSpace ? "<m:t xml:space=\"preserve\">" : "<m:t>"
         let escaped = escapeMathXML(text)
         if let style = style {
-            return "<m:r><m:rPr><m:sty m:val=\"\(style.rawValue)\"/></m:rPr><m:t>\(escaped)</m:t></m:r>"
+            return "<m:r><m:rPr><m:sty m:val=\"\(style.rawValue)\"/></m:rPr>\(open)\(escaped)</m:t></m:r>"
         }
-        return "<m:r><m:t>\(escaped)</m:t></m:r>"
+        return "<m:r>\(open)\(escaped)</m:t></m:r>"
     }
 }
 
@@ -429,18 +429,7 @@ public extension UnknownMath {
     /// Uses simple greedy regex; preserves `<` `>` `&` entity decoding for
     /// the three OMML-mandated escapes.
     var visibleText: String {
-        let pattern = #"<m:t(?:\s[^>]*)?>([^<]*)</m:t>"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return "" }
-        let range = NSRange(rawXML.startIndex..., in: rawXML)
-        let matches = regex.matches(in: rawXML, range: range)
-        return matches.compactMap { m -> String? in
-            guard m.numberOfRanges >= 2,
-                  let r = Range(m.range(at: 1), in: rawXML) else { return nil }
-            return String(rawXML[r])
-                .replacingOccurrences(of: "&amp;", with: "&")
-                .replacingOccurrences(of: "&lt;", with: "<")
-                .replacingOccurrences(of: "&gt;", with: ">")
-        }.joined()
+        OMMLParser.text(in: rawXML)
     }
 }
 

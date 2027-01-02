@@ -28,7 +28,7 @@ final class SectionPropertiesExtendedTests: XCTestCase {
             .appendingPathComponent("sect-rt-\(UUID().uuidString).docx")
         try bytes.write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
-        return try DocxReader.read(from: url)
+        return try readAutoClosing(from: url)
     }
 
     // MARK: - Task 5.4: section mutators

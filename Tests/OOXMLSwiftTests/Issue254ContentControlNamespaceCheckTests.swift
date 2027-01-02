@@ -69,7 +69,7 @@ final class Issue254ContentControlNamespaceCheckTests: XCTestCase {
         file: StaticString = #filePath, line: UInt = #line
     ) -> String {
         // Only content the writer emits as it stands is parsed.
-        XCTAssertTrue(ContentControl.isMarkupContent(fragment), "not a fragment for the writer: \(fragment)", file: file, line: line)
+        XCTAssertTrue(ContentControl.isXML(fragment), "not a fragment for the writer: \(fragment)", file: file, line: line)
         var doc = makeDoc(rootAttributes: rootAttributes)
         var message = ""
         XCTAssertThrowsError(try doc.replaceContentControlContent(id: 100000, contentXML: fragment), file: file, line: line) { error in
@@ -201,7 +201,7 @@ final class Issue254ContentControlNamespaceCheckTests: XCTestCase {
             // `x:sdt` so that only the parse can refuse it: a literal
             // `w:sdt` would be refused by its text as well.
             let fragment = "<w:p/></\(wrapperName)><x:sdt xmlns:x=\"\(Self.transitional)\"/><\(wrapperName)>"
-            XCTAssertTrue(ContentControl.isMarkupContent(fragment))
+            XCTAssertTrue(ContentControl.isXML(fragment))
             XCTAssertThrowsError(try doc.replaceContentControlContent(id: 100000, contentXML: fragment), "\(wrapperName)")
             XCTAssertEqual(content(of: doc), Self.original, "\(wrapperName)")
         }
@@ -276,7 +276,7 @@ final class Issue254ContentControlNamespaceCheckTests: XCTestCase {
             .appendingPathComponent("issue254-\(UUID().uuidString).docx")
         try DocxWriter.writeData(doc).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
-        let reread = try DocxReader.read(from: url)
+        let reread = try readAutoClosing(from: url)
 
         let controls = reread.getParagraphs().flatMap { $0.contentControls }
         let control = try XCTUnwrap(controls.first(where: { $0.sdt.id == 100000 }))
@@ -358,33 +358,29 @@ final class Issue254ContentControlNamespaceCheckTests: XCTestCase {
             XCTAssertEqual(content(of: doc), text)
             let xml = try XCTUnwrap(control(of: doc)).toXML()
             XCTAssertTrue(
-                xml.contains("<w:sdtContent><w:p><w:r><w:t>\(written)</w:t></w:r></w:p></w:sdtContent>"),
+                xml.contains("<w:sdtContent><w:p><w:r><w:t xml:space=\"preserve\">\(written)</w:t></w:r></w:p></w:sdtContent>"),
                 "\(text): \(xml)")
         }
     }
 
-    /// Markup-looking content that does not start with `<w:` (leading white
-    /// space, an end tag first, a first element under another prefix) is text
-    /// for the writer too. It is written escaped, so it cannot unbalance
-    /// `document.xml`, and it is accepted as in 3.22.0.
-    func testContentThatDoesNotStartWithAWElementIsWrittenAsText() throws {
-        let cases = [
-            " <w:p><w:r><w:t>x</w:t></w:r></w:p>",
-            "<x:r xmlns:x=\"\(Self.transitional)\"><x:t>x</x:t></x:r>",
-            "<zz:thing/>",
-        ]
-        for text in cases {
-            XCTAssertFalse(ContentControl.isMarkupContent(text), text)
+    /// Markup is judged by what it is, not by its first characters: white
+    /// space in front and a declared prefix other than `w` are a fragment the
+    /// writer emits as it stands, so they are checked like one (#300).
+    func testFragmentWithLeadingSpaceOrAnotherPrefixIsChecked() {
+        assertAccepted(" <w:p><w:r><w:t>x</w:t></w:r></w:p>")
+        assertAccepted("<x:r xmlns:x=\"\(Self.transitional)\"><x:t>x</x:t></x:r>")
+        assertDisallowed(" <w:p><w:pPr><x:sectPr xmlns:x=\"\(Self.transitional)\"/></w:pPr></w:p>", "w:sectPr")
+        XCTAssertTrue(assertParseError("<zz:thing/>").contains("zz"))
+    }
+
+    /// What is in angle brackets but is not an element is text.
+    func testAngleBracketsThatAreNotAnElementAreWrittenAsText() throws {
+        for text in ["<mailto:a@b.com>", "<not closed", "<x:open>"] {
+            XCTAssertFalse(ContentControl.isXML(text), text)
             var doc = makeDoc()
             XCTAssertNoThrow(try doc.replaceContentControlContent(id: 100000, contentXML: text), text)
             let xml = try XCTUnwrap(control(of: doc)).toXML()
-            let open = "<w:sdtContent><w:p><w:r><w:t>"
-            let close = "</w:t></w:r></w:p></w:sdtContent></w:sdt>"
-            let start = try XCTUnwrap(xml.range(of: open), "\(text): \(xml)").upperBound
-            XCTAssertTrue(xml.hasSuffix(close), "\(text): \(xml)")
-            let written = xml[start...].dropLast(close.count)
-            XCTAssertFalse(written.contains("<"), "\(text): \(xml)")
-            XCTAssertTrue(written.contains("&lt;"), "\(text): \(xml)")
+            XCTAssertTrue(xml.contains("<w:t xml:space=\"preserve\">&lt;"), "\(text): \(xml)")
         }
     }
 
@@ -394,7 +390,7 @@ final class Issue254ContentControlNamespaceCheckTests: XCTestCase {
     /// is refused, and nothing is stored.
     func testContentStartingWithAnEndTagIsRejected() {
         for text in ["</w:p><w:p>", "  </w:p><w:p>", "</w:r>", "</x:anything>"] {
-            XCTAssertFalse(ContentControl.isMarkupContent(text), text)
+            XCTAssertFalse(ContentControl.isXML(text), text)
             var doc = makeDoc()
             XCTAssertThrowsError(try doc.replaceContentControlContent(id: 100000, contentXML: text), text) { error in
                 guard case WordError.parseError(let message) = error else {
@@ -414,7 +410,7 @@ final class Issue254ContentControlNamespaceCheckTests: XCTestCase {
         assertDisallowed("see <w:sdt> for details", "w:sdt")
         assertDisallowed(" <w:p><w:pPr><w:sectPr/></w:pPr></w:p>", "w:sectPr")
         assertDisallowed("</w:p><w:body>", "w:body")
-        assertDisallowed("<q:x><w:sectPr/><w:sdt/></q:x>", "w:sdt")
+        assertDisallowed("<q:x><w:sectPr/><w:sdt/>", "w:sdt")
     }
 
     // MARK: - Prefixes the writer always declares on the document root
@@ -447,7 +443,7 @@ final class Issue254ContentControlNamespaceCheckTests: XCTestCase {
             .appendingPathComponent("issue254-r-\(UUID().uuidString).docx")
         try DocxWriter.writeData(doc).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
-        let reread = try DocxReader.read(from: url)
+        let reread = try readAutoClosing(from: url)
 
         let controls = reread.getParagraphs().flatMap { $0.contentControls }
         let control = try XCTUnwrap(controls.first(where: { $0.sdt.id == 100000 }))

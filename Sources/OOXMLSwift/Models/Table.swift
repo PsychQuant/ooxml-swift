@@ -21,6 +21,14 @@ public struct Table: Equatable {
     /// instead and this buffer is ignored. Renamed from the previous public
     /// `rows` stored property in v0.31.1 (`sibling-types-tree-projection-impl`).
     internal var _legacyRows: [TableRow] = []
+    /// Where the elements between the rows stand that the model has no form
+    /// for; nil when there are none (PsychQuant/ooxml-swift#45).
+    internal var _rowPlaces: [TablePlace]?
+    /// The `w:tblGrid` read from the file when the first row does not give it;
+    /// nil otherwise. See `gridWidths`.
+    internal var _gridAsRead: TableGridAsRead?
+    /// See `Paragraph.isReadInFull`.
+    internal var isReadInFull = false
     public var properties: TableProperties
 
     /// v0.17.0+ (#49): conditional formatting blocks (firstRow / lastRow / banded etc.)
@@ -95,15 +103,36 @@ public struct Table: Equatable {
     /// tree-backed mode the write is not visible through the getter;
     /// proper tree-mutating routing arrives with the op-log path in
     /// Phase 2.
+    ///
+    /// PsychQuant/ooxml-swift#250, #244: a table that `DocxReader` connected
+    /// to its node returns the rows it read as long as nobody edited the node,
+    /// and a write lets go of the node (`xmlNode` and `id` become nil).
     public var rows: [TableRow] {
         get {
-            guard let node = xmlNode else { return _legacyRows }
+            guard let node = xmlNode, !storedFieldsMatchNode else { return _legacyRows }
             return node.children.compactMap { child -> TableRow? in
                 guard child.kind == .element, child.localName == "tr" else { return nil }
                 return TableRow(xmlNode: child)
             }
         }
-        set { _legacyRows = newValue }
+        set {
+            _ = detachFromNode()
+            _rowPlaces = reordered(_rowPlaces, isItem: { $0 == .item }, adding: .item, from: _legacyRows, to: newValue)
+            _legacyRows = newValue
+        }
+    }
+
+    /// Whether the stored fields say what `xmlNode` says.
+    internal var storedFieldsMatchNode: Bool {
+        guard isReadInFull, let node = xmlNode else { return false }
+        return node.isAsRead
+    }
+
+    /// See `Paragraph.detachFromNode()`.
+    internal mutating func detachFromNode() -> Bool {
+        guard storedFieldsMatchNode else { return false }
+        xmlNode = nil
+        return true
     }
 
     /// v0.31.1+ Stable identifier for this table.
@@ -186,6 +215,8 @@ public struct TableRow: Equatable {
     /// In tree-backed mode the public `cells` accessor walks
     /// `xmlNode.children` instead and this buffer is ignored.
     internal var _legacyCells: [TableCell] = []
+    /// As `Table._rowPlaces`, for the cells of the row.
+    internal var _cellPlaces: [TablePlace]?
     public var properties: TableRowProperties
 
     public init(cells: [TableCell] = [], properties: TableRowProperties = TableRowProperties()) {
@@ -218,7 +249,10 @@ public struct TableRow: Equatable {
                 return TableCell(xmlNode: child)
             }
         }
-        set { _legacyCells = newValue }
+        set {
+            _cellPlaces = reordered(_cellPlaces, isItem: { $0 == .item }, adding: .item, from: _legacyCells, to: newValue)
+            _legacyCells = newValue
+        }
     }
 
     /// v0.31.1+ Stable identifier for this row. Same fallback chain as
@@ -331,6 +365,84 @@ public enum HeightRule: String, Codable {
     case atLeast = "atLeast"
 }
 
+extension RawElement {
+    /// Whether the element has a `<w:p>` in it.
+    var holdsAParagraph: Bool {
+        ["<w:p>", "<w:p ", "<w:p/>"].contains { xml.contains($0) }
+    }
+
+    /// Whether a cell may end with the element: it holds a paragraph, and the
+    /// last block in it is not a table, whose cells have paragraphs of their own.
+    var canEndACell: Bool {
+        guard holdsAParagraph else { return false }
+        var rest = Substring(xml)
+        while let end = ["</w:sdtContent>", "</w:sdt>", "</w:customXml>"].first(where: { rest.hasSuffix($0) }) {
+            rest = rest.dropLast(end.count)
+        }
+        return !rest.hasSuffix("</w:tbl>")
+    }
+}
+
+extension Table {
+    /// The raw elements kept between its rows, cells and blocks, without those
+    /// of nested tables.
+    var ownRawBlocks: [RawElement] {
+        func raw(_ places: [TablePlace]?) -> [RawElement] {
+            (places ?? []).compactMap { if case .raw(let element) = $0 { return element } else { return nil } }
+        }
+        return raw(_rowPlaces) + rows.flatMap { row in
+            raw(row._cellPlaces) + row.cells.flatMap { cell in
+                (cell._blockOrder ?? []).compactMap { kind in
+                    if case .raw(let element) = kind { return element } else { return nil }
+                }
+            }
+        }
+    }
+
+    /// Applies `edit` to every raw element kept in the table, in its nested
+    /// tables too; an element goes when it returns nil. Returns whether
+    /// anything changed.
+    mutating func editRawBlocks(_ edit: (RawElement) throws -> RawElement?) rethrows -> Bool {
+        var rows = self.rows
+        var changed = false
+        for r in rows.indices {
+            var cells = rows[r].cells
+            var rowChanged = false
+            for c in cells.indices {
+                if try cells[c].editRawBlocks(edit) { rowChanged = true }
+                var nested = cells[c].nestedTables
+                var nestedChanged = false
+                for t in nested.indices where try nested[t].editRawBlocks(edit) { nestedChanged = true }
+                if nestedChanged { cells[c].nestedTables = nested; rowChanged = true }
+            }
+            if rowChanged { rows[r].cells = cells }
+            if let places = try rows[r]._cellPlaces?.edited(edit) { rows[r]._cellPlaces = places; rowChanged = true }
+            changed = changed || rowChanged
+        }
+        if changed { self.rows = rows }
+        if let places = try _rowPlaces?.edited(edit) {
+            _ = detachFromNode()
+            _rowPlaces = places
+            changed = true
+        }
+        return changed
+    }
+}
+
+extension Array where Element == TablePlace {
+    /// Nil when `edit` changes nothing.
+    fileprivate func edited(_ edit: (RawElement) throws -> RawElement?) rethrows -> [TablePlace]? {
+        var changed = false
+        let result = try compactMap { place -> TablePlace? in
+            guard case .raw(let element) = place else { return place }
+            let new = try edit(element)
+            if new != element { changed = true }
+            return new.map { .raw($0) }
+        }
+        return changed ? result : nil
+    }
+}
+
 // MARK: - Table Cell
 
 /// PsychQuant/ooxml-swift#248: the kind of one block child of a `<w:tc>`.
@@ -338,6 +450,81 @@ public enum HeightRule: String, Codable {
 internal enum CellBlockKind: Equatable {
     case paragraph
     case table
+    /// A block without a typed form in a cell (a content control, a bookmark
+    /// marker, …), written back as it was read (PsychQuant/ooxml-swift#45).
+    case raw(RawElement)
+    /// The paragraph the reader gives a cell whose own paragraphs are all
+    /// inside raw blocks. Written only once it holds something.
+    case addedParagraph
+
+    var isParagraph: Bool { self == .paragraph || self == .addedParagraph }
+}
+
+/// A place among the rows of a table or the cells of a row: a row or cell the
+/// model has, or an element it has no form for, such as a content control
+/// around a row or a cell (PsychQuant/ooxml-swift#45).
+internal enum TablePlace: Equatable {
+    case item
+    case raw(RawElement)
+
+    /// The raw elements before each item, and after the last one under the
+    /// number of items; nil when `places` does not describe `count` items.
+    static func rawXML(_ places: [TablePlace]?, count: Int) -> [Int: String]? {
+        guard let places else { return nil }
+        var result: [Int: String] = [:]
+        var item = 0
+        for place in places {
+            switch place {
+            case .item: item += 1
+            case .raw(let element): result[item, default: ""] += element.xml
+            }
+        }
+        return item == count ? result : nil
+    }
+
+    /// The places among the children of `node`; nil when it has nothing else
+    /// than `item` elements and its properties (`known`).
+    static func places(in node: XmlNode, item: String, known: Set<String>) -> [TablePlace]? {
+        var places: [TablePlace] = []
+        var hasRaw = false
+        for child in node.children where child.kind == .element && !known.contains(child.localName) {
+            if child.localName == item { places.append(.item); continue }
+            places.append(.raw(RawElement(name: child.localName, xml: child.inlineSourceXML)))
+            hasRaw = true
+        }
+        return hasRaw ? places : nil
+    }
+
+    static let knownInTable: Set<String> = ["tblPr", "tblGrid"]
+    static let knownInRow: Set<String> = ["trPr", "tblPrEx"]
+}
+
+/// PsychQuant/ooxml-swift#252: `order` after its items (the places for which
+/// `isItem` is true) change from `old` to `new`. What the two arrays have in
+/// common at the start and at the end keeps its place. New items go where the
+/// ones they replace stood, otherwise right before the item that follows them
+/// in `new`, or at the end when none does.
+private func reordered<Place, Item: Equatable>(
+    _ order: [Place]?, isItem: (Place) -> Bool, adding item: Place, from old: [Item], to new: [Item]
+) -> [Place]? {
+    guard let order, old.count != new.count else { return order }
+    let places = order.indices.filter { isItem(order[$0]) }
+    guard places.count == old.count else { return nil }
+    let shorter = min(old.count, new.count)
+    var start = 0
+    while start < shorter, old[start] == new[start] { start += 1 }
+    var end = 0
+    while end < shorter - start, old[old.count - 1 - end] == new[new.count - 1 - end] { end += 1 }
+    let removed = Set(places[start..<(old.count - end)])
+    let added = [Place](repeating: item, count: new.count - end - start)
+    let target = start < places.count ? places[start] : order.count
+    var result: [Place] = []
+    for index in order.indices {
+        if index == target { result += added }
+        if !removed.contains(index) { result.append(order[index]) }
+    }
+    if target == order.count { result += added }
+    return result
 }
 
 /// 表格儲存格
@@ -376,14 +563,14 @@ public struct TableCell: Equatable {
     /// to the many call sites that edit a paragraph in place. A record of
     /// kinds stays valid across those writes.
     ///
-    /// What ends it is a write that changes how many paragraphs or nested
-    /// tables the cell holds: the `paragraphs` and `nestedTables` setters
-    /// set it to `nil` when the new array has a different length, and it
-    /// stays `nil`. Comparing counts at emit time alone is not enough —
-    /// removing one paragraph and adding another brings the count back
-    /// while the record describes a cell that no longer exists, and the
-    /// paragraphs then land on the wrong side of the table. `toXML(depth:)`
-    /// still checks the counts before using the record, as a second guard.
+    /// A write that changes how many paragraphs or nested tables the cell
+    /// holds changes the record with them (#252): the `paragraphs` and
+    /// `nestedTables` setters compare the two arrays and add or remove the
+    /// places of the blocks that came or went. Comparing counts at emit time
+    /// alone is not enough — removing one paragraph and adding another
+    /// brings the count back while the record describes a cell that no
+    /// longer exists. `toXML(depth:)` still checks the counts before using
+    /// the record, as a second guard.
     ///
     /// One write it cannot see: replacing the whole array with another of
     /// the SAME length. That is indistinguishable from an in-place edit, so
@@ -452,8 +639,9 @@ public struct TableCell: Equatable {
         }
         set {
             // #248: a write that changes how many paragraphs the cell holds
-            // drops the order record for good. See `_blockOrder`.
-            if newValue.count != _legacyParagraphs.count { _blockOrder = nil }
+            // changes the order record with them. See `_blockOrder`.
+            _blockOrder = reordered(
+                _blockOrder, isItem: \.isParagraph, adding: .paragraph, from: _legacyParagraphs, to: newValue)
             _legacyParagraphs = newValue
         }
     }
@@ -477,7 +665,8 @@ public struct TableCell: Equatable {
         }
         set {
             // #248: same rule as the `paragraphs` setter.
-            if newValue.count != _legacyNestedTables.count { _blockOrder = nil }
+            _blockOrder = reordered(
+                _blockOrder, isItem: { $0 == .table }, adding: .table, from: _legacyNestedTables, to: newValue)
             _legacyNestedTables = newValue
         }
     }
@@ -531,6 +720,10 @@ public struct TableCellProperties: Equatable {
     /// #101: cell-level margins (`<w:tcMar>`). Reuses `TableCellMargins`, the
     /// same four-twips shape already backing the table-level `<w:tblCellMar>`.
     public var margins: TableCellMargins?      // 儲存格邊距
+
+    /// The cell's tracked changes as read: `w:cellIns`, `w:cellDel`,
+    /// `w:cellMerge` and `w:tcPrChange` (PsychQuant/che-word-mcp#323).
+    internal var revisionMarkup: [RawElement] = []
 
     public init() {}
 }
@@ -1053,24 +1246,34 @@ extension Table {
         // they are dead the moment this block finishes. See the same
         // pattern (and its measured effect) in `TableCell.toXML(depth:)`'s
         // `bodyAndTrailingParagraphXML`.
-        xml += Self.tblGridXML(firstRowCells: rows.first?.cells ?? [])
+        let rows = self.rows
+        xml += Self.tblGridXML(gridWidths(firstRowCells: rows.first?.cells ?? []))
 
         // Rows
-        for row in rows {
-            xml += row.toXML(depth: depth)
+        let raw = rawXMLBetweenRows(count: rows.count)
+        for index in rows.indices {
+            xml += raw?[index] ?? ""
+            xml += rows[index].toXML(depth: depth)
         }
+        xml += raw?[rows.count] ?? ""
 
         xml += "</w:tbl>"
         return xml
     }
 
+    @inline(never)
+    private func rawXMLBetweenRows(count: Int) -> [Int: String]? {
+        let places = xmlNode != nil && !storedFieldsMatchNode
+            ? TablePlace.places(in: xmlNode!, item: "tr", known: TablePlace.knownInTable) : _rowPlaces
+        return TablePlace.rawXML(places, count: count)
+    }
+
     /// `@inline(never)`: PsychQuant/ooxml-swift#195 R2 — see the doc
     /// comment on the call site above.
     @inline(never)
-    private static func tblGridXML(firstRowCells: [TableCell]) -> String {
+    private static func tblGridXML(_ widths: [Int]) -> String {
         var xml = "<w:tblGrid>"
-        for cell in firstRowCells {
-            let width = cell.properties.width ?? 2000
+        for width in widths {
             xml += "<w:gridCol w:w=\"\(width)\"/>"
         }
         xml += "</w:tblGrid>"
@@ -1078,7 +1281,29 @@ extension Table {
     }
 }
 
+/// The columns a table had in the file, and the widths of the cells of its
+/// first row then.
+internal struct TableGridAsRead: Equatable {
+    let columns: [Int]
+    let firstRow: [Int]
+}
+
 extension Table {
+    /// The widths of the columns. The cells of the first row give them, which
+    /// is wrong when a cell spans columns or stands in a content control (#45),
+    /// so the columns read from the file stay until that row changes.
+    fileprivate func gridWidths(firstRowCells: [TableCell]) -> [Int] {
+        let widths = firstRowCells.map { $0.properties.width ?? 2000 }
+        if let read = _gridAsRead, read.firstRow == widths { return read.columns }
+        return widths
+    }
+
+    /// Notes the columns of the file, if the first row does not give them.
+    internal mutating func noteGrid(_ columns: [Int]) {
+        let widths = (_legacyRows.first?._legacyCells ?? []).map { $0.properties.width ?? 2000 }
+        _gridAsRead = columns.isEmpty || columns == widths ? nil : TableGridAsRead(columns: columns, firstRow: widths)
+    }
+
     /// v0.17.0+ (#49): emit Table-level extensions through the same canonical
     /// slot pipeline as `TableProperties`. Keeping one serializer is important:
     /// string-injecting before the first `</w:tblPr>` can target the nested
@@ -1528,12 +1753,22 @@ extension TableRow {
         xml += TableRow.trPrXML(for: properties)
 
         // Cells
-        for cell in cells {
-            xml += cell.toXML(depth: depth)
+        let cells = self.cells
+        let raw = rawXMLBetweenCells(count: cells.count)
+        for index in cells.indices {
+            xml += raw?[index] ?? ""
+            xml += cells[index].toXML(depth: depth)
         }
+        xml += raw?[cells.count] ?? ""
 
         xml += "</w:tr>"
         return xml
+    }
+
+    @inline(never)
+    private func rawXMLBetweenCells(count: Int) -> [Int: String]? {
+        let places = xmlNode.map { TablePlace.places(in: $0, item: "tc", known: TablePlace.knownInRow) } ?? _cellPlaces
+        return TablePlace.rawXML(places, count: count)
     }
 
     /// Builds the `<w:trPr>…</w:trPr>` block (or `""` when the row has no
@@ -1708,7 +1943,8 @@ extension TableCell {
                 switch child.localName {
                 case "p": return .paragraph
                 case "tbl": return .table
-                default: return nil
+                case "tcPr": return nil
+                default: return .raw(RawElement(name: child.localName, xml: child.inlineSourceXML))
                 }
             }
         }
@@ -1717,14 +1953,93 @@ extension TableCell {
         var tableCount = 0
         for kind in order {
             switch kind {
-            case .paragraph: paragraphCount += 1
+            case .paragraph, .addedParagraph: paragraphCount += 1
             case .table: tableCount += 1
+            case .raw: break
             }
         }
         guard paragraphCount == _legacyParagraphs.count, tableCount == _legacyNestedTables.count else {
             return nil
         }
         return order
+    }
+
+    /// This cell's blocks in the order they are written.
+    var orderedBlocks: [BodyChild] {
+        guard let order = usableBlockOrder() else {
+            return paragraphs.map { .paragraph($0) } + nestedTables.map { .table($0) }
+        }
+        var paragraphsLeft = paragraphs[...]
+        var tablesLeft = nestedTables[...]
+        return order.compactMap { kind in
+            switch kind {
+            case .paragraph, .addedParagraph: return paragraphsLeft.popFirst().map { .paragraph($0) }
+            case .table: return tablesLeft.popFirst().map { .table($0) }
+            case .raw(let element): return .rawBlockElement(element)
+            }
+        }
+    }
+
+    /// Whether another paragraph stands right after the paragraph at `index`,
+    /// with no nested table or content control between them.
+    func isFollowedByParagraph(_ index: Int) -> Bool {
+        guard let recorded = usableBlockOrder() else { return index + 1 < paragraphs.count }
+        let order = recorded.filter { kind in
+            if case .raw(let element) = kind { return !InlineFragmentReader.markers.contains(element.name) }
+            return true
+        }
+        let places = order.indices.filter { order[$0].isParagraph }
+        return index + 1 < places.count && places[index + 1] == places[index] + 1
+    }
+
+    /// Replaces the cell's content, keeping the order of `blocks` when the
+    /// cell has a record of it.
+    mutating func setOrderedBlocks(_ blocks: [BodyChild]) {
+        var order: [CellBlockKind] = []
+        var newParagraphs: [Paragraph] = []
+        var newTables: [Table] = []
+        for block in blocks {
+            switch block {
+            case .paragraph(let paragraph):
+                newParagraphs.append(paragraph)
+                order.append(.paragraph)
+            case .table(let table):
+                newTables.append(table)
+                order.append(.table)
+            case .rawBlockElement(let element):
+                order.append(.raw(element))
+            case .contentControl, .bookmarkMarker:
+                break
+            }
+        }
+        let hasRecord = usableBlockOrder() != nil
+        if _blockOrder?.contains(.addedParagraph) == true, newParagraphs == [Paragraph()],
+           let place = order.firstIndex(of: .paragraph) {
+            order[place] = .addedParagraph
+        }
+        paragraphs = newParagraphs
+        nestedTables = newTables
+        _blockOrder = hasRecord ? order : nil
+    }
+
+    /// Whether the cell, read from a file, has blocks without a typed form.
+    var hasRawBlocks: Bool {
+        xmlNode == nil && _blockOrder?.contains { if case .raw = $0 { return true } else { return false } } == true
+    }
+
+    /// Applies `edit` to every raw block of the cell; a block goes when it
+    /// returns nil. Returns whether anything changed.
+    mutating func editRawBlocks(_ edit: (RawElement) throws -> RawElement?) rethrows -> Bool {
+        guard let order = _blockOrder else { return false }
+        var changed = false
+        let edited = try order.compactMap { kind -> CellBlockKind? in
+            guard case .raw(let element) = kind else { return kind }
+            let new = try edit(element)
+            if new != element { changed = true }
+            return new.map { .raw($0) }
+        }
+        if changed { _blockOrder = edited }
+        return changed
     }
 
     /// PsychQuant/ooxml-swift#248: this cell's paragraphs and nested tables
@@ -1744,6 +2059,17 @@ extension TableCell {
         var endsWithParagraph = false
         for kind in order {
             switch kind {
+            case .raw(let element):
+                xml += element.xml
+                // A content control that ends with a paragraph ends the cell
+                // like the paragraph itself; a marker changes nothing.
+                if element.holdsAParagraph { endsWithParagraph = element.canEndACell }
+            case .addedParagraph:
+                let paragraph = paragraphXML[nextParagraph]
+                nextParagraph += 1
+                if paragraph == Self.emptyParagraphXML() { continue }
+                xml += paragraph
+                endsWithParagraph = true
             case .paragraph:
                 xml += paragraphXML[nextParagraph]
                 nextParagraph += 1
@@ -1934,6 +2260,10 @@ extension TableCellProperties {
         if let vAlign = verticalAlignment {
             parts.append("<w:vAlign w:val=\"\(vAlign.rawValue)\"/>")
         }
+
+        // The last children of CT_TcPr.
+        for raw in revisionMarkup where raw.name != "tcPrChange" { parts.append(raw.xml) }
+        for raw in revisionMarkup where raw.name == "tcPrChange" { parts.append(raw.xml) }
 
         parts.append("</w:tcPr>")
         return parts.joined()

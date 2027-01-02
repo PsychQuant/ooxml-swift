@@ -44,7 +44,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        var doc = try DocxReader.read(from: inURL)
+        var doc = try readAutoClosing(from: inURL)
         // Force document.xml re-serialization (mirrors MCP body-mutating save).
         doc.modifiedParts.insert("word/document.xml")
         try DocxWriter.write(doc, to: outURL)
@@ -90,7 +90,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        var doc = try DocxReader.read(from: inURL)
+        var doc = try readAutoClosing(from: inURL)
         doc.modifiedParts.insert("word/document.xml")
         try DocxWriter.write(doc, to: outURL)
 
@@ -127,7 +127,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        let doc = try DocxReader.read(from: inURL)
+        let doc = try readAutoClosing(from: inURL)
         XCTAssertEqual(
             doc.nextBookmarkId, 8,
             "nextBookmarkId SHALL be one greater than the global max bookmark id (7 from body-level + 3 from paragraph-level → 8)"
@@ -174,7 +174,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         }
         try buildMinimalDocxWithHeader(documentXML: documentXML, headerXML: headerXML, headerRId: "rId10", to: inURL)
 
-        var doc = try DocxReader.read(from: inURL)
+        var doc = try readAutoClosing(from: inURL)
         // Force header re-serialization to exercise the writer path.
         doc.modifiedParts.insert("word/header1.xml")
         try DocxWriter.write(doc, to: outURL)
@@ -213,7 +213,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        let doc = try DocxReader.read(from: inURL)
+        let doc = try readAutoClosing(from: inURL)
         let bookmarks = doc.getBookmarks()
         let names = bookmarks.map { $0.name }
         XCTAssertTrue(names.contains("paraLevel"),
@@ -252,7 +252,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocxWithHeader(documentXML: documentXML, headerXML: headerXML, headerRId: "rId10", to: inURL)
 
-        let doc = try DocxReader.read(from: inURL)
+        let doc = try readAutoClosing(from: inURL)
         let bookmarks = doc.getBookmarks()
         let names = bookmarks.map { $0.name }
         XCTAssertTrue(names.contains("hdrBookmark"),
@@ -294,7 +294,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocxWithHeader(documentXML: documentXML, headerXML: headerXML, headerRId: "rId10", to: inURL)
 
-        let doc = try DocxReader.read(from: inURL)
+        let doc = try readAutoClosing(from: inURL)
         guard let header = doc.headers.first else {
             XCTFail("expected at least one header parsed")
             return
@@ -365,7 +365,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         }
         try buildMinimalDocxWithHeader(documentXML: documentXML, headerXML: headerXML, headerRId: "rId10", to: inURL)
 
-        var doc = try DocxReader.read(from: inURL)
+        var doc = try readAutoClosing(from: inURL)
         doc.modifiedParts.insert("word/header1.xml")
         try DocxWriter.write(doc, to: outURL)
 
@@ -414,7 +414,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         }
         try buildMinimalDocxWithHeader(documentXML: documentXML, headerXML: headerXML, headerRId: "rId10", to: inURL)
 
-        var doc = try DocxReader.read(from: inURL)
+        var doc = try readAutoClosing(from: inURL)
         try doc.deleteBookmark(name: "hdrBookmark")
         try DocxWriter.write(doc, to: outURL)
 
@@ -449,7 +449,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocxWithHeader(documentXML: documentXML, headerXML: headerXML, headerRId: "rId10", to: inURL)
 
-        let doc = try DocxReader.read(from: inURL)
+        let doc = try readAutoClosing(from: inURL)
         let names = doc.getBookmarks().map { $0.name }
         XCTAssertTrue(
             names.contains("paraInHdr"),
@@ -483,7 +483,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocxWithHeader(documentXML: documentXML, headerXML: headerXML, headerRId: "rId10", to: inURL)
 
-        var doc = try DocxReader.read(from: inURL)
+        var doc = try readAutoClosing(from: inURL)
         // Attempt to insert a bookmark with the same name targeting body para 0.
         XCTAssertThrowsError(
             try doc.insertBookmark(name: "dupName", at: 0),
@@ -523,7 +523,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
             "fixture sanity: source has at least one <w:bookmarkStart>; got \(srcBookmarkStartCount)")
 
         // Round-trip: read → mark modified → write → re-read document.xml.
-        var doc = try DocxReader.read(from: srcURL)
+        var doc = try readAutoClosing(from: srcURL)
         try doc.apply(operations: [.appendParagraph(in: nil, paragraph: ParagraphPayload(
             text: "", styleId: nil, paraId: "probe-p"))], source: .swift)
         let outURL = FileManager.default.temporaryDirectory
@@ -777,7 +777,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        let doc = try DocxReader.read(from: inURL)
+        let doc = try readAutoClosing(from: inURL)
         guard case .paragraph(let para) = doc.body.children.first else {
             XCTFail("expected one paragraph in body")
             return
@@ -820,7 +820,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try Self.buildAllPartsWhitespaceFixture(to: inURL)
 
-        let doc = try DocxReader.read(from: inURL)
+        let doc = try readAutoClosing(from: inURL)
 
         // Helper: scan a part's bodyChildren array for the 5-char whitespace run.
         func partContainsFiveSpaceRun(in children: [BodyChild], partName: String) -> (found: Bool, message: String) {
@@ -934,7 +934,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        let doc = try DocxReader.read(from: inURL)
+        let doc = try readAutoClosing(from: inURL)
         guard case .paragraph(let para) = doc.body.children.first else {
             XCTFail("expected one paragraph in body")
             return
@@ -993,7 +993,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        let doc = try DocxReader.read(from: inURL)
+        let doc = try readAutoClosing(from: inURL)
         // The post-table paragraph SHALL contain a run with 5 spaces.
         // Body children: [.paragraph(before), .table(_), .paragraph(whitespace)]
         var foundWhitespaceRun = false
@@ -1050,7 +1050,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        let doc = try DocxReader.read(from: inURL)
+        let doc = try readAutoClosing(from: inURL)
         var foundWhitespaceRun = false
         var observedTexts: [String] = []
         for child in doc.body.children {
@@ -1151,7 +1151,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try ZipHelper.zip(stagingURL, to: inURL)
 
-        let doc = try DocxReader.read(from: inURL)
+        let doc = try readAutoClosing(from: inURL)
         guard let comment = doc.comments.comments.first else {
             XCTFail("expected one comment parsed")
             return
@@ -1199,7 +1199,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        var doc = try DocxReader.read(from: inURL)
+        var doc = try readAutoClosing(from: inURL)
         // Force re-serialize so writer emits document.xml.
         doc.modifiedParts.insert("word/document.xml")
         let outURL = FileManager.default.temporaryDirectory
@@ -1250,7 +1250,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        var doc = try DocxReader.read(from: inURL)
+        var doc = try readAutoClosing(from: inURL)
         doc.modifiedParts.insert("word/document.xml")
         let outURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("issue59-bcont2cont-content-out-\(UUID().uuidString).docx")
@@ -1293,7 +1293,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        let doc = try DocxReader.read(from: inURL)
+        let doc = try readAutoClosing(from: inURL)
         guard case .paragraph(let para) = doc.body.children.first else {
             XCTFail("expected one paragraph in body")
             return
@@ -1381,7 +1381,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try ZipHelper.zip(stagingURL, to: inURL)
 
-        let doc = try DocxReader.read(from: inURL)
+        let doc = try readAutoClosing(from: inURL)
         guard let header = doc.headers.first else {
             XCTFail("expected one header parsed")
             return
@@ -1431,7 +1431,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        let doc = try DocxReader.read(from: inURL)
+        let doc = try readAutoClosing(from: inURL)
         guard case .paragraph(let para) = doc.body.children.first else {
             XCTFail("expected one paragraph in body")
             return
@@ -1467,7 +1467,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        let doc = try DocxReader.read(from: inURL)
+        let doc = try readAutoClosing(from: inURL)
         guard case .paragraph(let para) = doc.body.children.first else {
             XCTFail("expected one paragraph in body")
             return
@@ -1531,7 +1531,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        let doc = try DocxReader.read(from: inURL)
+        let doc = try readAutoClosing(from: inURL)
         guard case .paragraph(let para) = doc.body.children.first else {
             XCTFail("expected one paragraph in body")
             return
@@ -1576,7 +1576,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        let doc = try DocxReader.read(from: inURL)
+        let doc = try readAutoClosing(from: inURL)
         guard case .paragraph(let para) = doc.body.children.first else {
             XCTFail("expected one paragraph in body")
             return
@@ -1614,7 +1614,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        let doc = try DocxReader.read(from: inURL)
+        let doc = try readAutoClosing(from: inURL)
         var foundWhitespaceRun = false
         var observedTexts: [String] = []
         for child in doc.body.children {
@@ -1676,7 +1676,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        var doc = try DocxReader.read(from: inURL)
+        var doc = try readAutoClosing(from: inURL)
         doc.modifiedParts.insert("word/document.xml")
         let outURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("issue60-rfonts4axis-out-\(UUID().uuidString).docx")
@@ -1730,7 +1730,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        var doc = try DocxReader.read(from: inURL)
+        var doc = try readAutoClosing(from: inURL)
         doc.modifiedParts.insert("word/document.xml")
         let outURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("issue60-noproof-kern-out-\(UUID().uuidString).docx")
@@ -1779,7 +1779,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        var doc = try DocxReader.read(from: inURL)
+        var doc = try readAutoClosing(from: inURL)
         try doc.apply(operations: [.appendParagraph(in: nil, paragraph: ParagraphPayload(
             text: "v1.0 tree-path probe", styleId: nil, paraId: "probe-p"))], source: .swift)
         let outURL = FileManager.default.temporaryDirectory
@@ -1843,7 +1843,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        var doc = try DocxReader.read(from: inURL)
+        var doc = try readAutoClosing(from: inURL)
         doc.modifiedParts.insert("word/document.xml")
         let outURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("issue65-pmark-lang-out-\(UUID().uuidString).docx")
@@ -1904,7 +1904,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        var doc = try DocxReader.read(from: inURL)
+        var doc = try readAutoClosing(from: inURL)
         doc.modifiedParts.insert("word/document.xml")
         let outURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("issue65-pmark-rfonts-out-\(UUID().uuidString).docx")
@@ -1959,7 +1959,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        var doc = try DocxReader.read(from: inURL)
+        var doc = try readAutoClosing(from: inURL)
         try doc.apply(operations: [.appendParagraph(in: nil, paragraph: ParagraphPayload(
             text: "v1.0 tree-path probe", styleId: nil, paraId: "probe-p"))], source: .swift)
         let outURL = FileManager.default.temporaryDirectory
@@ -2002,7 +2002,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        var doc = try DocxReader.read(from: inURL)
+        var doc = try readAutoClosing(from: inURL)
         doc.modifiedParts.insert("word/document.xml")
         let outURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("issue65-pmark-empty-out-\(UUID().uuidString).docx")
@@ -2073,7 +2073,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        var doc = try DocxReader.read(from: inURL)
+        var doc = try readAutoClosing(from: inURL)
         doc.modifiedParts.insert("word/document.xml")
         let outURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("issue66-w14-both-out-\(UUID().uuidString).docx")
@@ -2113,7 +2113,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        var doc = try DocxReader.read(from: inURL)
+        var doc = try readAutoClosing(from: inURL)
         doc.modifiedParts.insert("word/document.xml")
         let outURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("issue66-w14-paraId-only-out-\(UUID().uuidString).docx")
@@ -2150,7 +2150,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocx(documentXML: documentXML, to: inURL)
 
-        var doc = try DocxReader.read(from: inURL)
+        var doc = try readAutoClosing(from: inURL)
         doc.modifiedParts.insert("word/document.xml")
         let outURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("issue66-w14-none-out-\(UUID().uuidString).docx")
@@ -2199,7 +2199,7 @@ final class Issue58_60ContentPreservationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: inURL) }
         try buildMinimalDocxWithHeader(documentXML: documentXML, headerXML: header1XML, headerRId: "rId10", to: inURL)
 
-        var doc = try DocxReader.read(from: inURL)
+        var doc = try readAutoClosing(from: inURL)
         doc.modifiedParts.insert("word/header1.xml")
         let outURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("issue66-w14-header-out-\(UUID().uuidString).docx")

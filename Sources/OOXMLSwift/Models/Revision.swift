@@ -87,6 +87,16 @@ public struct Revision: Equatable {
     /// design Decision: P0-7 raw capture also populates typed `Revision` model.
     public var isMixedContentWrapper: Bool = false
 
+    /// PsychQuant/ooxml-swift#231: true when this revision marks a paragraph
+    /// mark and no text. Word gives the mark and the runs of an inserted
+    /// paragraph separate ids, so such a paragraph has two revisions, and
+    /// this is the one without text.
+    public var isParagraphMark: Bool = false
+
+    /// The attributes of the element this revision was read from
+    /// (PsychQuant/ooxml-swift#231). Not part of `==`.
+    @EqualityIgnored internal var sourceAttributes: RevisionSourceAttributes? = nil
+
     public init(id: Int, type: RevisionType, author: String, date: Date = Date(), content: String? = nil, previousFormat: RunProperties? = nil) {
         self.id = id
         self.type = type
@@ -201,23 +211,7 @@ public class RevisionManager {
 extension Revision {
     /// 產生修訂開始標籤
     func toOpeningXML() -> String {
-        let dateFormatter = ISO8601DateFormatter()
-        let dateString = dateFormatter.string(from: date)
-
-        switch type {
-        case .insertion:
-            return "<w:ins w:id=\"\(id)\" w:author=\"\(escapeXML(author))\" w:date=\"\(dateString)\">"
-        case .deletion:
-            return "<w:del w:id=\"\(id)\" w:author=\"\(escapeXML(author))\" w:date=\"\(dateString)\">"
-        case .moveFrom:
-            return "<w:moveFrom w:id=\"\(id)\" w:author=\"\(escapeXML(author))\" w:date=\"\(dateString)\">"
-        case .moveTo:
-            return "<w:moveTo w:id=\"\(id)\" w:author=\"\(escapeXML(author))\" w:date=\"\(dateString)\">"
-        case .formatChange, .formatting:
-            return "<w:rPrChange w:id=\"\(id)\" w:author=\"\(escapeXML(author))\" w:date=\"\(dateString)\">"
-        case .paragraphChange:
-            return "<w:pPrChange w:id=\"\(id)\" w:author=\"\(escapeXML(author))\" w:date=\"\(dateString)\">"
-        }
+        "<w:\(elementName) \(attributesXML)>"
     }
 
     /// PsychQuant/che-word-mcp#275: self-closing marker for a revised
@@ -225,33 +219,57 @@ extension Revision {
     /// insertion and deletion apply to a paragraph mark (CT_ParaRPr's
     /// track-change group); other types return nil.
     func toMarkerXML() -> String? {
-        let dateString = ISO8601DateFormatter().string(from: date)
         switch type {
-        case .insertion:
-            return "<w:ins w:id=\"\(id)\" w:author=\"\(escapeXML(author))\" w:date=\"\(dateString)\"/>"
-        case .deletion:
-            return "<w:del w:id=\"\(id)\" w:author=\"\(escapeXML(author))\" w:date=\"\(dateString)\"/>"
-        default:
-            return nil
+        case .insertion, .deletion: return "<w:\(elementName) \(attributesXML)/>"
+        default: return nil
         }
+    }
+
+    private var elementName: String {
+        switch type {
+        case .insertion: return "ins"
+        case .deletion: return "del"
+        case .moveFrom: return "moveFrom"
+        case .moveTo: return "moveTo"
+        case .formatChange, .formatting: return "rPrChange"
+        case .paragraphChange: return "pPrChange"
+        }
+    }
+
+    /// The attributes as read, with the current id, while the author and date
+    /// are still those that were read. So an attribute the model does not
+    /// hold is kept, and a missing date stays missing.
+    private var attributesXML: String {
+        if let source = sourceAttributes, source.author == author, source.date == date {
+            return source.xml(id: id)
+        }
+        let dateString = ISO8601DateFormatter().string(from: date)
+        return "w:id=\"\(id)\" w:author=\"\(escapeXML(author))\" w:date=\"\(dateString)\""
     }
 
     /// 產生修訂結束標籤
     func toClosingXML() -> String {
-        switch type {
-        case .insertion:
-            return "</w:ins>"
-        case .deletion:
-            return "</w:del>"
-        case .moveFrom:
-            return "</w:moveFrom>"
-        case .moveTo:
-            return "</w:moveTo>"
-        case .formatChange, .formatting:
-            return "</w:rPrChange>"
-        case .paragraphChange:
-            return "</w:pPrChange>"
+        "</w:\(elementName)>"
+    }
+}
+
+/// The attributes of a revision element as `DocxReader` read them, in order
+/// (PsychQuant/ooxml-swift#231), with the author and date the model got from
+/// them.
+struct RevisionSourceAttributes {
+    /// Qualified names and values.
+    let attributes: [(name: String, value: String)]
+    let author: String
+    let date: Date
+
+    func xml(id: Int) -> String {
+        var parts: [String] = []
+        if !attributes.contains(where: { $0.name == "w:id" }) { parts.append("w:id=\"\(id)\"") }
+        for attribute in attributes {
+            let value = attribute.name == "w:id" ? String(id) : escapeXML(attribute.value)
+            parts.append("\(attribute.name)=\"\(value)\"")
         }
+        return parts.joined(separator: " ")
     }
 }
 

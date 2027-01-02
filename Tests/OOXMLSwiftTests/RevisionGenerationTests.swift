@@ -102,7 +102,7 @@ final class RevisionGenerationTests: XCTestCase {
             .appendingPathComponent("revision-rt-\(UUID().uuidString).docx")
         defer { try? FileManager.default.removeItem(at: tempURL) }
         try DocxWriter.write(doc, to: tempURL)
-        return try DocxReader.read(from: tempURL)
+        return try readAutoClosing(from: tempURL)
     }
 
     // MARK: - Smoke Tests (always pass; verify scaffold compiles)

@@ -573,7 +573,7 @@ final class SyncOrchestratorTests: XCTestCase {
         XCTAssertFalse(try orch.checkForExternalChange(),
                        "the orchestrator's own flush must not read back as an external change")
 
-        let reread = try DocxReader.read(from: docxURL)
+        let reread = try readAutoClosing(from: docxURL)
         if case .paragraph(let p) = reread.body.children.first {
             XCTAssertEqual(p.text, "flushed text", "flush must persist the Swift edit to disk")
         } else {

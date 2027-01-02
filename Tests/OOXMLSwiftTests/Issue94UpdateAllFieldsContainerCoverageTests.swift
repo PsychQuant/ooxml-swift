@@ -748,4 +748,38 @@ final class Issue94UpdateAllFieldsContainerCoverageTests: XCTestCase {
             "endnotesDirty must stay set from en1's real change — a later endnote whose own " +
             "SEQ rewrite is a no-op (en2) must NOT reset the shared dirty bit")
     }
+
+    // MARK: - #209: captions in table cells, through a package
+
+    /// The layout of the report that led to #94, as a synthetic package: 12
+    /// figures and 7 tables, each in a table whose last row is its caption.
+    func testNineteenCaptionsInTableCellsAreCountedAfterAReadAndASave() throws {
+        let names = (0..<19).map { $0 % 3 == 1 || $0 == 18 ? "Table" : "Figure" }
+        XCTAssertEqual(names.filter { $0 == "Table" }.count, 7)
+        func caption(_ name: String) -> String {
+            "<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr><w:r><w:t xml:space=\"preserve\">\(name) </w:t></w:r>"
+                + "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>"
+                + "<w:r><w:instrText xml:space=\"preserve\"> SEQ \(name) \\* ARABIC </w:instrText></w:r>"
+                + "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>0</w:t></w:r>"
+                + "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>"
+        }
+        let body = names.map { name in
+            "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr>"
+                + "<w:tr><w:tc>\(caption(name))</w:tc></w:tr></w:tbl><w:p/>"
+        }.joined()
+        let source = try BodyFixture.makeDocx(body: body)
+        defer { try? FileManager.default.removeItem(at: source) }
+        var document = try readAutoClosing(from: source)
+        XCTAssertEqual(document.updateAllFields(), ["Figure": 12, "Table": 7])
+
+        let saved = try roundtrip(document)
+        var shown: [String: [String]] = [:]
+        for case .table(let table) in saved.body.children {
+            let runs = table.rows[1].cells[0].paragraphs[0].runs
+            let name = runs[0].text.trimmingCharacters(in: .whitespaces)
+            shown[name, default: []].append(runs[4].text)
+        }
+        XCTAssertEqual(shown["Figure"], (1...12).map(String.init))
+        XCTAssertEqual(shown["Table"], (1...7).map(String.init))
+    }
 }

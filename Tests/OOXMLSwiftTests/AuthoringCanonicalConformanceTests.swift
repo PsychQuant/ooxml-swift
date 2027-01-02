@@ -101,7 +101,7 @@ final class AuthoringCanonicalConformanceTests: XCTestCase {
 
         // Open → force typed re-materialization of document.xml (the risky
         // path — a verbatim copy would trivially pass) → save.
-        var reopened = try DocxReader.read(from: sourceURL)
+        var reopened = try readAutoClosing(from: sourceURL)
         reopened.markTypedDirty("word/document.xml")
         try DocxWriter.write(reopened, to: resavedURL)
 

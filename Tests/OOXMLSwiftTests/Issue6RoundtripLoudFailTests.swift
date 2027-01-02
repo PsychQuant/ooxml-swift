@@ -19,7 +19,7 @@ final class Issue6RoundtripLoudFailTests: XCTestCase {
         let url = try buildAlternateContentFixture()
         defer { try? FileManager.default.removeItem(at: url) }
 
-        let doc = try DocxReader.read(from: url)
+        let doc = try readAutoClosing(from: url)
         guard let firstPara = firstParagraph(in: doc),
               let ac = firstPara.alternateContents.first else {
             XCTFail("Reader did not surface an AlternateContent; check fixture")
@@ -62,7 +62,7 @@ final class Issue6RoundtripLoudFailTests: XCTestCase {
         let url = try buildAlternateContentFixture()
         defer { try? FileManager.default.removeItem(at: url) }
 
-        var doc = try DocxReader.read(from: url)
+        var doc = try readAutoClosing(from: url)
         guard var para = firstParagraph(in: doc),
               !para.alternateContents.isEmpty else {
             XCTFail("Fixture missing AlternateContent")
@@ -86,7 +86,7 @@ final class Issue6RoundtripLoudFailTests: XCTestCase {
         let url = try buildAlternateContentFixture()
         defer { try? FileManager.default.removeItem(at: url) }
 
-        let doc = try DocxReader.read(from: url)
+        let doc = try readAutoClosing(from: url)
         guard let para = firstParagraph(in: doc),
               !para.alternateContents.isEmpty else {
             XCTFail("Fixture missing AlternateContent")
@@ -129,7 +129,7 @@ final class Issue6RoundtripLoudFailTests: XCTestCase {
         let url = try buildCommentMarkerFixture()
         defer { try? FileManager.default.removeItem(at: url) }
 
-        let doc = try DocxReader.read(from: url)
+        let doc = try readAutoClosing(from: url)
         guard let para = firstParagraph(in: doc) else {
             XCTFail("Fixture missing paragraph")
             return
@@ -158,7 +158,7 @@ final class Issue6RoundtripLoudFailTests: XCTestCase {
         let url = try buildCommentMarkerFixture()
         defer { try? FileManager.default.removeItem(at: url) }
 
-        let doc = try DocxReader.read(from: url)
+        let doc = try readAutoClosing(from: url)
         guard let para = firstParagraph(in: doc) else {
             XCTFail("Fixture missing paragraph")
             return

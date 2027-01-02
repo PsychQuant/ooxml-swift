@@ -61,13 +61,10 @@ public struct DocxReader {
     ///   `Revision` + `previousProperties`; raw-capturing it too would
     ///   duplicate it in the writer's output (once from that revision path,
     ///   once verbatim from `rawChildren`).
-    /// - `sectPr` (mid-body section break) is not parsed by this reader at
-    ///   all today — a pre-existing, separately-tracked gap. `Paragraph`
-    ///   emits its own `<w:sectPr>` (from `sectionBreak`) after
-    ///   `ParagraphProperties.toXML()`, so a raw-captured copy would risk two
-    ///   `<w:sectPr>` in one `<w:pPr>`; a structurally significant section
-    ///   break also deserves a typed model rather than a raw blob. Left
-    ///   dropped; unchanged from pre-#168 behavior.
+    /// - `sectPr` (mid-body section break) is read into `sectionBreak` and
+    ///   `sourceSection` (#228), and `Paragraph` emits it after
+    ///   `ParagraphProperties.toXML()`; a raw-captured copy would put two
+    ///   `<w:sectPr>` in one `<w:pPr>`.
     /// - `pBdr` (border) and `shd` (shading) — v3.13.0+ (#176): typed-
     ///   extracted into `ParagraphProperties.border` / `.shading` (plus the
     ///   verbatim source element in `sourceBorder` / `sourceShading`, emitted
@@ -102,11 +99,18 @@ public struct DocxReader {
         /// `<w:delText>` elements (DOM walks them via separate `forName: "w:delText"`
         /// query, not interleaved with `<w:t>`).
         var delTextCounter: Int = 0
-        /// PsychQuant/ooxml-swift#290: raw fragments of the paragraph being
-        /// parsed that lost whitespace-only text when they were captured, with
-        /// that text put back. See `RawInlineNotes.restoredXML`.
-        var restoredXML: [String: String] = [:]
         init(overlay: WhitespaceOverlay) { self.overlay = overlay }
+    }
+
+    /// The whitespace context of a part, whose `document` was parsed from
+    /// `tree`. Also puts the whitespace-only texts Foundation dropped back into
+    /// `document`, so the raw copies the reader takes of its elements have them
+    /// (#249). The counters stay in use for what was not put back.
+    private static func whitespaceContext(for document: XMLDocument, readFrom tree: XmlTree) -> WhitespaceParseContext {
+        if let root = document.rootElement() {
+            WhitespaceOverlay.restorePreservedText(in: root, from: tree.root)
+        }
+        return WhitespaceParseContext(overlay: WhitespaceOverlay(scanning: tree.sourceBytes))
     }
 
     /// Active whitespace context for the part being parsed. Set by
@@ -166,7 +170,6 @@ public struct DocxReader {
     ///   - `parseParagraph` unrecognized-child catch-all (line ~1200)
     internal static func advanceWhitespaceCounter(forSkippedXML xml: String, includeDelText: Bool = true) {
         guard let ctx = currentWhitespaceContext else { return }
-        if includeDelText { noteLostWhitespace(in: xml) }
         ctx.counter += WhitespaceOverlay.countWtElements(in: xml)
         // v0.19.11+ (#59 B-CONT P1): also advance delText counter — raw-captured
         // wrappers can contain `<w:delText>` elements (e.g., `<w:del>` with
@@ -181,10 +184,7 @@ public struct DocxReader {
         }
     }
 
-    /// The same for an element, serialized as the raw-capture sites serialize
-    /// it. `restoredXML` is looked up by the captured text, and Foundation
-    /// writes an element without content as `<w:t></w:t>` unless it is asked
-    /// for the compact form, so the two have to ask for the same form.
+    /// The same for an element.
     private static func advanceWhitespaceCounter(forSkipped element: XMLElement, includeDelText: Bool = true) {
         advanceWhitespaceCounter(
             forSkippedXML: element.xmlString(options: .nodeCompactEmptyElement), includeDelText: includeDelText)
@@ -198,17 +198,6 @@ public struct DocxReader {
             advanceWhitespaceCounter(forSkippedXML: piece)
             if index < control.children.count { advanceWhitespaceCounter(forSkipped: control.children[index]) }
         }
-    }
-
-    /// Records `xml`, a raw fragment starting at the current counters, in
-    /// `restoredXML` if it lost whitespace. The raw copy itself stays as
-    /// captured, because the writer emits it (PsychQuant/ooxml-swift#249).
-    private static func noteLostWhitespace(in xml: String) {
-        guard let ctx = currentWhitespaceContext,
-              let restored = ctx.overlay.restoringWhitespace(
-                in: xml, textIndex: ctx.counter, deletedTextIndex: ctx.delTextCounter),
-              ctx.restoredXML[xml] == nil else { return }
-        ctx.restoredXML[xml] = restored
     }
 
     private static let relationshipIdPattern = try! NSRegularExpression(
@@ -241,9 +230,8 @@ public struct DocxReader {
                     .first { $0.id == id && $0.type == .hyperlink }?.target
             }
         }
-        let restored = currentWhitespaceContext?.restoredXML ?? [:]
-        guard !targets.isEmpty || !restored.isEmpty else { return nil }
-        return RawInlineNotes(restoredXML: restored, hyperlinkTargets: targets)
+        guard !targets.isEmpty else { return nil }
+        return RawInlineNotes(hyperlinkTargets: targets)
     }
 
     /// 讀取 .docx 檔案並解析為 WordDocument
@@ -616,7 +604,7 @@ public struct DocxReader {
         // `utf8TreeInputData` transcoded a genuinely UTF-16 document.xml,
         // where scanning the original (still-UTF-16) bytes for ASCII `<w:t>`
         // byte patterns would not find them.
-        let bodyWhitespaceContext = WhitespaceParseContext(overlay: WhitespaceOverlay(scanning: documentTree.sourceBytes))
+        let bodyWhitespaceContext = Self.whitespaceContext(for: documentXML, readFrom: documentTree)
         document.body = try Self.withWhitespaceContext(bodyWhitespaceContext) {
             try parseBody(
                 from: documentXML,
@@ -727,7 +715,7 @@ public struct DocxReader {
             // <w:p> and <w:tbl> direct children in source order. Pre-R5
             // parseContainerParagraphs silently dropped tables.
             // v0.19.10+ (#59 sub-stack B): per-header whitespace context.
-            let headerWsContext = WhitespaceParseContext(overlay: WhitespaceOverlay(scanning: headerTree.sourceBytes))
+            let headerWsContext = Self.whitespaceContext(for: headerXML, readFrom: headerTree)
             let bodyChildren = try Self.withWhitespaceContext(headerWsContext) {
                 try parseContainerBody(
                     from: headerXML,
@@ -790,7 +778,7 @@ public struct DocxReader {
             mergedRels.relationships = footerRels.relationships + relationships.relationships
             // v0.19.5+ (#56 R5 P0 #6): see header parse comment.
             // v0.19.10+ (#59 sub-stack B): per-footer whitespace context.
-            let footerWsContext = WhitespaceParseContext(overlay: WhitespaceOverlay(scanning: footerTree.sourceBytes))
+            let footerWsContext = Self.whitespaceContext(for: footerXML, readFrom: footerTree)
             let bodyChildren = try Self.withWhitespaceContext(footerWsContext) {
                 try parseContainerBody(
                     from: footerXML,
@@ -839,7 +827,7 @@ public struct DocxReader {
             // the same XML part — the byte-stream scan covers all `<w:t>` tags
             // in footnotes.xml, and the per-`<w:t>` sequence counter advances
             // monotonically across all `<w:footnote>` children.
-            let footnotesWsContext = WhitespaceParseContext(overlay: WhitespaceOverlay(scanning: footnotesTree.sourceBytes))
+            let footnotesWsContext = Self.whitespaceContext(for: footnotesXML, readFrom: footnotesTree)
             try Self.withWhitespaceContext(footnotesWsContext) {
             if let root = footnotesXML.rootElement() {
                 for child in root.children ?? [] {
@@ -897,7 +885,7 @@ public struct DocxReader {
             // PsychQuant/ooxml-swift#171 (Codex R1 MEDIUM-4): see header parse.
             document.endnotes.rootAttributes = try Self.parseContainerRootAttributes(from: Data(Self.typedModelInputXML(from: endnotesTree).utf8))
             // v0.19.10+ (#59 sub-stack B): endnotes-part-wide whitespace context.
-            let endnotesWsContext = WhitespaceParseContext(overlay: WhitespaceOverlay(scanning: endnotesTree.sourceBytes))
+            let endnotesWsContext = Self.whitespaceContext(for: endnotesXML, readFrom: endnotesTree)
             try Self.withWhitespaceContext(endnotesWsContext) {
             if let root = endnotesXML.rootElement() {
                 for child in root.children ?? [] {
@@ -960,7 +948,7 @@ public struct DocxReader {
             let commentsTree = try XmlTreeReader.parse(Self.utf8TreeInputData(commentsData, part: "word/comments.xml"))
             document.xmlTrees["word/comments.xml"] = commentsTree
             let commentsXML = try XMLDocument(xmlString: Self.typedModelInputXML(from: commentsTree), options: [])
-            let commentsWsContext = WhitespaceParseContext(overlay: WhitespaceOverlay(scanning: commentsTree.sourceBytes))
+            let commentsWsContext = Self.whitespaceContext(for: commentsXML, readFrom: commentsTree)
             document.comments = try Self.withWhitespaceContext(commentsWsContext) {
                 try parseComments(from: commentsXML)
             }
@@ -1156,46 +1144,28 @@ public struct DocxReader {
         document: inout WordDocument
     ) {
         guard wireTreeBackedViews, let docTree = document.xmlTrees["word/document.xml"] else { return }
-        // v0.31.2+ (Spectra `reader-tree-loading-impl` task 1.3): opt-in
-        // body-level wiring of typed Paragraph / Table values to their
-        // corresponding `<w:p>` / `<w:tbl>` xmlNode. Walks `<w:body>` direct
-        // children of the loaded document tree and position-matches against
-        // `body.children`. Unknown `<w:body>` children (e.g., `<w:sectPr>`,
-        // unexpected revision wrappers) are skipped without advancing the
-        // cursor — the existing parser produces `body.children` entries only
-        // for `<w:p>` and `<w:tbl>` so the cursor stays in sync.
-        let bodyNode = docTree.root.children.first {
-            $0.kind == .element && $0.localName == "body"
-        }
-        if let bodyNode = bodyNode {
-            var cursor = 0
-            for child in bodyNode.children where child.kind == .element {
-                switch child.localName {
-                case "p":
-                    if cursor < document.body.children.count,
-                       case .paragraph(var p) = document.body.children[cursor] {
-                        p.xmlNode = child
-                        document.body.children[cursor] = .paragraph(p)
-                        cursor += 1
-                    } else if cursor < document.body.children.count {
-                        cursor += 1
-                    }
-                case "tbl":
-                    if cursor < document.body.children.count,
-                       case .table(var t) = document.body.children[cursor] {
-                        t.xmlNode = child
-                        document.body.children[cursor] = .table(t)
-                        cursor += 1
-                    } else if cursor < document.body.children.count {
-                        cursor += 1
-                    }
-                default:
-                    // sectPr / unknown element kinds: not represented in
-                    // body.children; skip without advancing cursor so the
-                    // next <w:p> / <w:tbl> still matches the next typed
-                    // entry.
-                    continue
-                }
+        // Opt-in wiring of the body's typed paragraphs and tables to their
+        // `<w:p>` and `<w:tbl>`. `parseBodyChildren` makes one of them for each
+        // such child of `<w:body>`, in order, and other entries for bookmarks,
+        // content controls and the rest, so each kind is matched by itself
+        // (#242).
+        guard let body = docTree.body else { return }
+        var paragraphs = body.children.filter { $0.kind == .element && $0.localName == "p" }[...]
+        var tables = body.children.filter { $0.kind == .element && $0.localName == "tbl" }[...]
+        for index in document.body.children.indices {
+            switch document.body.children[index] {
+            case .paragraph(var paragraph):
+                guard let node = paragraphs.popFirst() else { continue }
+                paragraph.xmlNode = node
+                paragraph.isReadInFull = true
+                document.body.children[index] = .paragraph(paragraph)
+            case .table(var table):
+                guard let node = tables.popFirst() else { continue }
+                table.xmlNode = node
+                table.isReadInFull = true
+                document.body.children[index] = .table(table)
+            case .contentControl, .bookmarkMarker, .rawBlockElement:
+                continue
             }
         }
     }
@@ -1474,7 +1444,54 @@ public struct DocxReader {
     /// itself does not depend on that vocabulary, so it works unmodified
     /// on an arbitrary, uncleaned tree.
     internal static func typedModelInputXML(from tree: XmlTree) throws -> String {
-        try ProfileXML.string(tree.root)
+        try ProfileXML.string(wordPrefixed(tree.root))
+    }
+
+    /// `root`, or a copy in which every WordprocessingML name has the prefix
+    /// `w`, when the part binds that namespace to another one or to none
+    /// (#19). The typed model finds most elements and attributes by their
+    /// `w:` name and writes that prefix, so under any other prefix it read a
+    /// paragraph without its properties. A part that binds `w` to something
+    /// else is left as it is.
+    private static func wordPrefixed(_ root: XmlNode) -> XmlNode {
+        guard hasOtherWordPrefix(root) else { return root }
+        let copy = root.deepClone()
+        guard useWordPrefix(in: copy, boundTo: []) else { return root }
+        if copy.attributeValue(prefix: "xmlns", localName: "w") == nil {
+            copy.attributes.append(XmlAttribute(prefix: "xmlns", localName: "w", value: wordprocessingMLNamespace))
+        }
+        return copy
+    }
+
+    private static func hasOtherWordPrefix(_ node: XmlNode) -> Bool {
+        guard node.kind == .element else { return false }
+        if node.prefix != "w", node.namespaceURI == wordprocessingMLNamespace { return true }
+        return node.children.contains(where: hasOtherWordPrefix)
+    }
+
+    /// Renames the prefixes at and below `node`. `prefixes` are those bound to
+    /// WordprocessingML around it. False when `w` is bound to something else.
+    private static func useWordPrefix(in node: XmlNode, boundTo prefixes: Set<String>) -> Bool {
+        guard node.kind == .element else { return true }
+        var prefixes = prefixes
+        for attribute in node.attributes where attribute.prefix == "xmlns" {
+            let isWord = attribute.value == wordprocessingMLNamespace
+            if attribute.localName == "w" {
+                guard isWord else { return false }
+            } else if isWord {
+                prefixes.insert(attribute.localName)
+            } else {
+                prefixes.remove(attribute.localName)
+            }
+        }
+        if node.namespaceURI == wordprocessingMLNamespace, node.prefix != "w" { node.prefix = "w" }
+        if node.attributes.contains(where: { $0.prefix.map(prefixes.contains) == true }) {
+            node.attributes = node.attributes.map { attribute in
+                guard let prefix = attribute.prefix, prefixes.contains(prefix) else { return attribute }
+                return XmlAttribute(prefix: "w", localName: attribute.localName, value: attribute.value)
+            }
+        }
+        return node.children.allSatisfy { useWordPrefix(in: $0, boundTo: prefixes) }
     }
 
     // MARK: - Relationships Parsing
@@ -1555,6 +1572,11 @@ public struct DocxReader {
         let relsTree = try XmlTreeReader.parse(Self.utf8TreeInputData(relsData, part: "word/_rels/document.xml.rels"))
         let relsXML = try XMLDocument(xmlString: Self.typedModelInputXML(from: relsTree), options: [])
 
+        try appendRelationships(in: relsXML, to: &collection)
+        return collection
+    }
+
+    private static func appendRelationships(in relsXML: XMLDocument, to collection: inout RelationshipsCollection) throws {
         // 取得所有 Relationship 節點
         let relNodes = try relsXML.nodes(forXPath: "//*[local-name()='Relationship']")
 
@@ -1581,8 +1603,37 @@ public struct DocxReader {
             )
             collection.relationships.append(relationship)
         }
+    }
 
-        return collection
+    // MARK: - Blocks from a tree
+
+    /// The body blocks `nodes` read as: what `parseBodyChildren` returns for a
+    /// body that holds them, declared as in `root` (PsychQuant/ooxml-swift#106).
+    /// `relationships` is the tree of the part's relationships, if it has any.
+    static func bodyBlocks(
+        from nodes: [XmlNode], declaredIn root: XmlNode, relationships: XmlTree?,
+        styles: [Style], numbering: Numbering
+    ) throws -> [BodyChild] {
+        guard !nodes.isEmpty else { return [] }
+        let declarations = root.attributes.filter { $0.prefix == "xmlns" || ($0.prefix == nil && $0.localName == "xmlns") }
+        let holder = XmlNode.element(
+            prefix: root.prefix, localName: root.localName, namespaceURI: root.namespaceURI,
+            attributes: declarations, children: nodes)
+        let xml = try ProfileXML.string(wordPrefixed(holder))
+        let document = try XMLDocument(xmlString: xml, options: [])
+        guard let element = document.rootElement() else { return [] }
+        var collection = RelationshipsCollection()
+        if let relationships {
+            let rels = try XMLDocument(xmlString: typedModelInputXML(from: relationships), options: [])
+            try appendRelationships(in: rels, to: &collection)
+        }
+        let context = whitespaceContext(for: document, readFrom: try XmlTreeReader.parse(Data(xml.utf8)))
+        var tables: [Table] = []
+        return try withWhitespaceContext(context) {
+            try parseBodyChildren(
+                in: element, relationships: collection, styles: styles, numbering: numbering,
+                collectingTablesInto: &tables)
+        }
     }
 
     // MARK: - Image Extraction
@@ -1846,7 +1897,6 @@ public struct DocxReader {
     ) throws -> Paragraph {
         var paragraph = Paragraph()
         let isoFormatter = ISO8601DateFormatter()
-        currentWhitespaceContext?.restoredXML = [:]
 
         // v0.20.3+ (#218 sub-stack E): extract w14:paraId / w14:textId on the
         // <w:p> opening tag — Word's revision-tracking GUIDs (8-char hex,
@@ -1916,26 +1966,21 @@ public struct DocxReader {
                     if mark.rawChildren?.isEmpty == true { mark.rawChildren = nil }
                     paragraph.properties.markRunProperties = mark
                 }
-                markInsertion = Revision(
-                    id: markId, type: .insertion,
-                    author: markIns.attribute(forName: "w:author")?.stringValue ?? "Unknown",
-                    paragraphIndex: 0, originalText: nil, newText: nil,
-                    date: markIns.attribute(forName: "w:date")?.stringValue
-                        .flatMap { isoFormatter.date(from: $0) } ?? Date())
+                markInsertion = Self.revision(readFrom: markIns, id: markId, .insertion)
             }
 
             // Part B: detect <w:pPrChange> inside <w:pPr> for paragraph property change tracking
             if let pPrChange = pPr.elements(forName: "w:pPrChange").first {
                 let revId = Self.claimRevisionId(
                     Int(pPrChange.attribute(forName: "w:id")?.stringValue ?? "0") ?? 0, .paragraphChange)
-                let author = pPrChange.attribute(forName: "w:author")?.stringValue ?? "Unknown"
-                let date = pPrChange.attribute(forName: "w:date")?.stringValue
-                    .flatMap { isoFormatter.date(from: $0) } ?? Date()
-                let description = Self.summarizeParagraphPropertiesXML(pPrChange.elements(forName: "w:pPr").first)
-                var rev = Revision(id: revId, type: .paragraphChange, author: author,
-                                   paragraphIndex: 0, date: date)
-                rev.previousFormatDescription = description
+                let prior = pPrChange.elements(forName: "w:pPr").first
+                var rev = Self.revision(readFrom: pPrChange, id: revId, .paragraphChange)
+                rev.previousFormatDescription = Self.summarizeParagraphPropertiesXML(prior)
                 paragraph.revisions.append(rev)
+                // PsychQuant/che-word-mcp#284: the writer writes the change back
+                // from these two.
+                paragraph.paragraphFormatChangeRevisionId = revId
+                paragraph.previousProperties = prior.map { parseParagraphProperties(from: $0) } ?? ParagraphProperties()
             }
         }
 
@@ -2001,18 +2046,11 @@ public struct DocxReader {
                 // hyperlinks / fldSimple / etc. correctly.
                 parsedRun.position = childPosition
                 paragraph.runs.append(parsedRun)
-                // Part B: detect <w:rPrChange> inside <w:rPr> for run formatting change tracking
-                if var rPrChangeRev = Self.detectRPrChangeRevision(in: childElement, isoFormatter: isoFormatter) {
-                    rPrChangeRev.id = Self.claimRevisionId(rPrChangeRev.id, .formatChange)
-                    paragraph.revisions.append(rPrChangeRev)
-                }
+                Self.adoptFormatChange(of: childElement, into: &paragraph)
 
             case "ins":
                 // 插入修訂：提取 w:r 並建立 Revision
                 let revId = Self.claimWrapperRevisionId(childElement, .insertion)
-                let author = childElement.attribute(forName: "w:author")?.stringValue ?? "Unknown"
-                let date = childElement.attribute(forName: "w:date")?.stringValue
-                    .flatMap { isoFormatter.date(from: $0) } ?? Date()
 
                 // v0.19.3+ (#56 round 2 P0-7): if the wrapper carries any
                 // non-`<w:r>` child (`<w:hyperlink>`, `<w:sdt>`, `<w:fldSimple>`,
@@ -2035,11 +2073,7 @@ public struct DocxReader {
                     // see the wrapper. The flag tells accept/reject to strip /
                     // unwrap the unrecognizedChildren entry rather than apply
                     // run-text replacement (which would no-op on raw XML).
-                    var rev = Revision(
-                        id: revId, type: .insertion, author: author,
-                        paragraphIndex: 0, originalText: nil,
-                        newText: nil, date: date
-                    )
+                    var rev = Self.revision(readFrom: childElement, id: revId, .insertion)
                     rev.isMixedContentWrapper = true
                     paragraph.revisions.append(rev)
                     break
@@ -2056,6 +2090,7 @@ public struct DocxReader {
                     parsedRun.position = childPosition
                     parsedRun.revisionId = revId
                     paragraph.runs.append(parsedRun)
+                    Self.adoptFormatChange(of: insRun, into: &paragraph)
                     insertedText += parsedRun.text
                 }
 
@@ -2066,18 +2101,13 @@ public struct DocxReader {
                 // `<w:fldChar>`) parsed runs with `revisionId` but produced
                 // no Revision — the sort-path grouping then fell back to a
                 // naked `<w:r>` and the wrapper silently disappeared.
-                paragraph.revisions.append(Revision(
-                    id: revId, type: .insertion, author: author,
-                    paragraphIndex: 0, originalText: nil,
-                    newText: insertedText, date: date
-                ))
+                paragraph.revisions.append(Self.revision(
+                    readFrom: childElement, id: revId, .insertion,
+                    originalText: nil, newText: insertedText))
 
             case "del":
                 // 刪除修訂：提取 w:delText 並建立 Revision
                 let revId = Self.claimWrapperRevisionId(childElement, .deletion)
-                let author = childElement.attribute(forName: "w:author")?.stringValue ?? "Unknown"
-                let date = childElement.attribute(forName: "w:date")?.stringValue
-                    .flatMap { isoFormatter.date(from: $0) } ?? Date()
 
                 if Self.hasNonRunChild(childElement) {
                     paragraph.unrecognizedChildren.append(
@@ -2086,11 +2116,7 @@ public struct DocxReader {
                     // v0.19.11+ (#59 B-CONT P0-B): see "ins" case for rationale.
                     Self.advanceWhitespaceCounter(forSkipped: childElement)
                     // v0.19.4+ (#56 R3-NEW-4): publish typed Revision (see "ins" case).
-                    var rev = Revision(
-                        id: revId, type: .deletion, author: author,
-                        paragraphIndex: 0, originalText: nil,
-                        newText: nil, date: date
-                    )
+                    var rev = Self.revision(readFrom: childElement, id: revId, .deletion)
                     rev.isMixedContentWrapper = true
                     paragraph.revisions.append(rev)
                     break
@@ -2126,20 +2152,16 @@ public struct DocxReader {
                     parsedRun.position = childPosition
                     parsedRun.revisionId = revId
                     paragraph.runs.append(parsedRun)
+                    Self.adoptFormatChange(of: delRun, into: &paragraph)
                 }
 
-                paragraph.revisions.append(Revision(
-                    id: revId, type: .deletion, author: author,
-                    paragraphIndex: 0, originalText: deletedText,
-                    newText: nil, date: date
-                ))
+                paragraph.revisions.append(Self.revision(
+                    readFrom: childElement, id: revId, .deletion,
+                    originalText: deletedText, newText: nil))
 
             case "moveFrom":
                 // 移動來源修訂（mirrors w:del）：抽取 w:r 並建立 Revision
                 let revId = Self.claimWrapperRevisionId(childElement, .moveFrom)
-                let author = childElement.attribute(forName: "w:author")?.stringValue ?? "Unknown"
-                let date = childElement.attribute(forName: "w:date")?.stringValue
-                    .flatMap { isoFormatter.date(from: $0) } ?? Date()
 
                 if Self.hasNonRunChild(childElement) {
                     paragraph.unrecognizedChildren.append(
@@ -2148,11 +2170,7 @@ public struct DocxReader {
                     // v0.19.11+ (#59 B-CONT P0-B): see "ins" case for rationale.
                     Self.advanceWhitespaceCounter(forSkipped: childElement)
                     // v0.19.4+ (#56 R3-NEW-4): publish typed Revision (see "ins" case).
-                    var rev = Revision(
-                        id: revId, type: .moveFrom, author: author,
-                        paragraphIndex: 0, originalText: nil,
-                        newText: nil, date: date
-                    )
+                    var rev = Self.revision(readFrom: childElement, id: revId, .moveFrom)
                     rev.isMixedContentWrapper = true
                     paragraph.revisions.append(rev)
                     break
@@ -2165,21 +2183,17 @@ public struct DocxReader {
                     parsedRun.position = childPosition
                     parsedRun.revisionId = revId
                     paragraph.runs.append(parsedRun)
+                    Self.adoptFormatChange(of: moveRun, into: &paragraph)
                     movedText += parsedRun.text
                 }
 
-                paragraph.revisions.append(Revision(
-                    id: revId, type: .moveFrom, author: author,
-                    paragraphIndex: 0, originalText: movedText,
-                    newText: nil, date: date
-                ))
+                paragraph.revisions.append(Self.revision(
+                    readFrom: childElement, id: revId, .moveFrom,
+                    originalText: movedText, newText: nil))
 
             case "moveTo":
                 // 移動目標修訂（mirrors w:ins）：抽取 w:r 並建立 Revision
                 let revId = Self.claimWrapperRevisionId(childElement, .moveTo)
-                let author = childElement.attribute(forName: "w:author")?.stringValue ?? "Unknown"
-                let date = childElement.attribute(forName: "w:date")?.stringValue
-                    .flatMap { isoFormatter.date(from: $0) } ?? Date()
 
                 if Self.hasNonRunChild(childElement) {
                     paragraph.unrecognizedChildren.append(
@@ -2188,11 +2202,7 @@ public struct DocxReader {
                     // v0.19.11+ (#59 B-CONT P0-B): see "ins" case for rationale.
                     Self.advanceWhitespaceCounter(forSkipped: childElement)
                     // v0.19.4+ (#56 R3-NEW-4): publish typed Revision (see "ins" case).
-                    var rev = Revision(
-                        id: revId, type: .moveTo, author: author,
-                        paragraphIndex: 0, originalText: nil,
-                        newText: nil, date: date
-                    )
+                    var rev = Self.revision(readFrom: childElement, id: revId, .moveTo)
                     rev.isMixedContentWrapper = true
                     paragraph.revisions.append(rev)
                     break
@@ -2205,14 +2215,13 @@ public struct DocxReader {
                     parsedRun.position = childPosition
                     parsedRun.revisionId = revId
                     paragraph.runs.append(parsedRun)
+                    Self.adoptFormatChange(of: moveRun, into: &paragraph)
                     movedText += parsedRun.text
                 }
 
-                paragraph.revisions.append(Revision(
-                    id: revId, type: .moveTo, author: author,
-                    paragraphIndex: 0, originalText: nil,
-                    newText: movedText, date: date
-                ))
+                paragraph.revisions.append(Self.revision(
+                    readFrom: childElement, id: revId, .moveTo,
+                    originalText: nil, newText: movedText))
 
             case "commentRangeStart":
                 if let idStr = childElement.attribute(forName: "w:id")?.stringValue,
@@ -2424,8 +2433,9 @@ public struct DocxReader {
         // Round 3: deduplicated only against an insertion with the same id,
         // and listed first so reject-all (which walks backwards) resolves the
         // paragraph's content before its mark.
-        if let markInsertion,
+        if var markInsertion,
            !paragraph.revisions.contains(where: { $0.id == markInsertion.id && $0.type == .insertion }) {
+            markInsertion.isParagraphMark = true
             paragraph.revisions.insert(markInsertion, at: 0)
         }
 
@@ -2441,7 +2451,7 @@ public struct DocxReader {
         return paragraph
     }
 
-    private static func parseParagraphProperties(from element: XMLElement) -> ParagraphProperties {
+    static func parseParagraphProperties(from element: XMLElement) -> ParagraphProperties {
         var props = ParagraphProperties()
 
         // 樣式
@@ -2514,14 +2524,14 @@ public struct DocxReader {
         }
 
         // 分頁控制
-        if element.elements(forName: "w:keepNext").first != nil {
-            props.keepNext = true
+        if let flag = element.elements(forName: "w:keepNext").first {
+            props.keepNext = parseOnOff(flag)
         }
-        if element.elements(forName: "w:keepLines").first != nil {
-            props.keepLines = true
+        if let flag = element.elements(forName: "w:keepLines").first {
+            props.keepLines = parseOnOff(flag)
         }
-        if element.elements(forName: "w:pageBreakBefore").first != nil {
-            props.pageBreakBefore = true
+        if let flag = element.elements(forName: "w:pageBreakBefore").first {
+            props.pageBreakBefore = parseOnOff(flag)
         }
 
         // v3.13.0+ (#176): 段落框線與網底。過去從未讀進 typed 欄位，任何
@@ -2540,6 +2550,15 @@ public struct DocxReader {
             props.shading = projection
             props.sourceShading = SourcePreservedPPrChild(
                 xml: shd.xmlString(options: .nodeCompactEmptyElement), projection: projection)
+        }
+
+        // PsychQuant/ooxml-swift#228: a section that ends at this paragraph.
+        // It used to be skipped, so editing the paragraph dropped the break
+        // and merged the section into the next one.
+        if let sectPr = element.elements(forName: "w:sectPr").first {
+            let section = parseSectionProperties(sectPr)
+            props.sectionBreak = section.sectionBreakType ?? .nextPage
+            props.sourceSection = SourceSectionBox(section)
         }
 
         // v0.20.2+ (#217 sub-stack D): paragraph-mark <w:rPr> direct child of
@@ -2578,7 +2597,10 @@ public struct DocxReader {
             let isWordprocessingML = childElement.name == "w:\(localName)"
             let isSchemaKnown = isWordprocessingML
                 && ParagraphProperties.canonicalPPrPosition[localName] != nil
-            if isWordprocessingML, Self.recognizedPPrChildNames.contains(localName) {
+            // An explicit off cancels what the style turns on. The typed flags
+            // cannot tell it from a missing element, so it stays raw.
+            let isExplicitOff = ParagraphProperties.onOffNames.contains(localName) && !parseOnOff(childElement)
+            if isWordprocessingML, Self.recognizedPPrChildNames.contains(localName), !isExplicitOff {
                 if isSchemaKnown { lastKnownSibling = localName }
                 continue
             }
@@ -2800,26 +2822,52 @@ public struct DocxReader {
 
     // MARK: - Nested Revision Helpers (Part B of ooxml-swift#1)
 
-    /// Detect `<w:rPrChange>` inside a `<w:r>` element's `<w:rPr>` and return a `Revision`
-    /// if found. Returns `nil` if no change-tracking element is present.
-    private static func detectRPrChangeRevision(in runElement: XMLElement, isoFormatter: ISO8601DateFormatter) -> Revision? {
-        guard
-            let rPr = runElement.elements(forName: "w:rPr").first,
-            let rPrChange = rPr.elements(forName: "w:rPrChange").first
-        else { return nil }
+    /// The revision `element` records, with its attributes as read.
+    private static func revision(
+        readFrom element: XMLElement, id: Int, _ type: RevisionType,
+        originalText: String? = nil, newText: String? = nil
+    ) -> Revision {
+        let author = element.attribute(forName: "w:author")?.stringValue ?? "Unknown"
+        let date = element.attribute(forName: "w:date")?.stringValue.flatMap(revisionDate) ?? Date()
+        var revision = Revision(id: id, type: type, author: author, paragraphIndex: 0,
+                                originalText: originalText, newText: newText, date: date)
+        let attributes = (element.attributes ?? []).compactMap { attribute -> (name: String, value: String)? in
+            guard let name = attribute.name, let value = attribute.stringValue else { return nil }
+            return (name, value)
+        }
+        revision.sourceAttributes = RevisionSourceAttributes(attributes: attributes, author: author, date: date)
+        return revision
+    }
 
-        let revId = Int(rPrChange.attribute(forName: "w:id")?.stringValue ?? "0") ?? 0
-        let author = rPrChange.attribute(forName: "w:author")?.stringValue ?? "Unknown"
-        let date = rPrChange.attribute(forName: "w:date")?.stringValue
-            .flatMap { isoFormatter.date(from: $0) } ?? Date()
-        let description = summarizeRunPropertiesXML(rPrChange.elements(forName: "w:rPr").first)
-        let priorProps = rPrChange.elements(forName: "w:rPr").first.map { parseRunProperties(from: $0) }
+    /// An `xsd:dateTime`, whose seconds may have a fraction and whose time
+    /// zone may be missing (read as UTC).
+    private static func revisionDate(_ text: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        for candidate in [text, text + "Z"] {
+            formatter.formatOptions = [.withInternetDateTime]
+            if let date = formatter.date(from: candidate) { return date }
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let date = formatter.date(from: candidate) { return date }
+        }
+        return nil
+    }
 
-        var rev = Revision(id: revId, type: .formatChange, author: author,
-                           paragraphIndex: 0, date: date)
-        rev.previousFormatDescription = description
-        rev.previousFormat = priorProps
-        return rev
+    /// PsychQuant/che-word-mcp#279: types the `<w:rPrChange>` of `runElement`,
+    /// just read as the last run of `paragraph`, as a revision of that run.
+    /// Elsewhere (hyperlinks, fields, paragraph marks) it stays raw in the
+    /// run properties.
+    private static func adoptFormatChange(of runElement: XMLElement, into paragraph: inout Paragraph) {
+        guard let change = runElement.elements(forName: "w:rPr").first?
+                .elements(forName: "w:rPrChange").first,
+              let last = paragraph.runs.indices.last else { return }
+        let id = claimRevisionId(Int(change.attribute(forName: "w:id")?.stringValue ?? "0") ?? 0, .formatChange)
+        let prior = change.elements(forName: "w:rPr").first
+        var rev = revision(readFrom: change, id: id, .formatChange)
+        rev.previousFormatDescription = summarizeRunPropertiesXML(prior)
+        rev.previousFormat = prior.map { parseRunProperties(from: $0) } ?? RunProperties()
+        paragraph.revisions.append(rev)
+        paragraph.runs[last].formatChangeRevisionId = id
+        paragraph.runs[last].properties.removeRawChildren(named: ["rPrChange"])
     }
 
     /// Human-readable summary of run formatting from a `<w:rPr>` XML element.
@@ -3068,8 +3116,6 @@ public struct DocxReader {
         // strict byte equality, callers can mark the part dirty and the original
         // ZIP entry stays preserved-by-default via overlay mode.
         let rawXML = element.xmlString(options: .nodeCompactEmptyElement)
-        // The whole element is what `inlineFragments` reads back.
-        noteLostWhitespace(in: rawXML)
 
         // Walk children to find <mc:Fallback> and extract its <w:r> children.
         // v0.19.11+ (#59 B-CONT P0-B): also count `<w:t>` in <mc:Choice> branches
@@ -3162,15 +3208,24 @@ public struct DocxReader {
         run.text = texts.joined()
 
         // 解析圖片 (w:drawing)
+        // `Run` holds one drawing. Any other, and one without a picture that can
+        // be typed (a chart, a shape, a picture without a size), is kept as raw
+        // XML like the other children the model does not know.
+        var typedDrawing: XMLElement?
         if let drawingElement = element.elements(forName: "w:drawing").first {
             run.drawing = try parseDrawing(from: drawingElement, relationships: relationships)
+            if run.drawing != nil { typedDrawing = drawingElement }
             // 🆕 圖片語義標註（標為 unknown，等後續分類）
             run.semantic = SemanticAnnotation.unknownImage
         }
 
         // 🆕 檢查是否為 OMML 公式 (m:oMath 或 m:oMathPara)
-        // 使用 children 遍歷取代 XPath，避免 O(n²) 效能問題
-        if let oMathElement = findFirstDescendant(of: element, localNames: ["oMath", "oMathPara"]) {
+        // Only as a child of the run. `rawXML` replaces the whole run when it is
+        // written, so for an equation further down (in a text box) the text box
+        // would go; such a child is kept whole as raw XML below (#249).
+        if let oMathElement = (element.children ?? []).lazy.compactMap({ $0 as? XMLElement }).first(where: {
+            $0.localName == "oMath" || $0.localName == "oMathPara"
+        }) {
             run.rawXML = oMathElement.xmlString(options: .nodeCompactEmptyElement)
             run.semantic = SemanticAnnotation.ommlFormula
         }
@@ -3225,20 +3280,18 @@ public struct DocxReader {
         // document ever carries a foreign `rPr` that matters, make this
         // allowlist check the namespace too; the lookup already does.
         //
-        // One other loss is not part of that policy: the input is valid OOXML
-        // and the typed lookups fall short. With another prefix for the
-        // WordprocessingML URI, `parseRunProperties` reads only `b`, `i`,
-        // `strike` and `noProof` by namespace URI inside `rPr`. Its other typed
-        // properties (`rStyle`, `rFonts`, `sz`, `color`, `u`, ...) are looked
-        // up by the literal `w:` name but skipped by local name, so they are
-        // neither parsed nor kept. `drawing` is lost the same way in this
-        // function.
-        let recognizedRunChildren: Set<String> = ["rPr", "t", "drawing", "oMath", "oMathPara"]
+        // Another prefix for the WordprocessingML URI is no lookalike, and does
+        // not get this far: `typedModelInputXML` renames it to `w`.
+        let recognizedRunChildren: Set<String> = ["rPr", "t", "oMath", "oMathPara"]
         var collectedRawElements: [RawElement] = []
         for child in element.children ?? [] {
             guard let childElement = child as? XMLElement,
                   let localName = childElement.localName,
                   !recognizedRunChildren.contains(localName) else {
+                continue
+            }
+            if childElement === typedDrawing {
+                Self.advanceWhitespaceCounter(forSkipped: childElement)
                 continue
             }
             collectedRawElements.append(
@@ -3272,7 +3325,7 @@ public struct DocxReader {
         let formattingCount = rPr == nil ? 0 : 1
         if element.childCount > textElements.count + formattingCount {
             run.contentOrder = contentOrder(
-                of: element, in: run, texts: texts, deletedTexts: deletedTexts,
+                of: element, in: run, texts: texts, deletedTexts: deletedTexts, drawing: typedDrawing,
                 isRaw: { !recognizedRunChildren.contains($0) })
         }
 
@@ -3284,12 +3337,12 @@ public struct DocxReader {
     @inline(never)
     private static func contentOrder(
         of element: XMLElement, in run: Run, texts: [String], deletedTexts: [String],
-        isRaw: (String) -> Bool
+        drawing: XMLElement?, isRaw: (String) -> Bool
     ) -> RunContentOrder? {
         var texts = texts[...]
         var deletedTexts = deletedTexts[...]
         var rawIndex = 0
-        var hasDrawing = false
+        let drawingXML = drawing?.xmlString(options: .nodeCompactEmptyElement)
         var items: [RunContentOrder.Item] = []
         for case let child as XMLElement in element.children ?? [] {
             guard let name = child.localName else { continue }
@@ -3300,6 +3353,8 @@ public struct DocxReader {
                 } else if !text.isEmpty {
                     items.append(.text(text))
                 }
+            } else if child === drawing {
+                items.append(isPicture(child) ? .drawing : .xml(name: name, drawingXML ?? ""))
             } else if isRaw(name) {
                 let deletedText = child.name == "w:delText" ? deletedTexts.popFirst() : nil
                 if let deletedText, deletedText != child.stringValue ?? "" {
@@ -3308,14 +3363,12 @@ public struct DocxReader {
                     items.append(.rawElement(rawIndex))
                 }
                 rawIndex += 1
-            } else if name == "drawing", run.drawing != nil, !hasDrawing, child.name == "w:drawing" {
-                items.append(isPicture(child) ? .drawing : .xml(name: name, child.xmlString))
-                hasDrawing = true
             } else if name != "rPr" {
                 items.append(.xml(name: name, child.xmlString))
             }
         }
-        return items == RunContentOrder.written(run) ? nil : RunContentOrder(items: items, run: run)
+        guard drawingXML != nil || items != RunContentOrder.written(run) else { return nil }
+        return RunContentOrder(items: items, run: run, drawingXML: drawingXML)
     }
 
     // MARK: - Drawing Parsing
@@ -3653,17 +3706,29 @@ public struct DocxReader {
         }
 
         // 底線
-        if let u = element.elements(forName: "w:u").first,
-           let val = u.attribute(forName: "w:val")?.stringValue {
-            if let type = UnderlineType(rawValue: val) {
+        // Elements whose value the typed field cannot hold; kept raw below.
+        var unreadable: Set<String> = []
+        if let u = element.elements(forName: "w:u").first {
+            let val = u.attribute(forName: "w:val")?.stringValue
+            if let type = val.flatMap({ UnderlineType(rawValue: $0) }) {
                 props.underline = type
             } else if val == "none" {
                 props.underline = nil
+            } else {
+                // Any other ST_Underline value (wavyDouble, dottedHeavy, …) has
+                // no UnderlineType case. Assigning nil would mark it explicitly
+                // specified and emit w:val="none", cancelling even a style's
+                // underline.
+                unreadable.insert("u")
             }
-            // Any other ST_Underline value (wavyDouble, dottedHeavy, …) has no
-            // UnderlineType case. Assigning nil would mark it explicitly
-            // specified and emit w:val="none", cancelling even a style's
-            // underline; leave it unspecified, as through 3.7.0.
+            if !unreadable.contains("u") {
+                // PsychQuant/che-word-mcp#277: colour and theme colour.
+                props.underlineAttributes = (u.attributes ?? []).compactMap { attribute in
+                    guard let name = attribute.name, name != "w:val",
+                          let value = attribute.stringValue else { return nil }
+                    return UnderlineAttribute(name: name, value: value)
+                }
+            }
         }
 
         // 刪除線
@@ -3672,9 +3737,15 @@ public struct DocxReader {
         }
 
         // 字型大小
-        if let sz = element.elements(forName: "w:sz").first,
-           let val = sz.attribute(forName: "w:val")?.stringValue {
-            props.fontSize = Int(val)
+        // PsychQuant/che-word-mcp#277: `w:szCs` is a value of its own.
+        let sizeText = element.elements(forName: "w:sz").first?.attribute(forName: "w:val")?.stringValue
+        props.fontSize = sizeText.flatMap { Int($0) }
+        if sizeText != nil, props.fontSize == nil { unreadable.insert("sz") }
+        let complexSizeText = element.elements(forName: "w:szCs").first?.attribute(forName: "w:val")?.stringValue
+        if let complexSizeText, complexSizeText != sizeText || props.fontSize == nil {
+            props.complexScriptSize = .value(complexSizeText)
+        } else if complexSizeText == nil, props.fontSize != nil {
+            props.complexScriptSize = .absent
         }
 
         // 字型 — v0.20.0+ (#60): 4-axis preservation. Parse `<w:rFonts>` into
@@ -3772,17 +3843,11 @@ public struct DocxReader {
             "rStyle", "b", "i", "u", "strike", "sz", "szCs",
             "rFonts", "color", "highlight", "vertAlign",
             "noProof", "kern", "lang",
-            // szCs is typed-EMITTED via fontSize (toXML line ~259) even though
-            // not separately extracted; KEEPING in recognized prevents writer
-            // duplicate emission. bCs/iCs/dstrike/eastAsianLayout/etc are NOT
-            // typed-emitted; EXCLUDED from set so rawChildren captures them.
-            "rPrChange"
-            // rPrChange typed-handled via parseRPrChangeFromRunInline at the
-            // run level (DocxReader.swift:1532+). Parser there reads the inner
-            // <w:rPr> via parseRunProperties recursively. Including in this set
-            // prevents rPrChange itself from being captured into rawChildren of
-            // the outer rPr (which would cause double emission via Revision +
-            // raw replay).
+            // bCs/iCs/dstrike/eastAsianLayout/etc are NOT typed-emitted;
+            // EXCLUDED from set so rawChildren captures them. So is
+            // rPrChange: `adoptFormatChange` types the one of a run that
+            // stands directly in a paragraph or a revision wrapper and drops
+            // the raw copy; any other stays raw (che-word-mcp#279).
         ]
         // v1.0 task 6.3 removed rawChildren capture here on the premise that
         // the tree-backed reducer path would keep unknown content alive
@@ -3798,7 +3863,7 @@ public struct DocxReader {
         for child in element.children ?? [] {
             guard let childElement = child as? XMLElement,
                   let localName = childElement.localName,
-                  !recognizedRprChildren.contains(localName) else {
+                  !recognizedRprChildren.contains(localName) || unreadable.contains(localName) else {
                 continue
             }
             collectedRawChildren.append(
@@ -3874,7 +3939,9 @@ public struct DocxReader {
         var table = Self.parseTablePropertiesBlock(from: element)
 
         // 解析表格行
-        for tr in element.elements(forName: "w:tr") {
+        var places: [TablePlace] = []
+        for child in element.children ?? [] {
+            guard let tr = tableElement(child, named: "w:tr", known: TablePlace.knownInTable, places: &places) else { continue }
             let row = try parseTableRow(
                 from: tr,
                 relationships: relationships,
@@ -3884,8 +3951,44 @@ public struct DocxReader {
             )
             table.rows.append(row)
         }
+        if places.count > table.rows.count { table._rowPlaces = places }
+        table.noteGrid(Self.gridColumns(of: element))
 
         return table
+    }
+
+    /// The widths in the `w:tblGrid` of a table; empty when one is missing.
+    @inline(never)
+    private static func gridColumns(of table: XMLElement) -> [Int] {
+        guard let grid = wordChild(table, localName: "tblGrid") else { return [] }
+        let columns = (grid.children ?? []).compactMap { $0 as? XMLElement }.filter { $0.localName == "gridCol" }
+        let widths = columns.compactMap { wordAttributeValue($0, localName: "w").flatMap { Int($0) } }
+        return widths.count == columns.count ? widths : []
+    }
+
+    /// `child` when it is a `name` element. Anything else between the rows of
+    /// a table or the cells of a row (a `w:sdt` around a row or a cell) is kept
+    /// raw in `places` (#45), and the `<w:t>` elements in it still count in the
+    /// whitespace overlay (PsychQuant/ooxml-swift#249). `known` elements are
+    /// read by the caller.
+    @inline(never)
+    private static func tableElement(
+        _ child: XMLNode, named name: String, known: Set<String>, places: inout [TablePlace]
+    ) -> XMLElement? {
+        guard let element = child as? XMLElement else { return nil }
+        if element.name == name {
+            places.append(.item)
+            return element
+        }
+        advanceWhitespaceCounter(forSkipped: element)
+        if let localName = element.localName, !known.contains(localName) {
+            places.append(.raw(rawElement(element)))
+        }
+        return nil
+    }
+
+    private static func rawElement(_ element: XMLElement) -> RawElement {
+        RawElement(name: element.localName ?? "unknown", xml: element.xmlString(options: .nodeCompactEmptyElement))
     }
 
     /// `@inline(never)`: PsychQuant/ooxml-swift#153 R — see the doc comment
@@ -4300,7 +4403,9 @@ public struct DocxReader {
         }
 
         // 解析儲存格
-        for tc in element.elements(forName: "w:tc") {
+        var places: [TablePlace] = []
+        for child in element.children ?? [] {
+            guard let tc = tableElement(child, named: "w:tc", known: TablePlace.knownInRow, places: &places) else { continue }
             let cell = try parseTableCell(
                 from: tc,
                 relationships: relationships,
@@ -4310,6 +4415,7 @@ public struct DocxReader {
             )
             row.cells.append(cell)
         }
+        if places.count > row.cells.count { row._cellPlaces = places }
 
         return row
     }
@@ -4328,13 +4434,13 @@ public struct DocxReader {
         }
 
         // 表頭行
-        if element.elements(forName: "w:tblHeader").first != nil {
-            props.isHeader = true
+        if let flag = element.elements(forName: "w:tblHeader").first {
+            props.isHeader = parseOnOff(flag)
         }
 
         // 禁止分割
-        if element.elements(forName: "w:cantSplit").first != nil {
-            props.cantSplit = true
+        if let flag = element.elements(forName: "w:cantSplit").first {
+            props.cantSplit = parseOnOff(flag)
         }
 
         // che-word-mcp#224(b): 列級水平對齊（未觸及列在存檔後會遺失，因為
@@ -4345,8 +4451,8 @@ public struct DocxReader {
         }
 
         // che-word-mcp#224(b) 附帶修：跟 isHeader/cantSplit 同形狀的缺口
-        if element.elements(forName: "w:hidden").first != nil {
-            props.hidden = true
+        if let flag = element.elements(forName: "w:hidden").first {
+            props.hidden = parseOnOff(flag)
         }
 
         // PsychQuant/ooxml-swift#184: every other `<w:trPr>` child
@@ -4421,19 +4527,13 @@ public struct DocxReader {
                 continue    // read above; holds no text
             default:
                 // Anything else a cell may hold (block-level SDTs, bookmark
-                // markers) has no typed form here and is not recorded (#45).
-                // Its `<w:t>` elements are still counted, as the body- and
-                // paragraph-level raw-skip sites do: the whitespace overlay
+                // markers) has no typed form here; it is kept raw in its place
+                // (#45). Its `<w:t>` elements are still counted, as the body-
+                // and paragraph-level raw-skip sites do: the whitespace overlay
                 // looks text up by an ordinal that runs across the whole
                 // part, so an uncounted skip shifts every lookup after it,
                 // in this cell and in everything that follows the table.
-                // The two-pass read hid this for some shapes — the
-                // paragraphs after a nested table were parsed before it and
-                // could make up the difference by coincidence.
-                //
-                // Not covered here: a `w:sdt` wrapping a whole `w:tr` or
-                // `w:tc` is skipped by `parseTable` / `parseTableRow`
-                // without being counted (#249).
+                blockOrder.append(.raw(Self.rawElement(childElement)))
                 Self.advanceWhitespaceCounter(forSkipped: childElement)
             }
         }
@@ -4443,7 +4543,11 @@ public struct DocxReader {
         // child is a table gets it after the table, where `<w:tc>` needs one.
         if paragraphs.isEmpty {
             Self.appendEmptyCellParagraph(to: &paragraphs)
-            blockOrder.append(.paragraph)
+            let isInRaw = blockOrder.contains { kind in
+                if case .raw(let element) = kind { return element.holdsAParagraph }
+                return false
+            }
+            blockOrder.append(isInRaw ? .addedParagraph : .paragraph)
         }
 
         // The record is assigned LAST: the two setters above it drop any
@@ -4492,6 +4596,16 @@ public struct DocxReader {
 
     static func parseTableCellProperties(from element: XMLElement) -> TableCellProperties {
         var props = TableCellProperties()
+
+        // PsychQuant/che-word-mcp#323: these record tracked changes; without
+        // them a typed rewrite of the table would accept the changes silently.
+        for child in element.children ?? [] {
+            guard let childElement = child as? XMLElement, let name = childElement.localName,
+                  ["cellIns", "cellDel", "cellMerge", "tcPrChange"].contains(name),
+                  isWordprocessingMLElement(childElement) else { continue }
+            props.revisionMarkup.append(
+                RawElement(name: name, xml: childElement.xmlString(options: .nodeCompactEmptyElement)))
+        }
 
         // 寬度
         if let tcW = element.elements(forName: "w:tcW").first {
@@ -4636,8 +4750,9 @@ public struct DocxReader {
     /// not a missing attribute but a whole section block swapped for another
     /// document's.
     ///
-    /// Coverage is deliberately the set `SectionProperties.toXML()` can emit,
-    /// so read and write are symmetric. Both attributes this note used to
+    /// The typed fields cover the set `SectionProperties.toXML()` can emit, so
+    /// read and write are symmetric; the source children are kept next to them
+    /// (`SectionSource`, #307). Both attributes this note used to
     /// list as unexpressible — `<w:docGrid w:type>` and a non-720
     /// `<w:cols w:space>` — are now modelled and round-trip.
     /// PsychQuant/ooxml-swift#191: `ST_OnOff` string-attribute parser (as
@@ -4781,7 +4896,7 @@ public struct DocxReader {
         if let ln = element.elements(forName: "w:lnNumType").first,
            let countBy = intAttr(ln, "w:countBy") {
             let restart = ln.attribute(forName: "w:restart")?.stringValue
-                .flatMap(LineNumberRestart.init(rawValue:)) ?? .continuous
+                .flatMap(LineNumberRestart.init(rawValue:)) ?? .newPage  // the schema default
             props.lineNumbers = LineNumbers(
                 countBy: countBy, start: intAttr(ln, "w:start"), restart: restart)
         }
@@ -4793,7 +4908,7 @@ public struct DocxReader {
         }
 
         // Distinct title page.
-        props.titlePageDistinct = !element.elements(forName: "w:titlePg").isEmpty
+        props.titlePageDistinct = element.elements(forName: "w:titlePg").first.map(parseOnOff) ?? false
 
         // Document grid.
         if let grid = element.elements(forName: "w:docGrid").first,
@@ -4803,6 +4918,42 @@ public struct DocxReader {
                 charSpace: intAttr(grid, "w:charSpace"),
                 type: grid.attribute(forName: "w:type")?.stringValue)
         }
+
+        // PsychQuant/ooxml-swift#307: keep every child as it was, so a later
+        // change to one setting does not drop what the fields above cannot
+        // hold (`footnotePr`, `paperSrc`, `textDirection`, `pgSz w:code`, …).
+        var children: [SectionChild] = []
+        for case let child as XMLElement in element.children ?? [] {
+            guard let qualifiedName = child.name else { continue }
+            let name = qualifiedName.hasPrefix("w:") ? String(qualifiedName.dropFirst(2)) : qualifiedName
+            var referenceType: String?
+            if name == "headerReference" || name == "footerReference" {
+                // Any other value is read as the default reference above.
+                let type = child.attribute(forName: "w:type")?.stringValue
+                referenceType = type == "first" || type == "even" ? type : "default"
+            }
+            children.append(SectionChild(
+                name: name, referenceType: referenceType,
+                xml: child.xmlString(options: .nodeCompactEmptyElement)))
+        }
+        // The root's declarations are written back with the root. One further
+        // down would be lost with its element, and a kept child that uses the
+        // prefix would no longer be well-formed.
+        var bindings: [String: String] = [:]
+        var ancestor: XMLNode? = element
+        while let current = ancestor as? XMLElement, current.parent is XMLElement {
+            for namespace in current.namespaces ?? [] {
+                guard let prefix = namespace.name, !prefix.isEmpty, bindings[prefix] == nil,
+                      children.contains(where: { $0.xml.contains(prefix + ":") }) else { continue }
+                bindings[prefix] = namespace.stringValue ?? ""
+            }
+            ancestor = current.parent
+        }
+        let namespaceAttributes = bindings.keys.sorted().map { prefix in
+            " xmlns:\(prefix)=\"\(escapeXMLAttribute(bindings[prefix] ?? ""))\""
+        }.joined()
+        props.source = SectionSource(
+            children: children, typedAtRead: props.typedChildren(), namespaceAttributes: namespaceAttributes)
 
         return props
     }
@@ -5441,26 +5592,19 @@ public struct DocxReader {
 
     // MARK: - XML hardening (PsychQuant/ooxml-swift#7)
 
-    /// XML 1.0 NameChar whitelist for root-level attribute names. Conservative
-    /// subset: leading must be letter / `_` / `:`, body may add digits / `.` / `-`.
-    /// Throws `XMLHardeningError.invalidAttributeName` (D4 / F12).
-    internal static let attrNameRegex: NSRegularExpression = {
-        // swiftlint:disable:next force_try
-        try! NSRegularExpression(pattern: #"^[A-Za-z_:][A-Za-z0-9._:-]*$"#)
-    }()
-
     /// Per-attribute-value byte cap (D5 / F14). 64 KiB — ~1000× the largest
     /// legitimate `mc:Ignorable` / `xmlns:*` value observed in real docs.
     /// Truncation is unsafe (would break namespace declarations), so the
     /// helper throws instead of silently shortening.
     internal static let attrValueByteCap: Int = 65_536
 
-    /// Validate a root-level attribute name. Throws on violation; returns
-    /// silently otherwise. Shared between reader-side (`splitAttributes`) and
-    /// writer-side (`DocxWriter.renderDocumentRootOpenTag`).
+    /// Validate a root-level attribute name against the XML 1.0 `Name`
+    /// production, by the rule `XmlTreeReader` reads names with (#126). Throws
+    /// `XMLHardeningError.invalidAttributeName` on violation (D4 / F12).
+    /// Shared between reader-side (`splitAttributes`) and writer-side
+    /// (`DocxWriter.renderDocumentRootOpenTag`).
     internal static func validateAttrName(_ name: String, context: String) throws {
-        let range = NSRange(name.startIndex..., in: name)
-        if attrNameRegex.firstMatch(in: name, range: range) == nil {
+        guard isXMLName(name) else {
             throw XMLHardeningError.invalidAttributeName(name: name, context: context)
         }
     }
@@ -5526,7 +5670,7 @@ public struct DocxReader {
             let value = String(s[valueStart..<i])
             i = s.index(after: i)
             if !name.isEmpty {
-                // F12 — reject names that fail the XML 1.0 NameChar regex
+                // F12 — reject names that fail the XML 1.0 Name rule
                 // before they can transit into `documentRootAttributes` /
                 // `headerN.xml` root attrs etc.
                 try validateAttrName(name, context: "split-attributes")

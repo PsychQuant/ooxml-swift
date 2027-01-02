@@ -208,7 +208,7 @@ final class OMMLParserTests: XCTestCase {
 
     /// The outer slot itself holds an empty slot of the same name.
     func testSlotHoldingAnEmptySlotOfTheSameName() {
-        let sumOverY = "<m:nary><m:sub/><m:sup/><m:e>\(mathRun("y"))</m:e></m:nary>"
+        let sumOverY = "<m:nary><m:naryPr><m:chr m:val=\"∑\"/></m:naryPr><m:sub/><m:sup/><m:e>\(mathRun("y"))</m:e></m:nary>"
         assertVisibleText(
             "<m:oMath><m:sSub><m:e>\(mathRun("x"))</m:e><m:sub>\(sumOverY)</m:sub></m:sSub>\(mathRun("z"))</m:oMath>", "x∑yz")
     }
@@ -238,5 +238,55 @@ final class OMMLParserTests: XCTestCase {
         let xml = "<m:oMath></m:oMath>"
         let parsed = OMMLParser.parse(xml: xml)
         XCTAssertEqual(parsed.count, 0)
+    }
+
+    // MARK: - Combining marks and attributes (#299)
+
+    func testAccentCharactersAreRead() throws {
+        for accent in ["\u{0302}", "\u{0303}", "\u{20D7}", "^"] {
+            let source = MathAccent(base: [MathRun(text: "x")], accentChar: accent)
+            let parsed = try XCTUnwrap(OMMLParser.parse(xml: source.toOMML()).first as? MathAccent)
+            XCTAssertEqual(Array(parsed.accentChar.unicodeScalars), Array(accent.unicodeScalars))
+            XCTAssertEqual(parsed.toOMML(), source.toOMML())
+        }
+    }
+
+    func testMathTextMayStartWithACombiningMarkOrASpace() throws {
+        for text in ["\u{0302}x", " mod ", "a\u{0338}", "\u{200D}"] {
+            let source = MathRun(text: text)
+            let parsed = try XCTUnwrap(OMMLParser.parse(xml: source.toOMML()).first as? MathRun)
+            XCTAssertEqual(Array(parsed.text.unicodeScalars), Array(text.unicodeScalars))
+            XCTAssertEqual(parsed.toOMML(), source.toOMML())
+        }
+        let two = "<m:r><m:t xml:space=\"preserve\">a </m:t><m:t>&lt;b</m:t></m:r>"
+        XCTAssertEqual((OMMLParser.parse(xml: two).first as? MathRun)?.text, "a <b")
+    }
+
+    func testNestedFieldIsEscaped() throws {
+        let field = NestedField(outerInstruction: "IF 1 < 2 { & \"a\"", innerFields: [], cachedResult: "<&>")
+        let xml = "<w:p xmlns:w=\"w\">\(field.toNestedXML())</w:p>"
+        let root = try XmlTreeReader.parse(Data(xml.utf8)).root
+        let text = root.children.flatMap(\.children).flatMap(\.children).map(\.textContent)
+        XCTAssertEqual(text, [" IF 1 < 2 ", " & \"a\"", "<&>"])
+    }
+
+    /// Word leaves `m:chr` out for a circumflex and for an integral.
+    func testAnAccentAndAnNaryWithoutACharacterHaveTheirDefault() throws {
+        let inner = "<m:acc><m:accPr><m:chr m:val=\"\u{0303}\"/></m:accPr><m:e><m:r><m:t>x</m:t></m:r></m:e></m:acc>"
+        let accent = "<m:acc><m:accPr><m:ctrlPr/></m:accPr><m:e>\(inner)</m:e></m:acc>"
+        let outer = try XCTUnwrap(OMMLParser.parse(xml: accent).first as? MathAccent)
+        XCTAssertEqual(Array(outer.accentChar.unicodeScalars), ["\u{0302}"])
+        XCTAssertEqual(Array(try XCTUnwrap(outer.base.first as? MathAccent).accentChar.unicodeScalars), ["\u{0303}"])
+        let sum = "<m:nary><m:naryPr><m:chr m:val=\"∑\"/></m:naryPr><m:e><m:r><m:t>x</m:t></m:r></m:e></m:nary>"
+        let nary = try XCTUnwrap(OMMLParser.parse(xml: "<m:nary><m:naryPr/><m:e>\(sum)</m:e></m:nary>").first as? MathNary)
+        XCTAssertEqual(nary.op, .integral)
+        XCTAssertEqual((nary.base.first as? MathNary)?.op, .sum)
+    }
+
+    func testCharacterReferencesInMathAreRead() throws {
+        let xml = "<m:acc><m:accPr><m:chr m:val=\"&#x302;\"/></m:accPr><m:e><m:r><m:t>a&#160;&quot;&amp;lt;</m:t></m:r></m:e></m:acc>"
+        let accent = try XCTUnwrap(OMMLParser.parse(xml: xml).first as? MathAccent)
+        XCTAssertEqual(Array(accent.accentChar.unicodeScalars), ["\u{0302}"])
+        XCTAssertEqual((accent.base.first as? MathRun)?.text, "a\u{A0}\"&lt;")
     }
 }

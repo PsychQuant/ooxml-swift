@@ -2,9 +2,9 @@ import XCTest
 import ZIPFoundation
 @testable import OOXMLSwift
 
-/// #106 — `resyncBodyFromDocumentTree()` rebuilds `body.children` from the XML
-/// tree but only re-types `<w:p>` and `<w:tbl>`. Everything else hits
-/// `default: continue` and vanishes from the typed view.
+/// #106 — `resyncBodyFromDocumentTree()` rebuilt `body.children` from the XML
+/// tree but only re-typed `<w:p>` and `<w:tbl>`. Everything else hit
+/// `default: continue` and vanished from the typed view.
 ///
 /// The XML bytes are never lost — they stay in `xmlTrees` — so any test that
 /// checks byte fidelity passes while the defect is present. What is lost is the
@@ -110,7 +110,7 @@ final class BodyLevelSiblingResyncTests: XCTestCase {
         let url = try bodyLevelSiblingDocx()
         defer { try? FileManager.default.removeItem(at: url) }
 
-        let doc = try DocxReader.read(from: url, wireTreeBackedViews: true)
+        let doc = try readAutoClosing(from: url, wireTreeBackedViews: true)
         XCTAssertEqual(kinds(doc), ["p", "bookmarkMarker", "bookmarkMarker", "p"],
                        "the reader SHALL surface body-level bookmark markers as typed body children")
     }
@@ -125,7 +125,7 @@ final class BodyLevelSiblingResyncTests: XCTestCase {
         let url = try bodyLevelSiblingDocx()
         defer { try? FileManager.default.removeItem(at: url) }
 
-        var doc = try DocxReader.read(from: url, wireTreeBackedViews: true)
+        var doc = try readAutoClosing(from: url, wireTreeBackedViews: true)
         let before = kinds(doc)
         XCTAssertEqual(before, ["p", "bookmarkMarker", "bookmarkMarker", "p"],
                        "precondition: the markers are present before the setter runs")
@@ -145,7 +145,7 @@ final class BodyLevelSiblingResyncTests: XCTestCase {
         let url = try bodyLevelSiblingDocx()
         defer { try? FileManager.default.removeItem(at: url) }
 
-        var doc = try DocxReader.read(from: url, wireTreeBackedViews: true)
+        var doc = try readAutoClosing(from: url, wireTreeBackedViews: true)
         let id = try XCTUnwrap(firstAddressableParagraph(doc))
         try doc.setParagraphText(id: id, "probe text")
 
@@ -160,30 +160,19 @@ final class BodyLevelSiblingResyncTests: XCTestCase {
         XCTAssertTrue(xml.contains("bodyLevelMark"), "including its name")
     }
 
-    /// The part of #106 that is NOT fixed: body children with no typed
-    /// representation (vendor extensions, `<w:sdt>`, other EG_BlockLevelElts)
-    /// still disappear, because re-typing them needs a single `XmlNode`
-    /// serialized back to XML — and `XmlTreeWriter.emitElement` is private and
-    /// wants `sourceBytes`/`dirtyMap`. The reader can do it (it holds a
-    /// Foundation `XMLElement` and calls `.xmlString`); resync cannot.
-    ///
-    /// Written as an expected failure rather than an assertion of the broken
-    /// behaviour: it states the contract we want, stays quiet while the gap is
-    /// open, and fails loudly the moment someone closes it — so #106 cannot be
-    /// marked done on the strength of the bookmark half alone.
+    /// Body children with no typed representation (vendor extensions, range
+    /// markers, other EG_BlockLevelElts) stay as raw elements.
     func testUnknownBodyLevelElementSurvivesTypedSetter() throws {
         let url = try bodyLevelSiblingDocx(
             extraBodyXML: "<w:moveFromRangeStart w:id=\"7\" w:name=\"mv\"/>")
         defer { try? FileManager.default.removeItem(at: url) }
 
-        var doc = try DocxReader.read(from: url, wireTreeBackedViews: true)
+        var doc = try readAutoClosing(from: url, wireTreeBackedViews: true)
         let before = kinds(doc)
         let id = try XCTUnwrap(firstAddressableParagraph(doc))
         try doc.setParagraphText(id: id, "probe text")
 
-        XCTExpectFailure("#106 residue: needs node-level XML serialization before resync can re-type this") {
-            XCTAssertEqual(kinds(doc), before,
-                           "resync SHALL preserve body children it has no typed case for")
-        }
+        XCTAssertEqual(kinds(doc), before,
+                       "resync SHALL preserve body children it has no typed case for")
     }
 }

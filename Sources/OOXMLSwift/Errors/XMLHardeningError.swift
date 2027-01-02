@@ -41,7 +41,7 @@ public enum XMLHardeningError: Error, LocalizedError, Equatable {
             return "DTD declarations are not permitted in OOXML input (part: \(part))."
         case let .invalidAttributeName(name, context):
             // R2 (PsychQuant/ooxml-swift#150): `name` is attacker-controlled
-            // and unbounded — the NameChar regex this rejects on has no
+            // and unbounded — the XML Name rule this rejects on has no
             // length limit, and neither `splitAttributes`'s "read until `=`"
             // loop nor `Foundation.XMLParser`'s own attribute dictionary
             // (the production path via `parseContainerRootAttributes`) caps

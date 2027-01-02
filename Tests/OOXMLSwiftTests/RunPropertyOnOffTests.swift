@@ -251,7 +251,8 @@ final class RunPropertyOnOffTests: XCTestCase {
 
     func testUnmodeledUnderlineStyleStaysUnspecified() throws {
         // wavyDouble is legal ST_Underline but has no UnderlineType case. It
-        // must not become an explicit w:val="none" on the next typed write.
+        // must not become an explicit w:val="none" on the next typed write; the
+        // element is kept as it was read (PsychQuant/che-word-mcp#277).
         let xml = try XMLDocument(xmlString: #"""
         <w:r xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
           <w:rPr><w:u w:val="wavyDouble"/></w:rPr>
@@ -264,7 +265,11 @@ final class RunPropertyOnOffTests: XCTestCase {
         )
 
         XCTAssertNil(run.properties.specifiedUnderlineRawValue)
-        XCTAssertFalse(run.toXML().contains("<w:u "), "Got: \(run.toXML())")
+        XCTAssertTrue(run.toXML().contains(#"<w:u w:val="wavyDouble"/>"#), "Got: \(run.toXML())")
+
+        var underlined = run
+        underlined.properties.underline = .single
+        XCTAssertTrue(underlined.toXML().contains(#"<w:rPr><w:u w:val="single"/></w:rPr>"#), "Got: \(underlined.toXML())")
     }
 
     func testExplicitUnderlineNoneStaysExplicit() throws {

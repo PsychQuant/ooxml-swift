@@ -326,4 +326,74 @@ final class ScriptPipelineExecuteTests: XCTestCase {
                           "parse failure must surface as TranscodeError, got \(type(of: error))")
         }
     }
+
+    // MARK: - File-system failures (#108)
+
+    /// Runs a good script and returns the error's text, which must be a
+    /// `ScriptPipelineError` and must not name the staging file.
+    private func pipelineFailure(
+        output: String, script: URL? = nil, reference: String? = nil, overwrite: Bool = false, line: UInt = #line
+    ) throws -> ScriptPipelineError? {
+        let dir = try tempDir()
+        let good = dir.appendingPathComponent("doc.mdocx.swift")
+        try writeScript(from: log(text: "第一段", paraId: "P1"), to: good)
+        var failure: ScriptPipelineError?
+        XCTAssertThrowsError(try scriptPipelineExecute(
+            scriptPath: (script ?? good).path, outputPath: output, verifyAgainst: reference, overwrite: overwrite), line: line) { error in
+            failure = error as? ScriptPipelineError
+            XCTAssertNotNil(failure, "\(error)", line: line)
+            XCTAssertFalse(error.localizedDescription.contains("staging"), error.localizedDescription, line: line)
+        }
+        return failure
+    }
+
+    func testMissingOutputFolderIsNamed() throws {
+        let folder = try tempDir().appendingPathComponent("nope/deeper")
+        let failure = try pipelineFailure(output: folder.appendingPathComponent("out.docx").path)
+        guard case .outputDirectoryMissing(folder.path)? = failure else { return XCTFail("\(String(describing: failure))") }
+        XCTAssertEqual(failure?.errorDescription, "輸出資料夾不存在: \(folder.path)")
+    }
+
+    func testReadOnlyOutputFolderIsNamed() throws {
+        let folder = try tempDir()
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+        try XCTSkipIf(FileManager.default.isWritableFile(atPath: folder.path), "permissions do not bind this user")
+        let failure = try pipelineFailure(output: folder.appendingPathComponent("out.docx").path)
+        guard case .outputDirectoryNotWritable(folder.path)? = failure else { return XCTFail("\(String(describing: failure))") }
+    }
+
+    func testOutputNameOverTheFileSystemLimitIsNamed() throws {
+        let output = try tempDir().appendingPathComponent(String(repeating: "a", count: 300) + ".docx").path
+        let failure = try pipelineFailure(output: output)
+        guard case .outputNameTooLong(output)? = failure else { return XCTFail("\(String(describing: failure))") }
+    }
+
+    /// 250 characters fit in a name; the staging name used to add 52 more.
+    func testTheLongestOutputNameTheFileSystemAcceptsWorks() throws {
+        let dir = try tempDir()
+        let script = dir.appendingPathComponent("doc.mdocx.swift")
+        try writeScript(from: log(text: "第一段", paraId: "P1"), to: script)
+        let output = dir.appendingPathComponent(String(repeating: "a", count: 245) + ".docx").path
+        for overwrite in [false, true] {
+            let result = try scriptPipelineExecute(scriptPath: script.path, outputPath: output, overwrite: overwrite)
+            XCTAssertEqual(result.written, output)
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path).count, 2, "no staging file stays behind")
+    }
+
+    func testUnreadableInputsAreNamed() throws {
+        let dir = try tempDir()
+        let notText = dir.appendingPathComponent("bad.mdocx.swift")
+        try Data([0xFF, 0xFE, 0x00, 0xD8]).write(to: notText)
+        let output = dir.appendingPathComponent("out.docx").path
+        let script = try pipelineFailure(output: output, script: notText)
+        guard case .inputUnreadable(notText.path, _)? = script else { return XCTFail("\(String(describing: script))") }
+
+        let notZip = dir.appendingPathComponent("reference.docx")
+        try Data("not a package".utf8).write(to: notZip)
+        let reference = try pipelineFailure(output: output, reference: notZip.path)
+        guard case .inputUnreadable(notZip.path, _)? = reference else { return XCTFail("\(String(describing: reference))") }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: output))
+    }
 }

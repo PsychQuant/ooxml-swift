@@ -15,7 +15,9 @@
 //   3. source  — "swift" or "word"
 //   4. op_type — case discriminator string (e.g., "setText", "insertParagraphAfter")
 //   5. op-specific fields in case associated-value declaration order
-//   6. (unknown ops only) payload object keys sorted lexicographically
+//   6. (unknown ops only) payload object keys sorted lexicographically; a
+//      payload that is no object or uses a key of 1-4 is written whole as
+//      "$payload"
 //
 // Auto-synth Codable cannot apply because `Operation`'s associated-value cases
 // require manual encode/decode dispatch on the op_type discriminator. Custom
@@ -57,7 +59,8 @@ extension OperationLog {
     public static func decodeJSONL(_ data: Data) throws -> OperationLog {
         var log = OperationLog()
         let lines = data.split(separator: 0x0A, omittingEmptySubsequences: true)
-        for (index, lineSlice) in lines.enumerated() {
+        // In a file with CR LF line ends an empty line still holds the CR.
+        for (index, lineSlice) in lines.enumerated() where lineSlice.contains(where: { ![0x0D, 0x20, 0x09].contains($0) }) {
             let lineData = Data(lineSlice)
             let entry = try JSONLLineCoder.decodeLine(data: lineData, lineIndex: index)
             log.appendEntry(entry)
@@ -85,6 +88,12 @@ extension OperationLog {
 /// `encodeJSONL` / `decodeJSONL`.
 internal enum JSONLLineCoder {
 
+    /// The required fields of a line.
+    private static let reservedKeys: Set<String> = ["op_id", "ts", "source", "op_type"]
+    /// Holds the whole payload of an `.unknown` operation whose own keys
+    /// cannot stand beside the required fields.
+    private static let payloadKey = "$payload"
+
     static func encodeLine(entry: LogEntry) -> Data {
         var fields: [(key: String, value: String)] = []
 
@@ -103,9 +112,8 @@ internal enum JSONLLineCoder {
         var line = Data("{".utf8)
         for (i, field) in fields.enumerated() {
             if i > 0 { line.append(0x2C) } // ,
-            line.append(0x22) // "
-            line.append(Data(field.key.utf8))
-            line.append(0x22) // "
+            // The keys of an `.unknown` payload are data, like the values.
+            line.append(Data(jsonKey(field.key).utf8))
             line.append(0x3A) // :
             line.append(Data(field.value.utf8))
         }
@@ -325,9 +333,11 @@ internal enum JSONLLineCoder {
         case .unknown(let opType, let payload):
             // Merge payload keys sorted lexicographically. Required fields
             // (op_id, ts, source, op_type) are already emitted upstream — the
-            // unknown payload is everything else.
-            guard case .object(let dict) = payload else {
-                return (opType, [])
+            // unknown payload is everything else. One that would repeat
+            // their keys, or has none, goes under a key of its own (#298).
+            guard case .object(let dict) = payload,
+                  dict.keys.allSatisfy({ !reservedKeys.contains($0) && $0 != payloadKey }) else {
+                return (opType, [(payloadKey, encodeJSONValue(payload))])
             }
             let sortedKeys = dict.keys.sorted()
             let fields = sortedKeys.map { key -> (key: String, value: String) in
@@ -490,16 +500,26 @@ internal enum JSONLLineCoder {
             // the four required fields) byte-equal in a JSONValue object.
             var payloadDict: [String: JSONValue] = [:]
             for (key, value) in fullObject {
-                if key == "op_id" || key == "ts" || key == "source" || key == "op_type" {
-                    continue
-                }
+                if reservedKeys.contains(key) { continue }
                 payloadDict[key] = jsonValueFromAny(value)
+            }
+            if payloadDict.count == 1, let payload = payloadDict[payloadKey] {
+                return .unknown(opType: opType, payload: payload)
             }
             return .unknown(opType: opType, payload: .object(payloadDict))
         }
     }
 
     // MARK: Helpers
+
+    /// `s` as an object key. The keys of the known operations need no
+    /// escaping and skip the encoder.
+    static func jsonKey(_ s: String) -> String {
+        let plain = s.utf8.allSatisfy {
+            (0x61...0x7A).contains($0) || (0x41...0x5A).contains($0) || (0x30...0x39).contains($0) || $0 == 0x5F
+        }
+        return plain ? "\"\(s)\"" : jsonString(s)
+    }
 
     /// JSON-encodes a String (escapes quotes, backslashes, control chars).
     static func jsonString(_ s: String) -> String {

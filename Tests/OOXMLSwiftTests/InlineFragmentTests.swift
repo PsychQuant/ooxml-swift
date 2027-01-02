@@ -472,7 +472,9 @@ final class InlineFragmentTests: XCTestCase {
         let first = try paragraph("<w:r><w:t>a</w:t><w:br/><w:t>bc</w:t></w:r>")
         let second = try paragraph("<w:r><w:t>ab</w:t><w:br/><w:t>c</w:t></w:r>")
         XCTAssertEqual(first, second)
-        XCTAssertEqual(first.toXML(), second.toXML())
+        // Each is written in its own order (PsychQuant/che-word-mcp#297).
+        XCTAssertEqual(first.toXML(), "<w:p><w:r><w:t>a</w:t><w:br/><w:t>bc</w:t></w:r></w:p>")
+        XCTAssertEqual(second.toXML(), "<w:p><w:r><w:t>ab</w:t><w:br/><w:t>c</w:t></w:r></w:p>")
     }
 
     func testFragmentsDoNotChangeWhatIsWritten() throws {

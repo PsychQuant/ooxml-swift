@@ -11,6 +11,34 @@ import Foundation
 // Return value: dictionary mapping SEQ identifier to final counter value.
 // Callers learn which identifiers were updated.
 
+/// A SEQ field that `WordDocument.updateAllFields` could not give its number:
+/// the document still shows the old one (#56).
+public struct StaleFieldResult: Equatable, Sendable {
+    /// The name of the sequence, such as `Figure`.
+    public let identifier: String
+    /// The instruction of the field, such as `SEQ Figure \\* ARABIC`.
+    public let instruction: String
+    /// Whether the field was counted. One in XML the library keeps without
+    /// reading it is not, so the numbers after it are too low.
+    public let isCounted: Bool
+    /// What happened, for a log or a person.
+    public let message: String
+
+    fileprivate init(_ field: ParsedField, in place: String) {
+        if case .sequence(let sequence) = field.field { identifier = sequence.identifier } else { identifier = "" }
+        instruction = field.instrText
+        isCounted = true
+        message = "the number of a SEQ field could not be written into \(place) and may be stale (\(field.instrText))"
+    }
+
+    fileprivate init(uncounted identifier: String, _ instruction: String) {
+        self.identifier = identifier
+        self.instruction = instruction
+        isCounted = false
+        message = "a SEQ field is in content that is kept as it was read, so it is neither counted nor renumbered (\(instruction))"
+    }
+}
+
 extension WordDocument {
 
     /// Recompute SEQ field cached results across the entire document.
@@ -45,13 +73,24 @@ extension WordDocument {
     /// holds in each mode, how heading resets behave in containers) are written
     /// up in `references/updateAllFields-isolation.md` (#47).
     ///
-    /// **Paragraph-level containers (#26)**: only SEQ fields whose runs are
-    /// direct children of their paragraph are counted and rewritten. A SEQ
-    /// inside a hyperlink, a `fldSimple`, an AlternateContent fallback or an
-    /// inline content control is reported by `FieldParser.parse(paragraph:)`
-    /// (with its `location`) but is left as it is here.
+    /// **Paragraph-level containers (#26)**: a SEQ inside a hyperlink, a
+    /// `fldSimple`, an AlternateContent fallback or an inline content control
+    /// is counted in document order and rewritten like one whose runs are
+    /// direct children of the paragraph. An AlternateContent counts once; its
+    /// choices get the same numbers when they hold the same fields. Not
+    /// covered: a `fldSimple` inside a hyperlink or a content control; it is
+    /// reported to `onStaleResult`.
+    ///
+    /// **A result that could not be written (#56)**: the document keeps the old
+    /// text. `onStaleResult` is called for each such field; without it a warning
+    /// goes to standard error.
     @discardableResult
-    public mutating func updateAllFields(isolatePerContainer: Bool = false) -> [String: Int] {
+    public mutating func updateAllFields(
+        isolatePerContainer: Bool = false, onStaleResult: ((StaleFieldResult) -> Void)? = nil
+    ) -> [String: Int] {
+        let report = onStaleResult ?? { stale in
+            FileHandle.standardError.write(Data("Warning: updateAllFields: \(stale.message)\n".utf8))
+        }
         var counters: [String: Int] = [:]
         // heading-reset state: for each level N (1-9), how many times we've
         // seen a heading at that level. When a SEQ with resetLevel=N is
@@ -81,7 +120,8 @@ extension WordDocument {
                 counters: &counters,
                 lastResetHeadingCount: &lastResetHeadingCount,
                 currentHeadingCount: &currentHeadingCount,
-                isTopLevel: true
+                isTopLevel: true,
+                report: report
             ) {
                 bodyDirty = true
             }
@@ -131,7 +171,8 @@ extension WordDocument {
                     counters: &headerCounters,
                     lastResetHeadingCount: &headerLastReset,
                     currentHeadingCount: &containerHeadingCount,
-                    isTopLevel: false
+                    isTopLevel: false,
+                    report: report
                 ) {
                     headerDirty = true
                 }
@@ -158,7 +199,8 @@ extension WordDocument {
                     counters: &footerCounters,
                     lastResetHeadingCount: &footerLastReset,
                     currentHeadingCount: &containerHeadingCount,
-                    isTopLevel: false
+                    isTopLevel: false,
+                    report: report
                 ) {
                     footerDirty = true
                 }
@@ -188,7 +230,8 @@ extension WordDocument {
                     counters: &footnotesCounters,
                     lastResetHeadingCount: &footnotesLastReset,
                     currentHeadingCount: &footnotesContainerHeadingCount,
-                    isTopLevel: false
+                    isTopLevel: false,
+                    report: report
                 ) {
                     footnotesDirty = true
                 }
@@ -214,7 +257,8 @@ extension WordDocument {
                     counters: &endnotesCounters,
                     lastResetHeadingCount: &endnotesLastReset,
                     currentHeadingCount: &endnotesContainerHeadingCount,
-                    isTopLevel: false
+                    isTopLevel: false,
+                    report: report
                 ) {
                     endnotesDirty = true
                 }
@@ -259,7 +303,8 @@ extension WordDocument {
         counters: inout [String: Int],
         lastResetHeadingCount: inout [String: Int],
         currentHeadingCount: inout [Int: Int],
-        isTopLevel: Bool
+        isTopLevel: Bool,
+        report: (StaleFieldResult) -> Void
     ) -> Bool {
         var anyDirty = false
         switch child {
@@ -270,11 +315,12 @@ extension WordDocument {
             if processParagraph(&para,
                                 counters: &counters,
                                 lastResetHeadingCount: &lastResetHeadingCount,
-                                currentHeadingCount: currentHeadingCount) {
+                                currentHeadingCount: currentHeadingCount, report: report) {
                 anyDirty = true
             }
             child = .paragraph(para)
         case .table(var table):
+            reportUncounted(in: table.ownRawBlocks, report: report)
             // Walk every cell paragraph + nested tables. All marked
             // non-top-level so heading-count is unaffected.
             for r in 0..<table.rows.count {
@@ -284,7 +330,7 @@ extension WordDocument {
                         if processParagraph(&para,
                                             counters: &counters,
                                             lastResetHeadingCount: &lastResetHeadingCount,
-                                            currentHeadingCount: currentHeadingCount) {
+                                            currentHeadingCount: currentHeadingCount, report: report) {
                             anyDirty = true
                         }
                         table.rows[r].cells[c].paragraphs[p] = para
@@ -296,7 +342,8 @@ extension WordDocument {
                             counters: &counters,
                             lastResetHeadingCount: &lastResetHeadingCount,
                             currentHeadingCount: &currentHeadingCount,
-                            isTopLevel: false
+                            isTopLevel: false,
+                            report: report
                         ) {
                             anyDirty = true
                         }
@@ -314,16 +361,44 @@ extension WordDocument {
                     counters: &counters,
                     lastResetHeadingCount: &lastResetHeadingCount,
                     currentHeadingCount: &currentHeadingCount,
-                    isTopLevel: false
+                    isTopLevel: false,
+                    report: report
                 ) {
                     anyDirty = true
                 }
             }
             child = .contentControl(cc, children: children)
-        case .bookmarkMarker, .rawBlockElement:
+        case .rawBlockElement(let element):
+            reportUncounted(in: [element], report: report)
+        case .bookmarkMarker:
             break
         }
         return anyDirty
+    }
+
+    private func reportUncounted(in elements: [RawElement], report: (StaleFieldResult) -> Void) {
+        for element in elements {
+            for field in FieldParser.sequences(inXML: element.xml) {
+                report(StaleFieldResult(uncounted: field.identifier, field.instrText))
+            }
+        }
+    }
+
+    /// The SEQ fields of a paragraph that `FieldParser.parse(paragraph:)` does
+    /// not give: in children kept raw (a tracked insertion around a field), and
+    /// simple fields in a hyperlink or a content control.
+    private func reportUncounted(in para: Paragraph, report: (StaleFieldResult) -> Void) {
+        var found: [(identifier: String, instrText: String)] = []
+        for child in para.unrecognizedChildren { found += FieldParser.sequences(inXML: child.rawXML) }
+        for hyperlink in para.hyperlinks {
+            for case .rawXML(let xml) in hyperlink.children { found += FieldParser.sequences(inXML: xml) }
+        }
+        func search(_ control: ContentControl) {
+            found += FieldParser.sequences(inXML: control.content, simpleOnly: true)
+            control.children.forEach(search)
+        }
+        para.contentControls.forEach(search)
+        for field in found { report(StaleFieldResult(uncounted: field.identifier, field.instrText)) }
     }
 
     /// Process one paragraph: find SEQ fields, increment counters (with reset
@@ -337,19 +412,20 @@ extension WordDocument {
         _ para: inout Paragraph,
         counters: inout [String: Int],
         lastResetHeadingCount: inout [String: Int],
-        currentHeadingCount: [Int: Int]
+        currentHeadingCount: [Int: Int],
+        report: (StaleFieldResult) -> Void
     ) -> Bool {
+        reportUncounted(in: para, report: report)
         let fields = FieldParser.parse(paragraph: para)
         guard !fields.isEmpty else { return false }
 
         var rewroteSomething = false
-        for field in fields {
-            // PsychQuant/ooxml-swift#26: `FieldParser` also reports fields
-            // inside hyperlinks, `fldSimple`, AlternateContent fallbacks and
-            // inline content controls. Their run indices are relative to the
-            // container, not to `para.runs`, so the rewrite below must not see
-            // them. They are neither counted nor rewritten here, as before.
-            guard field.location == .paragraphRun else { continue }
+        // Inline content controls and AlternateContent hold XML: their new
+        // results are collected here, keyed by the place of the field among
+        // those reported for the same container, and written at the end.
+        var controlResults: [Int: [Int: String]] = [:]
+        var alternateResults: [Int: [Int: String]] = [:]
+        for (position, field) in fields.enumerated() {
             guard case .sequence(let seq) = field.field else { continue }
             let id = seq.identifier
 
@@ -368,85 +444,196 @@ extension WordDocument {
             counters[id, default: 0] += 1
             let newValue = counters[id]!
 
-            // Rewrite cachedResult run.
-            //
-            // Two forms (PsychQuant/che-word-mcp#271):
-            //
-            // 1. Baked form (v2.0.0 convention): `cachedResultRunIdx` points to
-            //    the SAME run that holds all 5 `<w:fldChar>` elements in its
-            //    `rawXML`. Use the regex-based `rewriteCachedResult` to splice
-            //    the new value into the embedded `<w:t>...</w:t>` between
-            //    `separate` and `end`. See `isBakedFormCachedRun(_:)` for the
-            //    discriminator invariant pinned by tests (#33).
-            //
-            // 2. Canonical 5-run form (post-roundtrip / native Word):
-            //    `cachedResultRunIdx` points to a DEDICATED run whose only
-            //    content is the cached value. After DocxReader, that run has
-            //    `rawXML == nil` and the value lives in `Run.text` (`<w:t>`
-            //    is in `recognizedRunChildren` at DocxReader.swift:1985 so it
-            //    isn't captured as raw). For native-emitted XML constructed by
-            //    hand, it may have `rawXML == "<w:t>1</w:t>"`. Either way, we
-            //    update `Run.text` directly — no regex needed.
-            if let idx = field.cachedResultRunIdx, idx < para.runs.count {
-                let cachedRun = para.runs[idx]
-                let isBakedForm = isBakedFormCachedRun(cachedRun)
-
-                if isBakedForm {
-                    let oldXML = cachedRun.rawXML ?? ""
-                    let (newXML, didMatch) = rewriteCachedResult(oldXML, newValue: "\(newValue)", matchingInstrText: field.instrText)
-                    if newXML != oldXML {
-                        para.runs[idx].rawXML = newXML
-                        rewroteSomething = true
-                    } else if !didMatch {
-                        // v0.13.5+ (#54 sub-finding #5): regex schema drift detection.
-                        // FieldParser saw a SEQ with a cached-result run, but our
-                        // rewrite regex couldn't locate the cached <w:t>...</w:t>
-                        // block. The cached value may now be stale.
-                        FileHandle.standardError.write(
-                            Data("Warning: updateAllFields could not rewrite cached value for SEQ '\(id)' (instrText: '\(field.instrText)'). Cached value may be stale; potential XML schema drift. (#54)\n".utf8)
-                        )
-                    }
-                } else {
-                    // Canonical 5-run form: dedicated cached-value run.
-                    //
-                    // The cached run can take two shapes:
-                    //
-                    // (a) Post-DocxReader: `rawXML == nil`, value lives in
-                    //     `Run.text`. Updating `text` round-trips because
-                    //     `Run.toXML()` falls through to the typed-text path.
-                    //
-                    // (b) Hand-built / native-Word emit / upstream tools:
-                    //     `rawXML == "<w:rPr>...</w:rPr><w:t>1</w:t>"` (or
-                    //     just `<w:t>1</w:t>`). `Run.toXML()` short-circuits
-                    //     on non-nil rawXML (Run.swift:246-248) — mutating
-                    //     `Run.text` alone would silently no-op the rewrite.
-                    //
-                    // Strategy: splice the new value into the embedded `<w:t>`
-                    // when rawXML is non-nil, AND keep `Run.text` in sync so
-                    // both surfaces report the new value consistently. This
-                    // matches the v0.21.10 #104 follow-up gap surfaced by
-                    // 6-AI verify — see ooxml-swift#209 (closed) and the
-                    // verify report at che-word-mcp#271.
-                    let newText = "\(newValue)"
-                    var rewrote = false
-                    if let rawXML = cachedRun.rawXML {
-                        let (newXML, didMatch) = rewriteCanonicalCachedText(rawXML, newValue: newText)
-                        if didMatch && newXML != rawXML {
-                            para.runs[idx].rawXML = newXML
-                            rewrote = true
+            let newText = seq.format.text(for: newValue)
+            switch field.location {
+            case .paragraphRun:
+                var runs = para.runs
+                if rewriteResult(of: field, in: &runs, to: newText, report: report) {
+                    para.runs = runs
+                    rewroteSomething = true
+                }
+            case .hyperlinkRun(let index):
+                var hyperlink = para.hyperlinks[index]
+                let typedRuns = hyperlink.children.filter { if case .run = $0 { return true } else { return false } }
+                let childrenFollowRuns = typedRuns == hyperlink.runs.map { HyperlinkChild.run($0) }
+                if rewriteResult(of: field, in: &hyperlink.runs, to: newText, report: report) {
+                    if childrenFollowRuns {
+                        // Keep `children` equal to `runs`, or the writer moves
+                        // everything that is not a run behind the runs.
+                        var next = hyperlink.runs.makeIterator()
+                        hyperlink.children = hyperlink.children.map { child in
+                            if case .run = child, let run = next.next() { return .run(run) }
+                            return child
                         }
                     }
-                    if cachedRun.text != newText {
-                        para.runs[idx].text = newText
-                        rewrote = true
-                    }
-                    if rewrote {
-                        rewroteSomething = true
-                    }
+                    para.hyperlinks[index] = hyperlink
+                    rewroteSomething = true
                 }
+            case .fieldSimple(let index):
+                if rewriteResult(ofFieldSimple: &para.fieldSimples[index], field: field, to: newText, report: report) {
+                    rewroteSomething = true
+                }
+            case .contentControl(let index):
+                let ordinal = fields[..<position].filter { $0.location == field.location }.count
+                controlResults[index, default: [:]][ordinal] = newText
+            case .alternateContentFallbackRun(let index):
+                let ordinal = fields[..<position].filter { $0.location == field.location }.count
+                alternateResults[index, default: [:]][ordinal] = newText
             }
         }
+
+        for (index, results) in controlResults {
+            var control = para.contentControls[index]
+            var ordinal = 0
+            let reported = fields.filter { $0.location == .contentControl(index: index) }
+            let failed = FieldParser.setResults(results, in: &control, ordinal: &ordinal)
+                .filter { !hidesResult(reported[$0]) }
+            for field in failed { report(StaleFieldResult(reported[field], in: "a content control")) }
+            if control != para.contentControls[index] {
+                para.contentControls[index] = control
+                rewroteSomething = true
+            }
+        }
+        for (index, results) in alternateResults {
+            let old = para.alternateContents[index]
+            let reported = fields.filter { $0.location == .alternateContentFallbackRun(alternateContentIndex: index) }
+            let rewritten = FieldParser.alternateContentXML(
+                old.rawXML, instructions: reported.map(\.instrText), settingResults: results)
+            // A hidden number has no result to write; the others still do.
+            let failed = (rewritten?.failed ?? []).filter { !hidesResult(reported[$0]) }
+            guard let rawXML = rewritten?.xml, failed.isEmpty else {
+                // The raw XML is what gets written; runs that disagree with it
+                // would make the document impossible to save.
+                let stale = rewritten == nil ? Array(results.keys) : failed
+                for field in stale.sorted() { report(StaleFieldResult(reported[field], in: "an AlternateContent")) }
+                continue
+            }
+            guard rawXML != old.rawXML else { continue }
+            var runs = old.fallbackRuns
+            for (ordinal, text) in results {
+                _ = rewriteResult(of: reported[ordinal], in: &runs, to: text, report: report)
+            }
+            para.alternateContents[index] = AlternateContent(
+                rawXML: rawXML, fallbackRuns: runs, position: old.position)
+            rewroteSomething = true
+        }
         return rewroteSomething
+    }
+
+    private func hidesResult(_ field: ParsedField) -> Bool {
+        if case .sequence(let sequence) = field.field { return sequence.hideResult }
+        return false
+    }
+
+    /// Set the rendered result of a `fldSimple`: every run in it is the
+    /// result, so the number goes into the first text run and the others are
+    /// emptied. Without one, a run is added, unless the field hides its result.
+    private func rewriteResult(
+        ofFieldSimple fieldSimple: inout FieldSimple, field: ParsedField, to newText: String,
+        report: (StaleFieldResult) -> Void
+    ) -> Bool {
+        guard let first = field.cachedResultRunIdx else {
+            if case .sequence(let sequence) = field.field, sequence.hideResult { return false }
+            fieldSimple.runs.append(Run(text: newText))
+            return true
+        }
+        var runs = fieldSimple.runs
+        var rewrote = rewriteResult(of: field, in: &runs, to: newText, report: report)
+        for index in runs.indices.dropFirst(first + 1) where !runs[index].text.isEmpty && runs[index].rawXML == nil {
+            runs[index].text = ""
+            rewrote = true
+        }
+        if rewrote { fieldSimple.runs = runs }
+        return rewrote
+    }
+
+    /// Set the cached result of a field whose runs are in `runs`, the array
+    /// its `location` names. Returns whether anything changed.
+    private func rewriteResult(
+        of field: ParsedField, in runs: inout [Run], to newText: String, report: (StaleFieldResult) -> Void
+    ) -> Bool {
+        // Rewrite cachedResult run.
+        //
+        // Two forms (PsychQuant/che-word-mcp#271):
+        //
+        // 1. Baked form (v2.0.0 convention): `cachedResultRunIdx` points to
+        //    the SAME run that holds all 5 `<w:fldChar>` elements in its
+        //    `rawXML`. Use the regex-based `rewriteCachedResult` to splice
+        //    the new value into the embedded `<w:t>...</w:t>` between
+        //    `separate` and `end`. See `isBakedFormCachedRun(_:)` for the
+        //    discriminator invariant pinned by tests (#33).
+        //
+        // 2. Canonical 5-run form (post-roundtrip / native Word):
+        //    `cachedResultRunIdx` points to a DEDICATED run whose only
+        //    content is the cached value. After DocxReader, that run has
+        //    `rawXML == nil` and the value lives in `Run.text` (`<w:t>`
+        //    is in `recognizedRunChildren` at DocxReader.swift:1985 so it
+        //    isn't captured as raw). For native-emitted XML constructed by
+        //    hand, it may have `rawXML == "<w:t>1</w:t>"`. Either way, we
+        //    update `Run.text` directly — no regex needed.
+        if let idx = field.cachedResultRunIdx, idx < runs.count {
+            let cachedRun = runs[idx]
+            let isBakedForm = isBakedFormCachedRun(cachedRun)
+
+            if isBakedForm {
+                let oldXML = cachedRun.rawXML ?? ""
+                let (newXML, didMatch) = rewriteCachedResult(oldXML, newValue: newText, matchingInstrText: field.instrText)
+                if newXML != oldXML {
+                    runs[idx].rawXML = newXML
+                    return true
+                } else if !didMatch {
+                    // v0.13.5+ (#54 sub-finding #5): regex schema drift detection.
+                    // FieldParser saw a SEQ with a cached-result run, but our
+                    // rewrite regex couldn't locate the cached <w:t>...</w:t>
+                    // block. The cached value may now be stale.
+                    report(StaleFieldResult(field, in: "its run"))
+                }
+            } else {
+                // Canonical 5-run form: dedicated cached-value run.
+                //
+                // The cached run can take two shapes:
+                //
+                // (a) Post-DocxReader: `rawXML == nil`, value lives in
+                //     `Run.text`. Updating `text` round-trips because
+                //     `Run.toXML()` falls through to the typed-text path.
+                //
+                // (b) Hand-built / native-Word emit / upstream tools:
+                //     `rawXML == "<w:rPr>...</w:rPr><w:t>1</w:t>"` (or
+                //     just `<w:t>1</w:t>`). `Run.toXML()` short-circuits
+                //     on non-nil rawXML (Run.swift:246-248) — mutating
+                //     `Run.text` alone would silently no-op the rewrite.
+                //
+                // Strategy: splice the new value into the embedded `<w:t>`
+                // when rawXML is non-nil, AND keep `Run.text` in sync so
+                // both surfaces report the new value consistently. This
+                // matches the v0.21.10 #104 follow-up gap surfaced by
+                // 6-AI verify — see ooxml-swift#209 (closed) and the
+                // verify report at che-word-mcp#271.
+                var rewrote = false
+                if let rawXML = cachedRun.rawXML {
+                    let (newXML, didMatch) = rewriteCanonicalCachedText(rawXML, newValue: newText)
+                    if didMatch && newXML != rawXML {
+                        runs[idx].rawXML = newXML
+                        rewrote = true
+                    }
+                }
+                if cachedRun.text != newText {
+                    runs[idx].text = newText
+                    rewrote = true
+                }
+                // Word can split a result over several runs: the number is in
+                // the first one now, so the rest of the old one has to go.
+                for index in runs.indices where index > idx && index < field.endRunIdx {
+                    if let rawXML = runs[index].rawXML {
+                        let emptied = rewriteCanonicalCachedText(rawXML, newValue: "").0
+                        if emptied != rawXML { runs[index].rawXML = emptied; rewrote = true }
+                    }
+                    if !runs[index].text.isEmpty { runs[index].text = ""; rewrote = true }
+                }
+                return rewrote
+            }
+        }
+        return false
     }
 
     /// Returns true for the v2.0.0 baked SEQ emission form where the parsed
@@ -531,10 +718,7 @@ extension WordDocument {
         }
         // newValue for SEQ counters is digits-only (Int → String), but escape
         // defensively in case future field kinds reuse this helper.
-        let escaped = newValue
-            .replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
+        let escaped = newValue.xmlEscaped(.text)
         let rewritten = regex.stringByReplacingMatches(
             in: rawXML,
             options: [],

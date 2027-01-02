@@ -78,7 +78,7 @@ final class Issue175R2WhitelistInspectorTests: XCTestCase {
     private func appendAndSave(_ paragraph: Paragraph) throws -> String {
         let url = try seedDocx()
         defer { try? FileManager.default.removeItem(at: url) }
-        var doc = try DocxReader.read(from: url)
+        var doc = try readAutoClosing(from: url)
         doc.appendParagraph(paragraph)
         return try documentXML(of: try DocxWriter.writeData(doc))
     }
@@ -139,7 +139,7 @@ final class Issue175R2WhitelistInspectorTests: XCTestCase {
     func testPlainAppendStillEmitsOp() throws {
         let url = try seedDocx()
         defer { try? FileManager.default.removeItem(at: url) }
-        var doc = try DocxReader.read(from: url)
+        var doc = try readAutoClosing(from: url)
         let before = doc.operationLog.entries.count
         doc.appendParagraph(Paragraph(runs: [Run(text: "plain")]))
         XCTAssertGreaterThan(doc.operationLog.entries.count, before, "plain text append must still be op-emitted")
@@ -157,7 +157,7 @@ final class Issue175R2WhitelistInspectorTests: XCTestCase {
             body: #"<w:p w14:paraId="11111111" w14:textId="11111111"><w:r>"# + drawing + #"</w:r></w:p>"#,
             docRels: #"<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/>"#)
         defer { try? FileManager.default.removeItem(at: url) }
-        var doc = try DocxReader.read(from: url, wireTreeBackedViews: true)
+        var doc = try readAutoClosing(from: url, wireTreeBackedViews: true)
         try doc.insertParagraph(Paragraph(runs: [Run(text: "typed-dirty edit")]), at: 0)
         let xml = try documentXML(of: try DocxWriter.writeData(doc))
         XCTAssertEqual(xml.components(separatedBy: "<w:drawing").count - 1, 1, xml)

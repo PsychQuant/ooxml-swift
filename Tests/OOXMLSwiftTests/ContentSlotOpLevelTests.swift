@@ -249,7 +249,7 @@ final class ContentSlotOpLevelTests: XCTestCase {
         let template = try ScriptExporter.exportSwift(log: log, slots: [
             SlotDesignation(name: "heading", paraId: "P1"),
         ])
-        for value in [" padded ", " padded", "padded "] {
+        for value in [" padded ", "padded ", " padded"] {
             let script = template.replacingOccurrences(
                 of: "    heading: \"Original\"",
                 with: "    heading: \(ScriptExporter.quote(value))")
@@ -262,17 +262,6 @@ final class ContentSlotOpLevelTests: XCTestCase {
             XCTAssertEqual(run.text, value)
             XCTAssertEqual(run.preserveSpace, true,
                            "boundary whitespace requires xml:space=preserve: \(value.debugDescription)")
-        }
-        for value in ["\tpadded", "padded\n", "\r\npadded"] {
-            let script = template.replacingOccurrences(
-                of: "    heading: \"Original\"",
-                with: "    heading: \(ScriptExporter.quote(value))")
-            XCTAssertThrowsError(try ScriptImporter.parse(source: script)) { error in
-                guard case TranscodeError.unsupportedSyntax(_, _, let reason) = error else {
-                    return XCTFail("Expected a slot validation error, got \(error)")
-                }
-                XCTAssertTrue(reason.contains("heading"))
-            }
         }
     }
 

@@ -163,7 +163,7 @@ final class SettingsTreePreservationTests: XCTestCase {
         let fixture = try buildFixture(
             extraSettingsChildren: "<w:trackRevisions/><w:evenAndOddHeaders/>")
         defer { try? FileManager.default.removeItem(at: fixture) }
-        let doc = try DocxReader.read(from: fixture)
+        let doc = try readAutoClosing(from: fixture)
 
         XCTAssertTrue(doc.isTrackChangesEnabled(),
                       "reader must populate the track-changes flag from <w:trackRevisions/>")
@@ -174,7 +174,7 @@ final class SettingsTreePreservationTests: XCTestCase {
     func testReaderDefaultsFlagsFalseWhenAbsent() throws {
         let fixture = try buildFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
-        let doc = try DocxReader.read(from: fixture)
+        let doc = try readAutoClosing(from: fixture)
 
         XCTAssertFalse(doc.isTrackChangesEnabled())
         XCTAssertFalse(doc.evenAndOddHeaders)
@@ -185,7 +185,7 @@ final class SettingsTreePreservationTests: XCTestCase {
     func testEnableTrackChangesPreservesAllSettingsChildren() throws {
         let fixture = try buildFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
-        var doc = try DocxReader.read(from: fixture)
+        var doc = try readAutoClosing(from: fixture)
         doc.enableTrackChanges(author: "Tester")
 
         let xml = try savedSettingsXML(doc)
@@ -198,7 +198,7 @@ final class SettingsTreePreservationTests: XCTestCase {
         // CT_Settings is an xsd:sequence: trackRevisions precedes defaultTabStop.
         let fixture = try buildFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
-        var doc = try DocxReader.read(from: fixture)
+        var doc = try readAutoClosing(from: fixture)
         doc.enableTrackChanges(author: "Tester")
 
         let xml = try savedSettingsXML(doc)
@@ -213,7 +213,7 @@ final class SettingsTreePreservationTests: XCTestCase {
     func testDisableTrackChangesRemovesFlagPreservesChildren() throws {
         let fixture = try buildFixture(extraSettingsChildren: "<w:trackRevisions/>")
         defer { try? FileManager.default.removeItem(at: fixture) }
-        var doc = try DocxReader.read(from: fixture)
+        var doc = try readAutoClosing(from: fixture)
         XCTAssertTrue(doc.isTrackChangesEnabled(), "fixture precondition")
         doc.disableTrackChanges()
 
@@ -228,7 +228,7 @@ final class SettingsTreePreservationTests: XCTestCase {
     func testSetEvenAndOddHeadersOnPreservesChildren() throws {
         let fixture = try buildFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
-        var doc = try DocxReader.read(from: fixture)
+        var doc = try readAutoClosing(from: fixture)
         doc.setEvenAndOddHeaders(true)
 
         let xml = try savedSettingsXML(doc)
@@ -240,7 +240,7 @@ final class SettingsTreePreservationTests: XCTestCase {
     func testSetEvenAndOddHeadersOffRemovesFlagPreservesChildren() throws {
         let fixture = try buildFixture(extraSettingsChildren: "<w:evenAndOddHeaders/>")
         defer { try? FileManager.default.removeItem(at: fixture) }
-        var doc = try DocxReader.read(from: fixture)
+        var doc = try readAutoClosing(from: fixture)
         XCTAssertTrue(doc.evenAndOddHeaders, "fixture precondition")
         doc.setEvenAndOddHeaders(false)
 
@@ -257,7 +257,7 @@ final class SettingsTreePreservationTests: XCTestCase {
         // Flag sync must not silently disable Word's revision tracking.
         let fixture = try buildFixture(extraSettingsChildren: "<w:trackRevisions/>")
         defer { try? FileManager.default.removeItem(at: fixture) }
-        var doc = try DocxReader.read(from: fixture)
+        var doc = try readAutoClosing(from: fixture)
         doc.setEvenAndOddHeaders(true)
 
         let xml = try savedSettingsXML(doc)
@@ -294,7 +294,7 @@ final class SettingsTreePreservationTests: XCTestCase {
         var inputData = Data()
         _ = try inputArchive.extract(inputArchive["word/settings.xml"]!) { inputData.append($0) }
 
-        let doc = try DocxReader.read(from: fixture)
+        let doc = try readAutoClosing(from: fixture)
         let xml = try savedSettingsXML(doc)
         XCTAssertEqual(xml, String(decoding: inputData, as: UTF8.self),
                        "untouched settings.xml must round-trip byte-equal (overlay path)")

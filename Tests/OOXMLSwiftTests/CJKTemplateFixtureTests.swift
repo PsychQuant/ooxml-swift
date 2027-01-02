@@ -13,7 +13,7 @@ final class CJKTemplateFixtureTests: XCTestCase {
         let url = try CJKTemplateFixtureGenerator.generate()
         defer { try? FileManager.default.removeItem(at: url) }
         // Parses through the real reader without throwing.
-        let doc = try DocxReader.read(from: url)
+        let doc = try readAutoClosing(from: url)
         XCTAssertNil(doc.xmlTreeLoadFailures["word/document.xml"],
                      "document.xml must parse cleanly")
         XCTAssertNotNil(doc.partTree(at: "word/document.xml"))

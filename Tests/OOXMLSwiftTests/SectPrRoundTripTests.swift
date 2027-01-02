@@ -41,7 +41,7 @@ final class SectPrRoundTripTests: XCTestCase {
     private func roundTrip(_ document: WordDocument) throws -> WordDocument {
         let url = tempDir.appendingPathComponent("t-\(UUID().uuidString).docx")
         try DocxWriter.write(document, to: url)
-        return try DocxReader.read(from: url)
+        return try readAutoClosing(from: url)
     }
 
     /// A4 must not silently become US Letter.
@@ -145,7 +145,7 @@ extension SectPrRoundTripTests {
             .appendingPathComponent("dg-\(UUID().uuidString).docx")
         defer { try? FileManager.default.removeItem(at: url) }
         try DocxWriter.write(doc, to: url)
-        let r = try DocxReader.read(from: url).sectionProperties
+        let r = try readAutoClosing(from: url).sectionProperties
 
         XCTAssertEqual(r.docGrid?.type, "lines", "docGrid w:type dropped — CJK line grid silently off")
         XCTAssertEqual(r.docGrid?.linePitch, 571)
@@ -160,7 +160,7 @@ extension SectPrRoundTripTests {
             .appendingPathComponent("dg2-\(UUID().uuidString).docx")
         defer { try? FileManager.default.removeItem(at: url) }
         try DocxWriter.write(doc, to: url)
-        let r = try DocxReader.read(from: url).sectionProperties
+        let r = try readAutoClosing(from: url).sectionProperties
 
         XCTAssertNil(r.docGrid?.type, "invented a grid mode the source never had")
         XCTAssertEqual(r.docGrid?.linePitch, 400)

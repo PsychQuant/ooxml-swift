@@ -62,7 +62,7 @@ final class RelationshipIdAllocatorMutationTests: XCTestCase {
         _ = try doc.insertImage(path: imagePath, widthPx: 100, heightPx: 100, at: nil)
         let url = tempDir.appendingPathComponent("fixture.docx")
         try DocxWriter.write(doc, to: url)
-        return try DocxReader.read(from: url)
+        return try readAutoClosing(from: url)
     }
 
     private func makeFixtureWithExistingRels() throws -> WordDocument {
@@ -74,7 +74,7 @@ final class RelationshipIdAllocatorMutationTests: XCTestCase {
         }
         let url = tempDir.appendingPathComponent("fixture-images.docx")
         try DocxWriter.write(doc, to: url)
-        return try DocxReader.read(from: url)
+        return try readAutoClosing(from: url)
     }
 
     // MARK: - Scenario 1: Reader-loaded document returns non-colliding rId

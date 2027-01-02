@@ -78,8 +78,8 @@ final class SidecarStoreTests: XCTestCase {
 
         // Zip containers embed per-entry mtimes, so compare the unzipped
         // document part rather than raw container bytes.
-        let plain = try DocxReader.read(from: plainURL)
-        let withSidecar = try DocxReader.read(from: sidecarURL)
+        let plain = try readAutoClosing(from: plainURL)
+        let withSidecar = try readAutoClosing(from: sidecarURL)
         XCTAssertEqual(plain.body.children.count, withSidecar.body.children.count)
         if case .paragraph(let p1) = plain.body.children.first,
            case .paragraph(let p2) = withSidecar.body.children.first {
@@ -197,7 +197,8 @@ final class SidecarStoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: docxURL.deletingLastPathComponent()) }
         try doc.saveWithSidecars(to: docxURL)
 
-        let reopened = try WordDocument.openWithSidecars(from: docxURL)
+        var reopened = try WordDocument.openWithSidecars(from: docxURL)
+        defer { reopened.close() }
         XCTAssertEqual(reopened.operationLog.entries.count, 2,
                        "openWithSidecars must restore the persisted log")
         XCTAssertEqual(reopened.operationLog.entries.first?.source, .swift)
@@ -312,7 +313,8 @@ final class SidecarStoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: docxURL.deletingLastPathComponent()) }
         try DocxWriter.write(doc, to: docxURL)
 
-        let reopened = try WordDocument.openWithSidecars(from: docxURL)
+        var reopened = try WordDocument.openWithSidecars(from: docxURL)
+        defer { reopened.close() }
         XCTAssertTrue(reopened.operationLog.entries.isEmpty,
                       "absent sidecars must mean fresh start, not an error")
     }

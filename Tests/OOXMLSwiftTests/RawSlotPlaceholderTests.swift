@@ -28,7 +28,8 @@ final class RawSlotPlaceholderTests: XCTestCase {
         var log = OperationLog()
         log.append(.carryPart(partPath: "word/document.xml", xml: document(body)), source: .swift)
         let result = try RawChannelSlotSurgery.apply(
-            log, rawSlots: ["A0000001": "field"], bindings: ["field": value])
+            log, rawSlots: [RawSlot(name: "field", paraId: "A0000001", extent: .paragraph)],
+            bindings: ["field": .text(value)])
         return try XCTUnwrap(RawChannelSlotSurgery.documentCarryXML(log: result))
     }
 
@@ -95,8 +96,8 @@ final class RawSlotPlaceholderTests: XCTestCase {
         XCTAssertEqual(try render("", value: "X   Y"), document(run("X   Y", "<w:rPr><w:i/></w:rPr>")))
     }
 
-    func testBareUnderlineAndNumericNonBreakingSpaceAreRecognized() throws {
-        let blank = "<w:rPr><w:sz w:val='20'/><w:u/></w:rPr>"
+    func testSingleQuotedUnderlineAndNumericNonBreakingSpaceAreRecognized() throws {
+        let blank = "<w:rPr><w:sz w:val='20'/><w:u w:val='single'/></w:rPr>"
         let body = run("A") + run("&#160;&#x3000;", blank)
         XCTAssertEqual(try render(body, value: "A   "), document(run("A") + run("   ", blank)))
     }
@@ -104,8 +105,9 @@ final class RawSlotPlaceholderTests: XCTestCase {
     func testSelectingASubrangeExcludesEarlierLabelsAndBlanks() throws {
         let prefix = run("First long label", label) + run("            ", other)
         let body = prefix + run("B") + run("   ", underline)
-        let styles = RawChannelSlotSurgery.slotRunProperties(in: body.dropFirst(prefix.count))
-        XCTAssertEqual(styles.dominant, "")
+        let runs = RawChannelSlotSurgery.textRuns(in: String(body.dropFirst(prefix.count)))
+        let styles = try XCTUnwrap(RawChannelSlotSurgery.RunFormat(runs))
+        XCTAssertEqual(styles.text, "")
         XCTAssertEqual(styles.blank, underline)
     }
 

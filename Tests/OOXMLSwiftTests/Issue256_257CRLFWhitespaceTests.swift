@@ -136,6 +136,20 @@ final class Issue256_257CRLFWhitespaceTests: XCTestCase {
         XCTAssertFalse(WhitespaceOverlay.isTagNameBoundary("\u{00A0}"))
     }
 
+    /// Whitespace before the `>` of a closing tag: the element used to run on
+    /// to the next `</w:t>`, and the ones between were not counted.
+    func testOverlayReadsClosingTagsWithWhitespace() {
+        for name in ["w:t", "w:delText"] {
+            let xml = "<w:p><\(name) xml:space=\"preserve\"> </\(name) ><\(name)>x</\(name)\r\n>"
+                + "<\(name) xml:space=\"preserve\">\t</\(name)></w:p>"
+            let overlay = WhitespaceOverlay(scanning: Data(xml.utf8))
+            let read = (0..<3).map {
+                name == "w:t" ? overlay.text(forElementSequenceIndex: $0) : overlay.delText(forElementSequenceIndex: $0)
+            }
+            XCTAssertEqual(read, [" ", nil, "\t"], name)
+        }
+    }
+
     // MARK: - #257 BodySurgery.repairNamespaces
 
     /// The declaration goes right after the element name. With a CRLF after

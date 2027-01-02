@@ -77,7 +77,7 @@ final class Issue280RevisionResolutionByIdTests: XCTestCase {
 
     private func openTracked(_ paragraphs: [String] = ["Alpha.", "Beta.", "Gamma."], rawBody: String? = nil) throws -> (WordDocument, URL) {
         let url = try buildFixture(paragraphs, rawBody: rawBody)
-        var doc = try DocxReader.read(from: url)
+        var doc = try readAutoClosing(from: url)
         doc.enableTrackChanges(author: "Editor B")
         return (doc, url)
     }

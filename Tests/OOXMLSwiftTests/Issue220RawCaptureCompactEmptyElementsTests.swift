@@ -77,7 +77,7 @@ final class Issue220RawCaptureCompactEmptyElementsTests: XCTestCase {
     func testParagraphLevelOMathIsCapturedWithSelfClosingEmptyElements() throws {
         let url = try buildDocx(documentXML: document(
             body: "<w:p><w:r><w:t>式 </w:t></w:r>\(Self.oMath)</w:p>"))
-        let doc = try DocxReader.read(from: url)
+        let doc = try readAutoClosing(from: url)
         guard case .paragraph(let paragraph) = doc.body.children[0] else { return XCTFail("expected paragraph") }
         let math = try XCTUnwrap(paragraph.unrecognizedChildren.first { $0.name == "oMath" })
         try assertNoExpandedEmptyElements(math.rawXML)
@@ -86,7 +86,7 @@ final class Issue220RawCaptureCompactEmptyElementsTests: XCTestCase {
 
     func testOMathInsideARunIsCapturedWithSelfClosingEmptyElements() throws {
         let url = try buildDocx(documentXML: document(body: "<w:p><w:r>\(Self.oMath)</w:r></w:p>"))
-        let doc = try DocxReader.read(from: url)
+        let doc = try readAutoClosing(from: url)
         guard case .paragraph(let paragraph) = doc.body.children[0] else { return XCTFail("expected paragraph") }
         let raw = try XCTUnwrap(paragraph.runs.compactMap(\.rawXML).first { $0.contains("oMath") })
         try assertNoExpandedEmptyElements(raw)
@@ -105,7 +105,7 @@ final class Issue220RawCaptureCompactEmptyElementsTests: XCTestCase {
             + #"<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg/><m:e><m:r><m:t>x</m:t></m:r></m:e></m:rad></m:e></m:rad></m:oMath>"#
         let url = try buildDocx(documentXML: document(
             body: "<w:p><w:r><w:t>和</w:t></w:r>\(sum)</w:p><w:p><w:r><w:t>根</w:t></w:r><w:r>\(cubeRoot)</w:r></w:p>"))
-        let doc = try DocxReader.read(from: url)
+        let doc = try readAutoClosing(from: url)
         let texts = doc.body.children.compactMap { child -> String? in
             guard case .paragraph(let paragraph) = child else { return nil }
             return paragraph.flattenedDisplayText()
@@ -121,7 +121,7 @@ final class Issue220RawCaptureCompactEmptyElementsTests: XCTestCase {
     func testEditedParagraphWritesMathWithSelfClosingEmptyElements() throws {
         let url = try buildDocx(documentXML: document(
             body: "<w:p><w:r><w:t>式 </w:t></w:r>\(Self.oMath)</w:p><w:p><w:r><w:t>後</w:t></w:r></w:p>"))
-        var doc = try DocxReader.read(from: url)
+        var doc = try readAutoClosing(from: url)
         guard case .paragraph(var paragraph) = doc.body.children[0] else { return XCTFail("expected paragraph") }
         paragraph.runs[0].text = "算式 "
         doc.body.children[0] = .paragraph(paragraph)
@@ -146,7 +146,7 @@ final class Issue220RawCaptureCompactEmptyElementsTests: XCTestCase {
             + "</w:p>"
             + #"<w:sdt><w:sdtPr><w:id w:val="7"/></w:sdtPr><w:sdtContent><w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:rPr><w:i/></w:rPr><w:t>丙</w:t></w:r></w:p></w:sdtContent></w:sdt>"#
         let url = try buildDocx(documentXML: document(body: body))
-        var doc = try DocxReader.read(from: url)
+        var doc = try readAutoClosing(from: url)
         guard case .paragraph(var paragraph) = doc.body.children[0] else { return XCTFail("expected paragraph") }
         try assertNoExpandedEmptyElements(try XCTUnwrap(paragraph.smartTags.first).rawXML)
         try assertNoExpandedEmptyElements(try XCTUnwrap(paragraph.contentControls.first).content)
@@ -169,7 +169,7 @@ final class Issue220RawCaptureCompactEmptyElementsTests: XCTestCase {
     func testNonEmptyElementsAreUnchanged() throws {
         let url = try buildDocx(documentXML: document(
             body: #"<w:p><w:smartTag w:uri="urn:x" w:element="e"><w:r><w:t xml:space="preserve">a b</w:t></w:r></w:smartTag></w:p>"#))
-        let doc = try DocxReader.read(from: url)
+        let doc = try readAutoClosing(from: url)
         guard case .paragraph(let paragraph) = doc.body.children[0] else { return XCTFail("expected paragraph") }
         let raw = try XCTUnwrap(paragraph.smartTags.first).rawXML
         XCTAssertTrue(raw.contains(#"<w:t xml:space="preserve">a b</w:t>"#), raw)

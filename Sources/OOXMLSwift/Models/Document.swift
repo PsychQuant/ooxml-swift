@@ -509,7 +509,7 @@ public struct WordDocument: Equatable {
               !paragraph.hasPageBreak,
               paragraph.bookmarks.isEmpty,
               paragraph.hyperlinks.isEmpty,
-              paragraph.commentIds.isEmpty,            // deprecated field; harmless, kept for detached callers
+              paragraph.sessionCommentIds.isEmpty,     // behind the deprecated commentIds; harmless, kept for detached callers
               paragraph.commentRangeMarkers.isEmpty,   // the live comment-range source of truth
               paragraph.permissionRangeMarkers.isEmpty,
               paragraph.proofErrorMarkers.isEmpty,
@@ -536,7 +536,8 @@ public struct WordDocument: Equatable {
               p.sectionBreak == nil,
               p.border == nil,
               p.shading == nil,
-              p.markRunProperties == nil
+              p.markRunProperties == nil,
+              p.rawChildren.isEmpty
         else { return false }
 
         // Run-level content and properties beyond RunPayload's vocabulary
@@ -574,7 +575,11 @@ public struct WordDocument: Equatable {
                   // them, instead of losing them here. `w:cstheme` stays on
                   // the typed path for the same reason as `w:cs` above.
                   rp.themeColor == nil,
-                  rp.rFonts?.csTheme == nil
+                  rp.rFonts?.csTheme == nil,
+                  // PsychQuant/che-word-mcp#277: nor for these.
+                  rp.underlineAttributes.isEmpty,
+                  rp.complexScriptSize == .sameAsFontSize,
+                  (rp.rawChildren ?? []).isEmpty
             else { return false }
         }
         return true
@@ -618,6 +623,10 @@ public struct WordDocument: Equatable {
                     vertAlign: rp.verticalAlign?.rawValue,
                     fontHAnsi: rp.rFonts?.hAnsi ?? rp.fontName,
                     fontHint: rp.rFonts?.hint)
+                // A run with only `fontName` gets it on all four axes, as the
+                // typed serializer writes it (#287). A run whose `rFonts` names
+                // a complex-script font never reaches this projection.
+                if rp.rFonts == nil { runPayload.fontCs = rp.fontName }
                 // PsychQuant/che-word-mcp#274: the three theme fonts RunPayload
                 // does model are carried through, not dropped.
                 runPayload.fontAsciiTheme = rp.rFonts?.asciiTheme
@@ -864,10 +873,17 @@ public struct WordDocument: Equatable {
             )
         }
         for acIdx in 0..<para.alternateContents.count {
-            count += try TextReplacementEngine.replace(
-                runs: &para.alternateContents[acIdx].fallbackRuns,
-                find: find, with: replacement, options: options
+            // Work on a copy: passing `fallbackRuns` itself as `inout` marks it
+            // as edited even when nothing matched, and saving such a paragraph
+            // throws `RoundtripError.unserializedFallbackEdit`.
+            var fallbackRuns = para.alternateContents[acIdx].fallbackRuns
+            let replaced = try TextReplacementEngine.replace(
+                runs: &fallbackRuns, find: find, with: replacement, options: options
             )
+            if replaced > 0 {
+                para.alternateContents[acIdx].fallbackRuns = fallbackRuns
+                count += replaced
+            }
         }
         // PsychQuant/che-word-mcp#63: inline `<w:sdt>` content controls store
         // their inner runs as raw XML in `ContentControl.content`, not typed
@@ -908,7 +924,9 @@ public struct WordDocument: Equatable {
             let result = try TextReplacementEngine.replaceInContentXML(
                 cc.content, find: find, with: replacement, options: options
             )
+            let order = cc.contentOrder.flatMap { $0.describes(cc) ? $0 : nil }
             cc.content = result.xml
+            cc.contentOrder = order?.following(result.xml)
             count += result.replacements
         }
         for ccIdx in 0..<cc.children.count {
@@ -1190,6 +1208,11 @@ public struct WordDocument: Equatable {
         let location = try cellLocation(tableIndex: tableIndex, row: row, col: col)
         let actualIndex = location.bodyIndex
         var table = location.table
+        // #244：XML 樹已被直接改過（或整張表只有 XML 樹）時，typed 寫入到不了
+        // 存檔，所以拒絕，不做安靜的空操作。
+        guard table.xmlNode == nil || table.storedFieldsMatchNode else {
+            throw WordError.invalidFormat("Table \(tableIndex) is edited through its XML tree; its cells cannot be updated through the typed model")
+        }
 
         // 只更新文字，保留 cell properties + run properties（粗體、字型等）
         let cell = table.rows[row].cells[col]
@@ -1240,8 +1263,8 @@ public struct WordDocument: Equatable {
     /// 無格式 run）；段落本身 typed model 認得的 pPr 與同一格其他段落一律不動。
     /// typed model 未建模的 pPr 子元素（如 `w:kinsoku`）會在 typed 寫入時從整份
     /// 文件消失，屬既有限制，見 #168。所有座標都在
-    /// 任何寫入之前檢查，錯誤型式與 `updateCell` 相同。tree-backed 的表格
-    /// 不接受這種 typed 寫入（寫入會被忽略），因此直接拒絕，不做靜默的空操作。
+    /// 任何寫入之前檢查，錯誤型式與 `updateCell` 相同。XML 樹已被直接改過的
+    /// 表格不接受這種 typed 寫入（寫入會被忽略），因此直接拒絕，不做靜默的空操作。
     public mutating func updateCellParagraph(tableIndex: Int, row: Int, col: Int, paragraphIndex: Int, text: String) throws {
         let location = try cellLocation(tableIndex: tableIndex, row: row, col: col)
         var table = location.table
@@ -1250,7 +1273,7 @@ public struct WordDocument: Equatable {
         guard paragraphIndex >= 0 && paragraphIndex < paragraphCount else {
             throw WordError.invalidFormat("Invalid paragraph index \(paragraphIndex) for cell (row \(row), col \(col)): cell has \(paragraphCount) paragraph(s)")
         }
-        guard table.xmlNode == nil, table.rows[row].xmlNode == nil, cell.xmlNode == nil,
+        guard table.xmlNode == nil || table.storedFieldsMatchNode, table.rows[row].xmlNode == nil, cell.xmlNode == nil,
               cell.paragraphs[paragraphIndex].xmlNode == nil else {
             throw WordError.invalidFormat("Table \(tableIndex) is tree-backed; cell paragraphs cannot be updated through the typed model")
         }
@@ -1301,7 +1324,8 @@ public struct WordDocument: Equatable {
             guard startCol >= 0 && startCol < table.rows[row].cells.count else {
                 throw WordError.invalidIndex(startCol)
             }
-            guard endCol >= startCol && endCol < table.rows[row].cells.count else {
+            // One cell is no merge.
+            guard endCol > startCol && endCol < table.rows[row].cells.count else {
                 throw WordError.invalidIndex(endCol)
             }
 
@@ -1335,20 +1359,19 @@ public struct WordDocument: Equatable {
             guard startRow >= 0 && startRow < table.rows.count else {
                 throw WordError.invalidIndex(startRow)
             }
-            guard endRow >= startRow && endRow < table.rows.count else {
+            guard endRow > startRow && endRow < table.rows.count else {
                 throw WordError.invalidIndex(endRow)
+            }
+            guard col >= 0 && (startRow...endRow).allSatisfy({ col < table.rows[$0].cells.count }) else {
+                throw WordError.invalidIndex(col)
             }
 
             // 設定第一個儲存格為 restart
-            if col < table.rows[startRow].cells.count {
-                table.rows[startRow].cells[col].properties.verticalMerge = .restart
-            }
+            table.rows[startRow].cells[col].properties.verticalMerge = .restart
 
             // 設定其餘儲存格為 continue
             for row in (startRow + 1)...endRow {
-                if col < table.rows[row].cells.count {
-                    table.rows[row].cells[col].properties.verticalMerge = .continue
-                }
+                table.rows[row].cells[col].properties.verticalMerge = .continue
             }
 
             body.children[actualIndex] = .table(table)
@@ -1836,6 +1859,11 @@ public struct WordDocument: Equatable {
         // 更新分節屬性中的頁首參照
         if type == .default {
             sectionProperties.headerReference = id
+            // The per-type field wins when both are set, as in a section read
+            // from a file that already had a default header.
+            if sectionProperties.headerReferences.defaultRef != nil {
+                sectionProperties.headerReferences.defaultRef = id
+            }
         }
 
         markTypedDirty("word/\(header.fileName)")
@@ -1856,6 +1884,11 @@ public struct WordDocument: Equatable {
 
         if type == .default {
             sectionProperties.headerReference = id
+            // The per-type field wins when both are set, as in a section read
+            // from a file that already had a default header.
+            if sectionProperties.headerReferences.defaultRef != nil {
+                sectionProperties.headerReferences.defaultRef = id
+            }
         }
 
         markTypedDirty("word/\(header.fileName)")
@@ -1877,6 +1910,24 @@ public struct WordDocument: Equatable {
         markTypedDirty("word/\(header.fileName)")
     }
 
+    /// 刪除頁首（PsychQuant/che-word-mcp#303）
+    ///
+    /// Removes the header with relationship id `id`, every `w:headerReference` to
+    /// it (the body's section and the sections that end at a paragraph, all
+    /// three types) and, when the document is saved, its part and relationship.
+    /// A section without a reference of a type shows the header of the section
+    /// before it. Throws, with nothing changed, when there is no such header.
+    public mutating func deleteHeader(id: String) throws {
+        guard let index = headers.firstIndex(where: { $0.id == id }) else {
+            throw WordError.invalidFormat("Header '\(id)' not found")
+        }
+        try removeBodyReferences(.headerFooter(id))
+        let fileName = headers.remove(at: index).fileName
+        revisions.revisions.removeAll { $0.source == .header(id: id) }
+        _ = sectionProperties.removeHeaderFooterReference(id)
+        forgetContainerPart(fileName)
+    }
+
     /// 新增頁尾
     public mutating func addFooter(text: String, type: HeaderFooterType = .default) -> Footer {
         let id = nextRelationshipId
@@ -1889,6 +1940,11 @@ public struct WordDocument: Equatable {
         // 更新分節屬性中的頁尾參照
         if type == .default {
             sectionProperties.footerReference = id
+            // The per-type field wins when both are set, as in a section read
+            // from a file that already had a default footer.
+            if sectionProperties.footerReferences.defaultRef != nil {
+                sectionProperties.footerReferences.defaultRef = id
+            }
         }
 
         markTypedDirty("word/\(footer.fileName)")
@@ -1908,6 +1964,11 @@ public struct WordDocument: Equatable {
 
         if type == .default {
             sectionProperties.footerReference = id
+            // The per-type field wins when both are set, as in a section read
+            // from a file that already had a default footer.
+            if sectionProperties.footerReferences.defaultRef != nil {
+                sectionProperties.footerReferences.defaultRef = id
+            }
         }
 
         markTypedDirty("word/\(footer.fileName)")
@@ -1927,6 +1988,104 @@ public struct WordDocument: Equatable {
         footer.paragraphs = [Paragraph(text: text)]
         footers[index] = footer
         markTypedDirty("word/\(footer.fileName)")
+    }
+
+    /// 刪除頁尾（PsychQuant/che-word-mcp#303）
+    ///
+    /// Removes the footer with relationship id `id`, every `w:footerReference` to
+    /// it (the body's section and the sections that end at a paragraph, all
+    /// three types) and, when the document is saved, its part and relationship.
+    /// A section without a reference of a type shows the footer of the section
+    /// before it. Throws, with nothing changed, when there is no such footer.
+    public mutating func deleteFooter(id: String) throws {
+        guard let index = footers.firstIndex(where: { $0.id == id }) else {
+            throw WordError.invalidFormat("Footer '\(id)' not found")
+        }
+        try removeBodyReferences(.headerFooter(id))
+        let fileName = footers.remove(at: index).fileName
+        revisions.revisions.removeAll { $0.source == .footer(id: id) }
+        _ = sectionProperties.removeHeaderFooterReference(id)
+        forgetContainerPart(fileName)
+    }
+
+    /// Bookkeeping for a header or footer that is gone: the parts that named it
+    /// are rewritten, and nothing writes its own part again.
+    private mutating func forgetContainerPart(_ fileName: String) {
+        markTypedDirty("word/document.xml")
+        markTypedDirty("[Content_Types].xml")
+        markTypedDirty("word/_rels/document.xml.rels")
+        // Two relationships can lead to one part.
+        guard !(headers.map(\.fileName) + footers.map(\.fileName)).contains(fileName) else { return }
+        for part in ["word/\(fileName)", "word/_rels/\(fileName).rels"] {
+            modifiedParts.remove(part)
+            treeFreshParts.remove(part)
+            carriedParts.removeValue(forKey: part)
+            xmlTrees.removeValue(forKey: part)
+        }
+    }
+
+    /// PsychQuant/ooxml-swift#245: takes what the text says about a resource
+    /// out of `word/document.xml`, wherever it stands. Throws, with nothing
+    /// changed, when a reference cannot be taken out by itself.
+    private mutating func removeBodyReferences(_ reference: BodyReference) throws {
+        var children: [BodyChild] = []
+        var changed = false
+        for child in body.children {
+            // The source says more than the typed model, which reads a group of
+            // pictures as its first one and some drawings not at all.
+            let isInSource = try sourceHolds(reference, for: child)
+            var blocks = [child]
+            if try BodyReferenceRemoval.remove(reference, from: &blocks) {
+                changed = true
+            } else if isInSource {
+                // Written from the typed model, which has no reference.
+                blocks[0].bodySourceIdentity = BodySourceIdentity()
+                changed = true
+            }
+            children += blocks
+        }
+        guard changed else { return }
+        // A revision whose content was nothing but the reference is not written
+        // any more, so it is not listed either.
+        let before = Self.writtenRevisionIds(in: body.children)
+        let gone = before.subtracting(Self.writtenRevisionIds(in: children))
+        revisions.revisions.removeAll { $0.source == .body && $0.isAnchored && gone.contains($0.id) }
+        body.children = children
+        let tables = children.compactMap { child -> Table? in
+            if case .table(let table) = child { return table }
+            return nil
+        }
+        if tables.count == body.tables.count { body.tables = tables }
+    }
+
+    /// The ids of the insertions, deletions and moves that stand around the runs
+    /// of `children`.
+    private static func writtenRevisionIds(in children: [BodyChild]) -> Set<Int> {
+        struct Visitor: BodyChildVisitor {
+            var ids: Set<Int> = []
+            var initialState: Void { () }
+            mutating func visitParagraph(_ paragraph: inout Paragraph, state: inout Void) {
+                ids.formUnion(paragraph.runs.compactMap(\.revisionId))
+                if let id = paragraph.markRevisionId { ids.insert(id) }
+            }
+        }
+        var visitor = Visitor()
+        BodyChildWalker.walk(children, visitor: &visitor)
+        return visitor.ids
+    }
+
+    /// Whether `block`, unchanged since it was read, has `reference` in the
+    /// source bytes a save would keep. Throws when it cannot be taken out.
+    private func sourceHolds(_ reference: BodyReference, for block: BodyChild) throws -> Bool {
+        let identity = block.bodySourceIdentity
+        guard let base = bodySourceBaseline, identity.generation == base.generation,
+              base.snapshot.indices.contains(identity.index) else { return false }
+        let node = base.bodyChildren[base.blockNodeIndex[identity.index]]
+        guard !node.hasDirtyNode, BodyReferenceRemoval.contains(reference, in: node),
+              try DocxWriter.xmlForBodyChild(block) == DocxWriter.xmlForBodyChild(base.snapshot[identity.index])
+        else { return false }
+        try BodyReferenceRemoval.checkRemovable(reference, in: node)
+        return true
     }
 
     // MARK: - Image Operations
@@ -2041,6 +2200,9 @@ public struct WordDocument: Equatable {
             if case .paragraph(var para) = body.children[i] {
                 for j in 0..<para.runs.count {
                     if var drawing = para.runs[j].drawing, drawing.imageId == imageId {
+                        guard !para.runs[j].isDrawingPartOfMore else {
+                            throw WordError.invalidFormat("Image '\(imageId)' is part of a larger drawing; changing it would drop the rest of the drawing")
+                        }
                         if let w = widthPx {
                             drawing.width = try Drawing.validatedEMU(fromPixels: w)
                         }
@@ -2071,6 +2233,9 @@ public struct WordDocument: Equatable {
             if case .paragraph(var para) = body.children[i] {
                 for j in 0..<para.runs.count {
                     if var drawing = para.runs[j].drawing, drawing.imageId == imageId {
+                        guard !para.runs[j].isDrawingPartOfMore else {
+                            throw WordError.invalidFormat("Image '\(imageId)' is part of a larger drawing; changing it would drop the rest of the drawing")
+                        }
                         if let border = hasBorder {
                             drawing.hasBorder = border
                         }
@@ -2095,20 +2260,18 @@ public struct WordDocument: Equatable {
     }
 
     /// 刪除圖片
+    ///
+    /// Removes the picture wherever `word/document.xml` shows it (#245): in
+    /// body paragraphs, table cells, content controls, hyperlinks and content
+    /// that is kept as raw XML. Throws, with nothing changed, when the picture
+    /// is part of a larger drawing or an object.
     public mutating func deleteImage(imageId: String) throws {
         // 移除圖片資源
         guard let resourceIndex = images.firstIndex(where: { $0.id == imageId }) else {
             throw WordError.invalidFormat("Image '\(imageId)' not found")
         }
+        try removeBodyReferences(.image(imageId))
         images.remove(at: resourceIndex)
-
-        // 搜尋並移除含有此圖片的 Run
-        for i in 0..<body.children.count {
-            if case .paragraph(var para) = body.children[i] {
-                para.runs.removeAll { $0.drawing?.imageId == imageId }
-                body.children[i] = .paragraph(para)
-            }
-        }
         markTypedDirty("word/document.xml")
         markTypedDirty("word/_rels/document.xml.rels")
         markTypedDirty("[Content_Types].xml")
@@ -3061,7 +3224,7 @@ public struct WordDocument: Equatable {
         // 在段落中添加註解標記
         let actualIndex = paragraphIndices[paragraphIndex]
         if case .paragraph(var para) = body.children[actualIndex] {
-            para.commentIds.append(commentId)
+            para.sessionCommentIds.append(commentId)
             body.children[actualIndex] = .paragraph(para)
         }
 
@@ -3092,21 +3255,16 @@ public struct WordDocument: Equatable {
             throw CommentError.notFound(commentId)
         }
 
-        // 從段落中移除註解標記
-        let paragraphIndex = comments.comments[index].paragraphIndex
-        let paragraphIndices = body.children.enumerated().compactMap { (i, child) -> Int? in
-            if case .paragraph = child { return i }
-            return nil
+        // 移除正文裡的註解範圍與引用，表格、內容控制項與保留的原始 XML 裡的也算（#245）
+        try removeBodyReferences(.comment(commentId))
+        for index in footnotes.footnotes.indices {
+            guard try BodyReferenceRemoval.remove(.comment(commentId), from: &footnotes.footnotes[index].bodyChildren) else { continue }
+            markTypedDirty("word/footnotes.xml")
         }
-
-        if paragraphIndex >= 0 && paragraphIndex < paragraphIndices.count {
-            let actualIndex = paragraphIndices[paragraphIndex]
-            if case .paragraph(var para) = body.children[actualIndex] {
-                para.commentIds.removeAll { $0 == commentId }
-                body.children[actualIndex] = .paragraph(para)
-            }
+        for index in endnotes.endnotes.indices {
+            guard try BodyReferenceRemoval.remove(.comment(commentId), from: &endnotes.endnotes[index].bodyChildren) else { continue }
+            markTypedDirty("word/endnotes.xml")
         }
-
         comments.comments.remove(at: index)
         markTypedDirty("word/comments.xml")
         markTypedDirty("word/document.xml")
@@ -3217,10 +3375,52 @@ public struct WordDocument: Equatable {
         return nil
     }
 
+    // MARK: Text-revision generators (PsychQuant/che-word-mcp#276)
+    //
+    // Offsets, refusals and emit positions live in TextRevisionSpan.swift,
+    // shared by insert, delete and move.
+
+    /// Number of paragraphs in `children`, counted the way accept / reject
+    /// and `flatParagraphIndex` count them (table cells, nested tables,
+    /// content controls; markers and raw blocks skipped).
+    static func flatParagraphCount(in children: [BodyChild]) -> Int {
+        var count = 0
+        for child in children {
+            switch child {
+            case .bookmarkMarker, .rawBlockElement: continue
+            case .paragraph: count += 1
+            case .table(let table):
+                for row in table.rows {
+                    for cell in row.cells {
+                        count += cell.paragraphs.count
+                        for nested in cell.nestedTables { count += flatParagraphCount(in: [.table(nested)]) }
+                    }
+                }
+            case .contentControl(_, let inner): count += flatParagraphCount(in: inner)
+            }
+        }
+        return count
+    }
+
     /// Insert `text` at character `position` within paragraph `paragraphIndex`,
     /// wrapping the new run with a `<w:ins>` revision. Splits an existing run
     /// when the position falls inside one (preserves the surrounding text +
     /// formatting). Returns the allocated revision id.
+    ///
+    /// PsychQuant/che-word-mcp#276: `position` is an offset in the text the
+    /// read tools show (inserted text counts, deleted text does not); at a
+    /// boundary the new text goes after deleted text there. The new run is
+    /// written in place inside `<w:ins>`, also in a paragraph read from a
+    /// file. Refused, with nothing changed: a position inside a tracked
+    /// insertion or move (nesting is che-word-mcp#293), one that would split a
+    /// run holding a tab, break, field character, image or equation, and a
+    /// paragraph whose text offsets cannot address (raw tracked changes or an
+    /// equation outside a run). The Revision records the paragraph's flat
+    /// index.
+    ///
+    /// The new text is formatted like the character before it, at position 0
+    /// like the one after it, and in a paragraph without text like the
+    /// paragraph mark (PsychQuant/che-word-mcp#296).
     ///
     /// Throws `WordError.trackChangesNotEnabled` when track changes is off
     /// (no auto-enable side effect). Throws `WordError.invalidIndex` for
@@ -3242,69 +3442,19 @@ public struct WordDocument: Equatable {
             throw WordError.invalidIndex(paragraphIndex)
         }
 
-        let totalLength = paragraph.runs.reduce(0) { $0 + $1.text.count }
-        guard position >= 0, position <= totalLength else {
-            throw WordError.invalidIndex(position)
-        }
-        // PsychQuant/che-word-mcp#275 verify round 3: text inside a tracked
-        // insertion or move needs a nested revision (che-word-mcp#293).
-        var seen = 0
-        for run in paragraph.runs {
-            let runEnd = seen + run.text.count
-            if run.revisionId != nil, seen < position, position < runEnd {
-                throw WordError.invalidParameter(
-                    "position", "\(position) is inside a tracked revision; editing inside a revision is not supported yet (che-word-mcp#293)")
-            }
-            seen = runEnd
-        }
-
         let revisionId = allocateRevisionId()
-        let resolvedAuthor = resolveAuthor(author)
-        let resolvedDate = date ?? Date()
-
-        var newRun = Run(text: text)
+        var newRun = Run(text: text, properties: paragraph.formattingForInsertion(at: position))
         newRun.revisionId = revisionId
+        paragraph.runs = try paragraph.placing([newRun], at: position)
 
-        if position == 0 {
-            paragraph.runs.insert(newRun, at: 0)
-        } else if position == totalLength {
-            paragraph.runs.append(newRun)
-        } else {
-            // Split the run that contains `position`.
-            var charsSeen = 0
-            for runIdx in 0..<paragraph.runs.count {
-                let runLength = paragraph.runs[runIdx].text.count
-                let charsAfter = charsSeen + runLength
-                if position == charsSeen {
-                    paragraph.runs.insert(newRun, at: runIdx)
-                    break
-                } else if position < charsAfter {
-                    let offsetInRun = position - charsSeen
-                    let original = paragraph.runs[runIdx]
-                    let beforeText = String(original.text.prefix(offsetInRun))
-                    let afterText = String(original.text.suffix(runLength - offsetInRun))
-
-                    var beforeRun = original
-                    beforeRun.text = beforeText
-                    var afterRun = original
-                    afterRun.text = afterText
-
-                    paragraph.runs[runIdx] = beforeRun
-                    paragraph.runs.insert(newRun, at: runIdx + 1)
-                    paragraph.runs.insert(afterRun, at: runIdx + 2)
-                    break
-                }
-                charsSeen = charsAfter
-            }
-        }
-
-        let revision = Revision(
+        var revision = Revision(
             id: revisionId,
             type: .insertion,
-            author: resolvedAuthor,
-            date: resolvedDate,
+            author: resolveAuthor(author),
+            date: date ?? Date(),
             content: text
         )
+        revision.paragraphIndex = Self.flatParagraphCount(in: Array(body.children[..<bodyIdx]))
         paragraph.revisions.append(revision)
         revisions.revisions.append(revision.anchored())
 
@@ -3318,6 +3468,14 @@ public struct WordDocument: Equatable {
     /// deletion. Splits straddling runs at the boundaries so only the deleted
     /// substring carries the revision id; the writer substitutes `<w:t>` with
     /// `<w:delText>` for those runs.
+    ///
+    /// PsychQuant/che-word-mcp#276: offsets as in `insertTextAsRevision`.
+    /// Refused, with nothing changed: an empty span; a span overlapping a
+    /// tracked insertion or move; a span with a zero-length run strictly
+    /// inside it (field characters, tabs, note references, another tracked
+    /// deletion — they used to be dropped, untracked); a span touching a run
+    /// that holds non-text content; a paragraph whose text offsets cannot
+    /// address. The Revision records the paragraph's flat index.
     ///
     /// Cross-paragraph delete is OUT OF SCOPE — `start` and `end` are character
     /// offsets within the named paragraph's text only.
@@ -3338,76 +3496,20 @@ public struct WordDocument: Equatable {
             throw WordError.invalidIndex(paragraphIndex)
         }
 
-        let totalLength = paragraph.runs.reduce(0) { $0 + $1.text.count }
-        guard start >= 0, end >= start, end <= totalLength else {
-            throw WordError.invalidIndex(end)
-        }
-        // PsychQuant/che-word-mcp#275 verify round 3: marking text of a
-        // tracked insertion as deleted took it out of the insertion, so
-        // rejecting the inserted paragraph joined it into the next one.
-        // Nesting is che-word-mcp#293.
-        var seen = 0
-        for run in paragraph.runs {
-            let runEnd = seen + run.text.count
-            if run.revisionId != nil, max(seen, start) < min(runEnd, end) {
-                throw WordError.invalidParameter(
-                    "start", "[\(start), \(end)) overlaps a tracked revision; editing inside a revision is not supported yet (che-word-mcp#293)")
-            }
-            seen = runEnd
-        }
-
         let revisionId = allocateRevisionId()
-        let resolvedAuthor = resolveAuthor(author)
-        let resolvedDate = date ?? Date()
-
-        var newRuns: [Run] = []
-        var charsSeen = 0
-        var deletedText = ""
-
-        for run in paragraph.runs {
-            let runStart = charsSeen
-            let runEnd = charsSeen + run.text.count
-
-            if runEnd <= start || runStart >= end {
-                newRuns.append(run)
-            } else {
-                let preLen = max(0, start - runStart)
-                let postLen = max(0, runEnd - end)
-                let midLen = run.text.count - preLen - postLen
-
-                if preLen > 0 {
-                    var preRun = run
-                    preRun.text = String(run.text.prefix(preLen))
-                    newRuns.append(preRun)
-                }
-                if midLen > 0 {
-                    var midRun = run
-                    let midText = String(run.text.dropFirst(preLen).prefix(midLen))
-                    midRun.text = midText
-                    midRun.revisionId = revisionId
-                    newRuns.append(midRun)
-                    deletedText += midText
-                }
-                if postLen > 0 {
-                    var postRun = run
-                    postRun.text = String(run.text.suffix(postLen))
-                    newRuns.append(postRun)
-                }
-            }
-
-            charsSeen = runEnd
-        }
-
+        let (newRuns, marked) = try paragraph.markingSpan(start: start, end: end, revisionId: revisionId)
         paragraph.runs = newRuns
+        let deletedText = marked.map(\.text).joined()
 
         var revision = Revision(
             id: revisionId,
             type: .deletion,
-            author: resolvedAuthor,
-            date: resolvedDate,
+            author: resolveAuthor(author),
+            date: date ?? Date(),
             content: deletedText
         )
         revision.originalText = deletedText
+        revision.paragraphIndex = Self.flatParagraphCount(in: Array(body.children[..<bodyIdx]))
         paragraph.revisions.append(revision)
         revisions.revisions.append(revision.anchored())
 
@@ -3421,6 +3523,12 @@ public struct WordDocument: Equatable {
     /// `fromParagraph` to `toPosition` in `toParagraph`, recording the action
     /// as a paired `<w:moveFrom>` / `<w:moveTo>` revision. The two halves get
     /// adjacent ids (returned as `(fromId, toId)` where `toId == fromId + 1`).
+    ///
+    /// PsychQuant/che-word-mcp#276: the source span follows the rules of
+    /// `deleteTextAsRevision`, the target position those of
+    /// `insertTextAsRevision`; both are checked before anything changes. The
+    /// moved text keeps its formatting and is written in place inside
+    /// `<w:moveTo>`; each Revision records its paragraph's flat index.
     ///
     /// Single-paragraph moves are rejected (`invalidParameter`) — callers should
     /// model them as a delete + insert pair instead.
@@ -3453,92 +3561,30 @@ public struct WordDocument: Equatable {
             throw WordError.invalidIndex(toParagraph)
         }
 
-        let fromTotal = fromPara.runs.reduce(0) { $0 + $1.text.count }
-        guard fromStart >= 0, fromEnd >= fromStart, fromEnd <= fromTotal else {
-            throw WordError.invalidIndex(fromEnd)
-        }
-        let toTotal = toPara.runs.reduce(0) { $0 + $1.text.count }
-        guard toPosition >= 0, toPosition <= toTotal else {
-            throw WordError.invalidIndex(toPosition)
-        }
-
         let fromId = allocateRevisionId()
         let toId = fromId + 1
+        let (newFromRuns, marked) = try fromPara.markingSpan(start: fromStart, end: fromEnd, revisionId: fromId)
+        // The moved text keeps its formatting; a format-change revision stays
+        // with the original (one id, one place).
+        let movedRuns = marked.map { run -> Run in
+            var copy = run.piece(0..<run.text.count, isFirst: false)
+            copy.revisionId = toId
+            copy.formatChangeRevisionId = nil
+            return copy
+        }
+        let newToRuns = try toPara.placing(movedRuns, at: toPosition)
+        fromPara.runs = newFromRuns
+        toPara.runs = newToRuns
+        let movedText = marked.map(\.text).joined()
+
         let resolvedAuthor = resolveAuthor(author)
         let resolvedDate = date ?? Date()
-
-        // moveFrom side: split runs at [fromStart, fromEnd), tag middle runs.
-        var newFromRuns: [Run] = []
-        var charsSeen = 0
-        var movedText = ""
-        for run in fromPara.runs {
-            let runStart = charsSeen
-            let runEnd = charsSeen + run.text.count
-            if runEnd <= fromStart || runStart >= fromEnd {
-                newFromRuns.append(run)
-            } else {
-                let preLen = max(0, fromStart - runStart)
-                let postLen = max(0, runEnd - fromEnd)
-                let midLen = run.text.count - preLen - postLen
-                if preLen > 0 {
-                    var preRun = run
-                    preRun.text = String(run.text.prefix(preLen))
-                    newFromRuns.append(preRun)
-                }
-                if midLen > 0 {
-                    var midRun = run
-                    let midText = String(run.text.dropFirst(preLen).prefix(midLen))
-                    midRun.text = midText
-                    midRun.revisionId = fromId
-                    newFromRuns.append(midRun)
-                    movedText += midText
-                }
-                if postLen > 0 {
-                    var postRun = run
-                    postRun.text = String(run.text.suffix(postLen))
-                    newFromRuns.append(postRun)
-                }
-            }
-            charsSeen = runEnd
-        }
-        fromPara.runs = newFromRuns
-
-        // moveTo side: insert a new run at toPosition.
-        var newRun = Run(text: movedText)
-        newRun.revisionId = toId
-        if toPosition == 0 {
-            toPara.runs.insert(newRun, at: 0)
-        } else if toPosition == toTotal {
-            toPara.runs.append(newRun)
-        } else {
-            var seen = 0
-            for runIdx in 0..<toPara.runs.count {
-                let length = toPara.runs[runIdx].text.count
-                let after = seen + length
-                if toPosition == seen {
-                    toPara.runs.insert(newRun, at: runIdx)
-                    break
-                } else if toPosition < after {
-                    let offsetInRun = toPosition - seen
-                    let original = toPara.runs[runIdx]
-                    var beforeRun = original
-                    beforeRun.text = String(original.text.prefix(offsetInRun))
-                    var afterRun = original
-                    afterRun.text = String(original.text.suffix(length - offsetInRun))
-                    toPara.runs[runIdx] = beforeRun
-                    toPara.runs.insert(newRun, at: runIdx + 1)
-                    toPara.runs.insert(afterRun, at: runIdx + 2)
-                    break
-                }
-                seen = after
-            }
-        }
-
         var fromRevision = Revision(
             id: fromId, type: .moveFrom, author: resolvedAuthor,
             date: resolvedDate, content: movedText
         )
         fromRevision.originalText = movedText
+        fromRevision.paragraphIndex = Self.flatParagraphCount(in: Array(body.children[..<fromBodyIdx]))
         fromPara.revisions.append(fromRevision)
         revisions.revisions.append(fromRevision.anchored())
 
@@ -3547,6 +3593,7 @@ public struct WordDocument: Equatable {
             date: resolvedDate, content: movedText
         )
         toRevision.newText = movedText
+        toRevision.paragraphIndex = Self.flatParagraphCount(in: Array(body.children[..<toBodyIdx]))
         toPara.revisions.append(toRevision)
         revisions.revisions.append(toRevision.anchored())
 
@@ -3582,7 +3629,21 @@ public struct WordDocument: Equatable {
 
         let previousProperties = paragraph.properties
         paragraph.properties = newProperties
-        paragraph.previousProperties = previousProperties
+        // #228: a section that ends here is not paragraph formatting, and
+        // `<w:pPrChange>` has no place to record its removal.
+        if newProperties.sectionBreak == nil {
+            paragraph.properties.sectionBreak = previousProperties.sectionBreak
+            paragraph.properties.sourceSection = previousProperties.sourceSection
+        }
+        // Nor does it record the paragraph mark's formatting.
+        if newProperties.markRunProperties == nil {
+            paragraph.properties.markRunProperties = previousProperties.markRunProperties
+        }
+        if let replaced = paragraph.paragraphFormatChangeRevisionId, paragraph.previousProperties != nil {
+            dropReplacedFormatChange(replaced, type: .paragraphChange, in: &paragraph)
+        } else {
+            paragraph.previousProperties = previousProperties
+        }
         paragraph.paragraphFormatChangeRevisionId = revisionId
 
         var revision = Revision(
@@ -3606,6 +3667,10 @@ public struct WordDocument: Equatable {
     /// `<w:rPrChange>` revision. The replacement is in-place — the run keeps
     /// its text and identity, only its formatting changes. Returns the
     /// allocated revision id.
+    ///
+    /// A run holds one tracked formatting change. A second one replaces the
+    /// first and keeps its earlier formatting, so rejecting it goes back to
+    /// the formatting before both (PsychQuant/che-word-mcp#288).
     public mutating func applyRunPropertiesAsRevision(
         atParagraph paragraphIndex: Int,
         atRunIndex runIndex: Int,
@@ -3630,9 +3695,16 @@ public struct WordDocument: Equatable {
         let resolvedAuthor = resolveAuthor(author)
         let resolvedDate = date ?? Date()
 
-        let previousProperties = paragraph.runs[runIndex].properties
+        var previousProperties = paragraph.runs[runIndex].properties
+        let replaced = paragraph.runs[runIndex].formatChangeRevisionId
         paragraph.runs[runIndex].properties = newProperties
         paragraph.runs[runIndex].formatChangeRevisionId = revisionId
+        if let replaced, let earlier = paragraph.revisions.first(where: { $0.id == replaced })?.previousFormat {
+            previousProperties = earlier
+            if !paragraph.runs.contains(where: { $0.formatChangeRevisionId == replaced }) {
+                dropReplacedFormatChange(replaced, type: .formatChange, in: &paragraph)
+            }
+        }
 
         var revision = Revision(
             id: revisionId,
@@ -3649,6 +3721,11 @@ public struct WordDocument: Equatable {
         markTypedDirty("word/document.xml")
 
         return revisionId
+    }
+
+    private mutating func dropReplacedFormatChange(_ id: Int, type: RevisionType, in paragraph: inout Paragraph) {
+        paragraph.revisions.removeAll { $0.id == id && $0.type == type }
+        revisions.revisions.removeAll { $0.id == id && $0.type == type && $0.source == .body }
     }
 
     /// 取得所有修訂（僅 body 來源，向後相容）
@@ -3711,7 +3788,11 @@ public struct WordDocument: Equatable {
                     return true
                 }
                 let innerStart = raw.index(after: openEnd)
-                let inner = String(raw[innerStart..<closeStart])
+                var inner = String(raw[innerStart..<closeStart])
+                // Kept content of a deletion or moved-from text (a reject).
+                if wrapperName == "del" || wrapperName == "moveFrom" {
+                    inner = RevisionMarkup.restoringDeletedText(in: inner)
+                }
                 if inner.isEmpty {
                     para.unrecognizedChildren.remove(at: idx)
                 } else {
@@ -3841,12 +3922,41 @@ public struct WordDocument: Equatable {
     }
 
     /// 接受修訂
+    ///
+    /// A tracked move is accepted as a whole: both halves and the markers of
+    /// its range (PsychQuant/che-word-mcp#289).
     public mutating func acceptRevision(revisionId: Int) throws {
+        if let move = move(containing: revisionId) {
+            try resolve(move, accepting: true)
+        } else {
+            try acceptSingleRevision(revisionId: revisionId)
+        }
+    }
+
+    private mutating func resolve(_ move: TrackedMove, accepting: Bool) throws {
+        for id in move.ids {
+            guard let blocker = treeEditBlocker(ofRevision: id) else { continue }
+            throw accepting ? RevisionError.cannotAccept(blocker) : RevisionError.cannotReject(blocker)
+        }
+        for id in move.ids {
+            if accepting {
+                try acceptSingleRevision(revisionId: id)
+            } else {
+                try rejectSingleRevision(revisionId: id)
+            }
+        }
+        finish(move, accepting: accepting)
+    }
+
+    private mutating func acceptSingleRevision(revisionId: Int) throws {
         guard let index = revisions.revisions.firstIndex(where: { $0.id == revisionId }) else {
             throw RevisionError.notFound(revisionId)
         }
 
         let revision = revisions.revisions[index]
+        if case .body = revision.source, let blocker = treeEditBlocker(ofRevision: revisionId) {
+            throw RevisionError.cannotAccept(blocker)
+        }
 
         // v0.19.4+ (#56 R3-NEW-4): mixed-content wrapper revisions live in
         // `paragraph.unrecognizedChildren` as raw XML. Strip / unwrap the raw
@@ -3904,34 +4014,18 @@ public struct WordDocument: Equatable {
         // == "reject"` guard documented this as expected — R5-CONT-4
         // also removes that guard (§17.2).
         let revisionId_ = revision.id
-        let clearAllMarkers: (inout Paragraph) -> Void = { para in
-            para.revisions.removeAll { $0.id == revisionId_ }
-            if para.paragraphFormatChangeRevisionId == revisionId_ {
-                para.paragraphFormatChangeRevisionId = nil
-            }
-            // che-word-mcp#275: accepting an inserted paragraph keeps the
-            // paragraph and drops the paragraph-mark marker too.
-            if para.markRevisionId == revisionId_ {
-                para.markRevisionId = nil
-            }
-            for j in 0..<para.runs.count {
-                if para.runs[j].revisionId == revisionId_ {
-                    para.runs[j].revisionId = nil
-                }
-                if para.runs[j].formatChangeRevisionId == revisionId_ {
-                    para.runs[j].formatChangeRevisionId = nil
-                }
-            }
+        let resolveMarkers: (inout Paragraph) -> Void = { para in
+            para.resolveRevisions(accepting: true, only: revision)
         }
 
         var partKeyForDirty = "word/document.xml"
         switch revision.type {
-        case .insertion:
+        case .insertion, .moveTo:
             // 接受插入：移除標記，保留文字（文字已在文件中）。
             // R5-CONT-4 P0 #1: ALSO clear paragraph + run revision-id
             // refs so Paragraph.toXML stops wrapping runs in <w:ins>.
-            if let key = applyToParagraphs(carrying: revisionId_, type: revision.type, in: revision.source, mutate: clearAllMarkers)
-                ?? (revision.isAnchored ? nil : applyToParagraph(at: revision.paragraphIndex, in: revision.source, mutate: clearAllMarkers)) {
+            if let key = applyToParagraphs(carrying: revisionId_, type: revision.type, in: revision.source, mutate: resolveMarkers)
+                ?? (revision.isAnchored ? nil : applyToParagraph(at: revision.paragraphIndex, in: revision.source, mutate: resolveMarkers)) {
                 partKeyForDirty = key
             } else {
                 // Soft-fail: the typed Revision exists but no matching
@@ -3940,15 +4034,11 @@ public struct WordDocument: Equatable {
                 // operation is semantically "no-op cleanup" not "error".
                 partKeyForDirty = try sourceToPartKey(revision.source, revisionId: revisionId)
             }
-        case .deletion:
+        case .deletion, .moveFrom:
             // 接受刪除：實際移除被標記為刪除的文字 AND clear marker.
             // PsychQuant/che-word-mcp#280: remove the runs carrying the id.
             // Matching `originalText` removed every occurrence of the deleted
             // text in the paragraph, not just the deleted span.
-            let removeAndClear: (inout Paragraph) -> Void = { para in
-                para.runs.removeAll { $0.revisionId == revisionId_ }
-                clearAllMarkers(&para)
-            }
             // A revision with no marker anywhere (built directly through the
             // public model rather than read or generated) has nothing to
             // locate it by except its recorded index and text.
@@ -3959,9 +4049,9 @@ public struct WordDocument: Equatable {
                         para.runs[j].text = para.runs[j].text.replacingOccurrences(of: txt, with: "")
                     }
                 }
-                clearAllMarkers(&para)
+                resolveMarkers(&para)
             }
-            if let key = applyToParagraphs(carrying: revisionId_, type: revision.type, in: revision.source, mutate: removeAndClear)
+            if let key = applyToParagraphs(carrying: revisionId_, type: revision.type, in: revision.source, mutate: resolveMarkers)
                 ?? (revision.isAnchored ? nil : applyToParagraph(at: revision.paragraphIndex, in: revision.source, mutate: legacyRemoveAndClear)) {
                 partKeyForDirty = key
             } else {
@@ -3975,21 +4065,25 @@ public struct WordDocument: Equatable {
                 }
                 throw RevisionError.notFound(revisionId)
             }
-        case .formatting, .paragraphChange, .formatChange, .moveFrom, .moveTo:
+        case .formatting, .paragraphChange, .formatChange:
             // R5-CONT-4 P0 #1: clear paragraph/run revision-id refs
-            // (rPrChange / pPrChange / move-from/to wrapper emit) so
+            // (rPrChange / pPrChange emit) so
             // toXML stops wrapping. Soft-fail on miss (legitimate
             // already-cleared state).
-            if let key = applyToParagraphs(carrying: revisionId_, type: revision.type, in: revision.source, mutate: clearAllMarkers)
-                ?? (revision.isAnchored ? nil : applyToParagraph(at: revision.paragraphIndex, in: revision.source, mutate: clearAllMarkers)) {
+            if let key = applyToParagraphs(carrying: revisionId_, type: revision.type, in: revision.source, mutate: resolveMarkers)
+                ?? (revision.isAnchored ? nil : applyToParagraph(at: revision.paragraphIndex, in: revision.source, mutate: resolveMarkers)) {
                 partKeyForDirty = key
             } else {
                 partKeyForDirty = try sourceToPartKey(revision.source, revisionId: revisionId)
             }
         }
 
-        // 移除修訂記錄
+        // 移除修訂記錄。Every carrier of the id was resolved, so an entry for
+        // each of them goes (one id on several elements, ooxml-swift#231).
         revisions.revisions.remove(at: index)
+        revisions.revisions.removeAll {
+            $0.isAnchored && $0.id == revisionId && $0.type == revision.type && $0.source == revision.source
+        }
         markTypedDirty(partKeyForDirty)
     }
 
@@ -4098,7 +4192,7 @@ public struct WordDocument: Equatable {
 
     /// The body children of the part `source` names, with its dirty-tracking
     /// key; nil when that part no longer exists.
-    private mutating func withPartChildren<T>(
+    mutating func withPartChildren<T>(
         _ source: RevisionSource, _ work: (inout [BodyChild]) -> T
     ) -> (T, String)? {
         switch source {
@@ -4142,6 +4236,8 @@ public struct WordDocument: Equatable {
                     hit = true
                 }
             case .table(var table):
+                // Every look at the rows of a tree-backed table walks its node.
+                _ = table.detachFromNode()
                 var changed = false
                 for r in 0..<table.rows.count {
                     for c in 0..<table.rows[r].cells.count {
@@ -4224,6 +4320,32 @@ public struct WordDocument: Equatable {
         return "revision \(revisionId) inserted a paragraph whose paragraph mark cannot be rejected yet: the paragraph still holds content other than text (bookmarks, comment ranges, hyperlinks, fields, content controls or note references) that Word would merge into the next paragraph — reject or remove that content first"
     }
 
+    static func nothingLeft(_ para: Paragraph) -> Bool {
+        !para.hasNonRunContent && para.runs.allSatisfy {
+            $0.text.isEmpty && $0.drawing == nil && $0.rawXML == nil && ($0.rawElements ?? []).isEmpty
+        }
+    }
+
+    /// A join moves runs only. Anything else left in the paragraph keeps it
+    /// — never deleted (che-word-mcp#275 R2).
+    static func canJoin(_ para: Paragraph, into next: Paragraph) -> Bool {
+        !para.hasNonRunContent && (next.xmlNode == nil || next.storedFieldsMatchNode)
+    }
+
+    /// Moves `para`'s runs to the front of `next`, carrying the Revision
+    /// definitions they reference. In a source-positioned `next` they take
+    /// its lowest position, so the saved order matches the model.
+    static func join(_ para: Paragraph, into next: inout Paragraph) {
+        var moved = para.runs
+        let front = next.minimumSourcePosition
+        for k in moved.indices { moved[k].position = front }
+        next.runs = moved + next.runs
+        let ids = Set(moved.flatMap { [$0.revisionId, $0.formatChangeRevisionId].compactMap { $0 } })
+        for rev in para.revisions where ids.contains(rev.id) && !next.revisions.contains(where: { $0.id == rev.id }) {
+            next.revisions.append(rev)
+        }
+    }
+
     /// Word's own `_GoBack` bookmark (the last edit position) and proofing
     /// markers carry no content; a rejected paragraph does not keep them.
     static func droppingTransientMarkers(_ para: Paragraph) -> Paragraph {
@@ -4282,8 +4404,8 @@ public struct WordDocument: Equatable {
     /// paragraph MARK, that mark no longer exists. Word drops the paragraph
     /// when nothing of it is left, and otherwise joins what is left onto the
     /// following paragraph (whose mark survives). A cell keeps at least one
-    /// paragraph; a join only happens into a detached paragraph (a
-    /// tree-backed one cannot take new runs through `runs`), otherwise the
+    /// paragraph; a join only happens into the block right after it, a
+    /// paragraph whose node was not edited; otherwise the
     /// paragraph stays and only its marker is cleared. Same traversal order
     /// as `applyToFlatParagraphRecursive`. Returns true once `target` is
     /// reached.
@@ -4309,31 +4431,8 @@ public struct WordDocument: Equatable {
         revisionId: Int,
         keepLastParagraph: Bool = false
     ) -> MarkRejection? {
-        func nothingLeft(_ para: Paragraph) -> Bool {
-            !para.hasNonRunContent && para.runs.allSatisfy {
-                $0.text.isEmpty && $0.drawing == nil && $0.rawXML == nil && ($0.rawElements ?? []).isEmpty
-            }
-        }
-        /// A join moves runs only. Anything else left in the paragraph keeps
-        /// it (with its mark cleared) — never deleted (che-word-mcp#275 R2).
-        func canJoin(_ para: Paragraph, into next: Paragraph) -> Bool {
-            !para.hasNonRunContent && next.xmlNode == nil
-        }
-        /// Moves `para`'s runs to the front of `next`, carrying the Revision
-        /// definitions they reference. In a source-positioned `next` they take
-        /// its lowest position, so the saved order matches the model.
-        func join(_ para: Paragraph, into next: inout Paragraph) {
-            var moved = para.runs
-            let front = next.minimumSourcePosition
-            for k in moved.indices { moved[k].position = front }
-            next.runs = moved + next.runs
-            let ids = Set(moved.flatMap { [$0.revisionId, $0.formatChangeRevisionId].compactMap { $0 } })
-            for rev in para.revisions where ids.contains(rev.id) && !next.revisions.contains(where: { $0.id == rev.id }) {
-                next.revisions.append(rev)
-            }
-        }
         /// Shared remove-or-join on one sibling array of paragraphs.
-        func resolve(_ paras: inout [Paragraph], at p: Int, keepAtLeastOne: Bool) -> MarkRejection {
+        func resolve(_ paras: inout [Paragraph], at p: Int, keepAtLeastOne: Bool, isNextAdjacent: Bool) -> MarkRejection {
             var para = droppingTransientMarkers(paras[p])
             para.markRevisionId = nil
             para.revisions.removeAll { $0.id == revisionId }
@@ -4344,7 +4443,7 @@ public struct WordDocument: Equatable {
                 }
                 paras[p] = para
                 return .keptEmpty
-            } else if p + 1 < paras.count, canJoin(para, into: paras[p + 1]) {
+            } else if isNextAdjacent, p + 1 < paras.count, canJoin(para, into: paras[p + 1]) {
                 join(para, into: &paras[p + 1])
                 paras.remove(at: p)
                 return .joined
@@ -4387,7 +4486,10 @@ public struct WordDocument: Equatable {
                         if counter + count > target {
                             let p = target - counter
                             guard table.rows[r].cells[c].paragraphs[p].markRevisionId == revisionId else { return .untouched }
-                            let outcome = resolve(&table.rows[r].cells[c].paragraphs, at: p, keepAtLeastOne: true)
+                            let isNextAdjacent = table.rows[r].cells[c].isFollowedByParagraph(p)
+                            let outcome = resolve(
+                                &table.rows[r].cells[c].paragraphs, at: p, keepAtLeastOne: true,
+                                isNextAdjacent: isNextAdjacent)
                             children[i] = .table(table)
                             return outcome
                         }
@@ -4479,12 +4581,26 @@ public struct WordDocument: Equatable {
     }
 
     /// 拒絕修訂
+    ///
+    /// A tracked move is rejected as a whole: both halves and the markers of
+    /// its range (PsychQuant/che-word-mcp#289).
     public mutating func rejectRevision(revisionId: Int) throws {
+        if let move = move(containing: revisionId) {
+            try resolve(move, accepting: false)
+        } else {
+            try rejectSingleRevision(revisionId: revisionId)
+        }
+    }
+
+    private mutating func rejectSingleRevision(revisionId: Int) throws {
         guard let index = revisions.revisions.firstIndex(where: { $0.id == revisionId }) else {
             throw RevisionError.notFound(revisionId)
         }
 
         let revision = revisions.revisions[index]
+        if case .body = revision.source, let blocker = treeEditBlocker(ofRevision: revisionId) {
+            throw RevisionError.cannotReject(blocker)
+        }
 
         // v0.19.4+ (#56 R3-NEW-4): mirror of acceptRevision's mixed-content
         // handling. Reject of an insertion drops the wrapper AND inner content
@@ -4535,58 +4651,42 @@ public struct WordDocument: Equatable {
         var partKeyForDirty = "word/document.xml"
         switch revision.type {
         case .insertion:
-            // Reject insertion: remove the inserted text AND clear typed
-            // Revision marker on paragraph + run level so the writer
-            // doesn't re-emit the <w:ins> wrapper around now-empty runs.
+            // Reject insertion: the runs carrying the id go (che-word-mcp#280),
+            // and every paragraph whose mark it inserted (che-word-mcp#275) is
+            // removed or joined into the next one — all of them, when a file
+            // uses the id on several marks (ooxml-swift#231).
             //
-            // v0.19.5+ (#56 R5-CONT-3 §15.6 matrix-pin caught): pre-fix
-            // R5-CONT-2 §13.3 only ran removeText but left
-            // paragraph.revisions[id] + run.revisionId intact. The
-            // wrapper would re-emit on save with empty text — silent
-            // file-state inconsistency. Extends §15.1's clearMarker
-            // pattern to the insertion-reject path.
-            // PsychQuant/che-word-mcp#280: remove the runs carrying the id.
-            // Matching `newText` failed as soon as the inserted text spanned
-            // several runs or was edited, and could hit another paragraph's
-            // text through a stale `paragraphIndex`.
-            let removeAndClear: (inout Paragraph) -> Void = { para in
-                para.runs.removeAll { $0.revisionId == revisionId }
-                para.revisions.removeAll { $0.id == revisionId }
-            }
-            // che-word-mcp#275: did this revision also insert a paragraph mark?
-            // Located by the marker itself, in the revision's own part. Round 3:
-            // refuse before changing anything when the mark's paragraph holds
-            // content the rejection cannot carry along.
-            let markTarget: Int? = withPartChildren(revision.source) { children in
-                Self.flatParagraphIndex(in: children) { $0.markRevisionId == revisionId }
-            }?.0 ?? nil
+            // Done on a copy of the part's content, so that a mark that cannot
+            // be rejected leaves everything as it was.
             var isBodySource = false
             if case .body = revision.source { isBodySource = true }
-            if let markTarget,
-               let blocker = withPartChildren(revision.source, { children in
-                   Self.paragraph(atFlat: markTarget, in: children)
-                       .flatMap { Self.markRejectionBlocker($0, revisionId: revisionId) }
-               })?.0 ?? nil {
-                throw RevisionError.cannotReject(blocker)
+            let attempt = withPartChildren(revision.source) { children -> (found: Bool, blocker: String?) in
+                var copy = children
+                guard Self.applyToCarriers(in: &copy, revisionId: revisionId, type: .insertion, mutate: {
+                    $0.resolveRevisions(accepting: false, only: revision)
+                }) else { return (false, nil) }
+                while let target = Self.flatParagraphIndex(in: copy, where: { $0.markRevisionId == revisionId }) {
+                    if let paragraph = Self.paragraph(atFlat: target, in: copy),
+                       let blocker = Self.markRejectionBlocker(paragraph, revisionId: revisionId) {
+                        return (true, blocker)
+                    }
+                    var counter = 0
+                    let outcome = Self.rejectInsertedParagraphMark(
+                        in: &copy, target: target, counter: &counter,
+                        revisionId: revisionId, keepLastParagraph: !isBodySource)
+                    // Text left after the inserted runs go needs a following
+                    // paragraph to join; without one (a table or content
+                    // control follows, or it is the container's last paragraph)
+                    // the mark would just be cleared — accepted.
+                    if outcome == .keptWithContent {
+                        return (true, "revision \(revisionId) inserted a paragraph mark whose paragraph keeps text that has no following paragraph to join (it is the last paragraph of its container, or a table or content control follows) — rejecting the mark there is not supported yet")
+                    }
+                    if outcome == nil || outcome == .untouched { break }
+                }
+                children = copy
+                return (true, nil)
             }
-            // Round 4: text left after the inserted runs go needs a
-            // following paragraph to join; without one (a table or content
-            // control follows, or it is the container's last paragraph) the
-            // mark would just be cleared — accepted. Dry run on a copy.
-            if let markTarget,
-               withPartChildren(revision.source, { children -> MarkRejection? in
-                   var copy = children
-                   _ = Self.applyToCarriers(in: &copy, revisionId: revisionId, type: .insertion) { para in
-                       para.runs.removeAll { $0.revisionId == revisionId }
-                   }
-                   var counter = 0
-                   return Self.rejectInsertedParagraphMark(
-                       in: &copy, target: markTarget, counter: &counter,
-                       revisionId: revisionId, keepLastParagraph: !isBodySource)
-               })?.0 == .keptWithContent {
-                throw RevisionError.cannotReject(
-                    "revision \(revisionId) inserted a paragraph mark whose paragraph keeps text that has no following paragraph to join (it is the last paragraph of its container, or a table or content control follows) — rejecting the mark there is not supported yet")
-            }
+            if let blocker = attempt?.0.blocker { throw RevisionError.cannotReject(blocker) }
             // Marker-less revision (built directly through the public model):
             // only its recorded index and text locate it.
             let newText = revision.newText
@@ -4598,102 +4698,49 @@ public struct WordDocument: Equatable {
                 }
                 para.revisions.removeAll { $0.id == revisionId }
             }
-            if let key = applyToParagraphs(carrying: revisionId, type: revision.type, in: revision.source, mutate: removeAndClear)
-                ?? (revision.isAnchored ? nil : applyToParagraph(at: revision.paragraphIndex, in: revision.source, mutate: legacyRemoveAndClear)) {
+            if let (result, key) = attempt, result.found {
+                partKeyForDirty = key
+            } else if revision.isAnchored {
+                // Orphan (che-word-mcp#275 round 3): nothing carries it any
+                // more — its paragraph was removed. Drop the entry; touch no text.
+                revisions.revisions.remove(at: index)
+                return
+            } else if let key = applyToParagraph(at: revision.paragraphIndex, in: revision.source, mutate: legacyRemoveAndClear) {
                 partKeyForDirty = key
             } else {
+                throw RevisionError.notFound(revisionId)
+            }
+        case .deletion, .formatting, .paragraphChange, .formatChange, .moveFrom, .moveTo:
+            // Deleted and moved-from text becomes live text again
+            // (che-word-mcp#291), moved-to text goes (che-word-mcp#289), and
+            // the earlier formatting comes back (che-word-mcp#288). The markers
+            // on the paragraph and its runs go with it: the writer emits the
+            // revision from those, not from `revisions`.
+            let resolveMarkers: (inout Paragraph) -> Void = { para in
+                para.resolveRevisions(accepting: false, only: revision)
+            }
+            if let key = applyToParagraphs(carrying: revisionId, type: revision.type, in: revision.source, mutate: resolveMarkers)
+                ?? (revision.isAnchored ? nil : applyToParagraph(at: revision.paragraphIndex, in: revision.source, mutate: resolveMarkers)) {
+                partKeyForDirty = key
+            } else if revision.type == .deletion {
                 if revision.isAnchored {
-                    // Orphan (che-word-mcp#275 round 3): nothing carries it any
-                    // more — its paragraph was removed. Drop the entry; touch no text.
+                    // Orphan (che-word-mcp#275 round 3): see above.
                     revisions.revisions.remove(at: index)
                     return
                 }
                 throw RevisionError.notFound(revisionId)
-            }
-            if let markTarget {
-                _ = withPartChildren(revision.source) { children in
-                    var counter = 0
-                    Self.rejectInsertedParagraphMark(
-                        in: &children, target: markTarget, counter: &counter,
-                        revisionId: revisionId, keepLastParagraph: !isBodySource)
-                }
-            }
-        case .deletion:
-            // Reject deletion: restore the deleted text by clearing the
-            // typed Revision marker on the paragraph + run level. The text
-            // already lives in the runs (marked but not removed); the
-            // wrapper emit is driven by paragraph.revisions + run.revisionId,
-            // so we MUST clear both for the file to converge with the API
-            // state. Honor source for dirty-tracking.
-            //
-            // v0.19.5+ (#56 R5-CONT-3 P0 #1): pre-fix this branch only set
-            // partKeyForDirty and let `revisions.revisions.remove(at: index)`
-            // clean the document-scope list. paragraph.revisions still
-            // contained the Revision id; run.revisionId still referenced it;
-            // Paragraph.toXML() (Paragraph.swift:330-345) still grouped
-            // matching runs into <w:del> wrappers on save → silent
-            // inconsistency between API state ("rejected") and file state
-            // (still wrapped). DA C1 / R5-CONT-2 verify P0.
-            let revisionId = revision.id
-            let clearMarker: (inout Paragraph) -> Void = { para in
-                para.revisions.removeAll { $0.id == revisionId }
-                for j in 0..<para.runs.count {
-                    if para.runs[j].revisionId == revisionId {
-                        para.runs[j].revisionId = nil
-                    }
-                }
-            }
-            if let key = applyToParagraphs(carrying: revisionId, type: revision.type, in: revision.source, mutate: clearMarker)
-                ?? (revision.isAnchored ? nil : applyToParagraph(at: revision.paragraphIndex, in: revision.source, mutate: clearMarker)) {
-                partKeyForDirty = key
             } else {
-                if revision.isAnchored {
-                    // Orphan (che-word-mcp#275 round 3): nothing carries it any
-                    // more — its paragraph was removed. Drop the entry; touch no text.
-                    revisions.revisions.remove(at: index)
-                    return
-                }
-                throw RevisionError.notFound(revisionId)
-            }
-        case .formatting, .paragraphChange, .formatChange, .moveFrom, .moveTo:
-            // v0.19.5+ (#56 R5-CONT-3 P1 #2): mirror P0 #1's clear-marker
-            // pattern. These types don't have body-text mutation to undo,
-            // but the marker DOES need to be cleared to converge file
-            // state with API state (otherwise the writer keeps emitting
-            // the wrapper). pPrChange uses paragraph.paragraphFormatChangeRevisionId;
-            // rPrChange uses run.formatChangeRevisionId; moveFrom/moveTo
-            // share the run.revisionId pattern with insertion/deletion.
-            let revisionId = revision.id
-            let clearAllMarkers: (inout Paragraph) -> Void = { para in
-                para.revisions.removeAll { $0.id == revisionId }
-                if para.paragraphFormatChangeRevisionId == revisionId {
-                    para.paragraphFormatChangeRevisionId = nil
-                }
-                for j in 0..<para.runs.count {
-                    if para.runs[j].revisionId == revisionId {
-                        para.runs[j].revisionId = nil
-                    }
-                    if para.runs[j].formatChangeRevisionId == revisionId {
-                        para.runs[j].formatChangeRevisionId = nil
-                    }
-                }
-            }
-            if let key = applyToParagraphs(carrying: revisionId, type: revision.type, in: revision.source, mutate: clearAllMarkers)
-                ?? (revision.isAnchored ? nil : applyToParagraph(at: revision.paragraphIndex, in: revision.source, mutate: clearAllMarkers)) {
-                partKeyForDirty = key
-            } else {
-                // For format/move types where the typed Revision exists but
-                // no matching paragraph carries any revision-id reference
-                // (legitimate when the marker was already cleared), honor
-                // source for dirty-tracking and fall through to the
-                // remove-from-document-revisions step. Don't throw notFound
-                // because the operation is semantically "no-op" not "error".
+                // The markers were already gone: only the entry is left.
                 partKeyForDirty = try sourceToPartKey(revision.source, revisionId: revisionId)
             }
         }
 
-        // 移除修訂記錄
+        // 移除修訂記錄。Every carrier of the id was resolved, so an entry for
+        // each of them goes (one id on several elements, ooxml-swift#231).
         revisions.revisions.remove(at: index)
+        revisions.revisions.removeAll {
+            $0.isAnchored && $0.id == revisionId && $0.type == revision.type && $0.source == revision.source
+        }
         markTypedDirty(partKeyForDirty)
     }
 
@@ -4725,36 +4772,20 @@ public struct WordDocument: Equatable {
     /// semantics) so a single orphan id cannot block the rest. Closes
     /// DA-N9 — the silent-corruption mode where `try?` swallowed all
     /// failures and let the caller assume all-clear.
+    ///
+    /// Also resolves what `getRevisionsFull()` does not list: paragraph marks,
+    /// table rows, and the records of earlier formatting
+    /// (PsychQuant/che-word-mcp#323). Anything left — see
+    /// `revisionMarkupCounts()` — is reported by its id in the same error.
     public mutating func tryAcceptAllRevisions() throws {
-        var failedIds: [Int] = []
-        // 從後往前接受，避免索引問題
-        for revision in revisions.revisions.reversed() {
-            do {
-                try acceptRevision(revisionId: revision.id)
-            } catch {
-                failedIds.append(revision.id)
-            }
-        }
-        if !failedIds.isEmpty {
-            throw RevisionError.partialFailure(failedIds)
-        }
+        try resolveAllRevisions(accepting: true)
     }
 
     /// v0.19.5+ (#56 R5 P1 #5): throwing variant of `rejectAllRevisions`.
-    /// See `tryAcceptAllRevisions` — same aggregate-failure semantics.
+    /// See `tryAcceptAllRevisions` — same aggregate-failure semantics, and the
+    /// same structural changes.
     public mutating func tryRejectAllRevisions() throws {
-        var failedIds: [Int] = []
-        // 從後往前拒絕，避免索引問題
-        for revision in revisions.revisions.reversed() {
-            do {
-                try rejectRevision(revisionId: revision.id)
-            } catch {
-                failedIds.append(revision.id)
-            }
-        }
-        if !failedIds.isEmpty {
-            throw RevisionError.partialFailure(failedIds)
-        }
+        try resolveAllRevisions(accepting: false)
     }
 
     // MARK: - Footnote Operations
@@ -4800,22 +4831,10 @@ public struct WordDocument: Equatable {
             throw FootnoteError.notFound(footnoteId)
         }
 
-        // 從段落中移除腳註參照
-        let paragraphIndex = footnotes.footnotes[index].paragraphIndex
-        let paragraphIndices = body.children.enumerated().compactMap { (i, child) -> Int? in
-            if case .paragraph = child { return i }
-            return nil
-        }
-
-        if paragraphIndex >= 0 && paragraphIndex < paragraphIndices.count {
-            let actualIndex = paragraphIndices[paragraphIndex]
-            if case .paragraph(var para) = body.children[actualIndex] {
-                para.footnoteIds.removeAll { $0 == footnoteId }
-                body.children[actualIndex] = .paragraph(para)
-            }
-        }
-
+        // 移除正文裡的腳註引用，表格、內容控制項與保留的原始 XML 裡的也算（#245）
+        try removeBodyReferences(.footnote(footnoteId))
         footnotes.footnotes.remove(at: index)
+        revisions.revisions.removeAll { $0.source == .footnote(id: footnoteId) }
         markTypedDirty("word/footnotes.xml")
         markTypedDirty("word/document.xml")
     }
@@ -4870,22 +4889,10 @@ public struct WordDocument: Equatable {
             throw EndnoteError.notFound(endnoteId)
         }
 
-        // 從段落中移除尾註參照
-        let paragraphIndex = endnotes.endnotes[index].paragraphIndex
-        let paragraphIndices = body.children.enumerated().compactMap { (i, child) -> Int? in
-            if case .paragraph = child { return i }
-            return nil
-        }
-
-        if paragraphIndex >= 0 && paragraphIndex < paragraphIndices.count {
-            let actualIndex = paragraphIndices[paragraphIndex]
-            if case .paragraph(var para) = body.children[actualIndex] {
-                para.endnoteIds.removeAll { $0 == endnoteId }
-                body.children[actualIndex] = .paragraph(para)
-            }
-        }
-
+        // 移除正文裡的尾註引用，表格、內容控制項與保留的原始 XML 裡的也算（#245）
+        try removeBodyReferences(.endnote(endnoteId))
         endnotes.endnotes.remove(at: index)
+        revisions.revisions.removeAll { $0.source == .endnote(id: endnoteId) }
         markTypedDirty("word/endnotes.xml")
         markTypedDirty("word/document.xml")
     }
@@ -5085,13 +5092,12 @@ extension WordDocument {
     /// per che-word-mcp#67 F2 (inline anchor semantics are ambiguous —
     /// "append OMML run into existing para containing this text" vs
     /// "insert new para before/after the matching para"); other anchors
-    /// throw `InsertLocationError.inlineModeRequiresParagraphIndex` (post-#91;
-    /// pre-#91 abused `.invalidParagraphIndex(-1)` as a sentinel which lied
-    /// about the failure shape).
+    /// throw `InsertLocationError.inlineModeRequiresParagraphIndexForAnchor`,
+    /// which names the anchor kind that was passed (#23).
     ///
     /// - Throws: `InsertLocationError` on anchor resolution failure;
-    ///   `InsertLocationError.inlineModeRequiresParagraphIndex` for inline-mode
-    ///   non-`paragraphIndex` anchors;
+    ///   `InsertLocationError.inlineModeRequiresParagraphIndexForAnchor` for
+    ///   inline-mode non-`paragraphIndex` anchors;
     ///   `InsertLocationError.invalidParagraphIndex(idx)` for inline-mode
     ///   `.paragraphIndex(idx)` with out-of-range `idx` (post-#91; pre-#91 this
     ///   silently no-op'd via the deprecated `Int?` overload).
@@ -5102,35 +5108,16 @@ extension WordDocument {
     ) throws {
         if !displayMode {
             // che-word-mcp#67 F2: inline equation rejects non-paragraphIndex
-            // anchors. che-word-mcp#91 Defect 2: explicit bounds-check before
-            // delegating to legacy `Int?` overload, which silently no-ops on
-            // out-of-range index (asymmetric vs display mode's throw).
-            //
-            // che-word-mcp#91 verify F1 (convergent finding from Codex P1 +
-            // Devil's Advocate DA-1): bounds-check MUST count only top-level
-            // `.paragraph` body children, NOT `getParagraphs().count` which
-            // recurses into block-level `.contentControl` (Document.swift:222).
-            // The legacy `Int?` overload's loop at line 4044 below ONLY
-            // enumerates direct top-level paragraphs (no SDT descent), so a
-            // narrower count is what the delegate can actually reach.
-            // Pre-corrective bug: doc shape `[.contentControl(_, [.paragraph])]`
-            // has `getParagraphs().count == 1`, so `.paragraphIndex(0)` passed
-            // the guard but the delegate found zero matches and silently
-            // no-op'd — exactly the failure class Defect 2 was meant to fix.
-            if case .paragraphIndex(let idx) = location {
-                let topLevelParagraphCount = body.children.reduce(0) { count, child in
-                    if case .paragraph = child { return count + 1 }
-                    return count
-                }
-                guard idx >= 0, idx < topLevelParagraphCount else {
-                    throw InsertLocationError.invalidParagraphIndex(idx)
-                }
-                insertEquation(at: idx, latex: latex, displayMode: false)
-                return
+            // anchors. An index that reaches no direct body paragraph throws
+            // (che-word-mcp#91): paragraphs inside a block-level content
+            // control are not counted.
+            guard case .paragraphIndex(let idx) = location else {
+                throw InsertLocationError.inlineModeRequiresParagraphIndexForAnchor(location.anchorKindName)
             }
-            // che-word-mcp#91 Defect 1: dedicated error case (was
-            // `.invalidParagraphIndex(-1)` sentinel pre-fix).
-            throw InsertLocationError.inlineModeRequiresParagraphIndex
+            guard appendInlineEquation(latex: latex, toTopLevelParagraph: idx) else {
+                throw InsertLocationError.invalidParagraphIndex(idx)
+            }
+            return
         }
 
         // Display mode: build the equation paragraph then route through
@@ -5160,19 +5147,23 @@ extension WordDocument {
     ///
     /// **Deprecated in v0.21.5** — use the `InsertLocation` overload above
     /// for anchor-aware insertion. This Int?-only signature will be removed
-    /// in ooxml-swift 1.0 (alongside other 1.0 deprecations: `MathEquation`
-    /// flat-string OMML emit, `Hyperlink.text` setter, `Paragraph.commentIds`
-    /// field).
-    @available(*, deprecated, message: "Use insertEquation(at: InsertLocation, latex:, displayMode:) for anchor-aware insertion. Will be removed in ooxml-swift 1.0.")
+    /// in a future major version (alongside the other deprecations:
+    /// `MathEquation` flat-string OMML emit, `Hyperlink.text` setter,
+    /// `Paragraph.commentIds`).
+    ///
+    /// It cannot throw, so in inline mode an index that reaches no direct body
+    /// paragraph (out of range, or only inside a content control) leaves the
+    /// document as it is (#22). The `InsertLocation` overload throws
+    /// `InsertLocationError.invalidParagraphIndex` for the same input.
+    @available(*, deprecated, message: "Use insertEquation(at: InsertLocation, latex:, displayMode:) for anchor-aware insertion. WARNING: in inline mode this overload does nothing, without an error, when the index is out of range or the paragraph is inside a content control; the new overload throws. Will be removed in a future major version.")
     public mutating func insertEquation(
         at paragraphIndex: Int? = nil,
         latex: String,
         displayMode: Bool = false
     ) {
-        let equation = MathEquation(latex: latex, displayMode: displayMode)
-
         if displayMode {
             // 獨立區塊公式，建立新段落
+            let equation = MathEquation(latex: latex, displayMode: true)
             var para = Paragraph()
             var run = Run(text: "")
             run.properties.rawXML = equation.toXML()
@@ -5186,25 +5177,38 @@ extension WordDocument {
             }
         } else {
             // 行內公式，加入到現有段落
-            if let idx = paragraphIndex, idx >= 0 && idx < getParagraphs().count {
-                var childIndex = 0
-                for (i, child) in body.children.enumerated() {
-                    if case .paragraph = child {
-                        if childIndex == idx {
-                            var run = Run(text: "")
-                            run.properties.rawXML = equation.toXML()
-                            if case .paragraph(var para) = body.children[i] {
-                                para.runs.append(run)
-                                body.children[i] = .paragraph(para)
-                            }
-                            markTypedDirty("word/document.xml")
-                            return
-                        }
-                        childIndex += 1
-                    }
-                }
+            if let idx = paragraphIndex {
+                _ = appendInlineEquation(latex: latex, toTopLevelParagraph: idx)
             }
         }
+    }
+
+    /// Append an inline equation to the Nth `.paragraph` that is a direct
+    /// child of the body, in one walk (#21). Returns `false`, with the
+    /// document unchanged, when there is no such paragraph.
+    private mutating func appendInlineEquation(
+        latex: String,
+        toTopLevelParagraph paragraphIndex: Int
+    ) -> Bool {
+        guard paragraphIndex >= 0 else { return false }
+        var remaining = paragraphIndex
+        for i in body.children.indices {
+            guard case .paragraph(var para) = body.children[i] else { continue }
+            guard remaining == 0 else {
+                remaining -= 1
+                continue
+            }
+            let omml = MathEquation(latex: latex, displayMode: false).toXML()
+            var run = Run(text: "")
+            run.properties.rawXML = omml
+            // Same as display mode: the read side looks at `run.rawXML`.
+            run.rawXML = omml
+            para.runs.append(run)
+            body.children[i] = .paragraph(para)
+            markTypedDirty("word/document.xml")
+            return true
+        }
+        return false
     }
 
     // MARK: - Advanced Paragraph Formatting
@@ -6048,7 +6052,8 @@ extension WordDocument {
     ///
     /// Locates the ContentControl anywhere in the document tree (paragraph
     /// children, block-level wrappers, nested children). Replaces the
-    /// content with a single run containing `newText`. The SDT's `<w:sdtPr>`
+    /// content, nested controls included (#303), with a single run
+    /// containing `newText`. The SDT's `<w:sdtPr>`
     /// (tag, alias, type, lockType, placeholder) is preserved untouched.
     ///
     /// - Throws: `WordError.contentControlNotFound(id)` when no SDT has the
@@ -6057,29 +6062,31 @@ extension WordDocument {
     ///   checkbox, group, repeatingSection).
     public mutating func updateContentControl(id: Int, newText: String) throws {
         let escaped = Self.escapeContentControlText(newText)
-        let newContent = "<w:p><w:r><w:t xml:space=\"preserve\">\(escaped)</w:t></w:r></w:p>"
+        let newContent = "<w:r><w:t xml:space=\"preserve\">\(escaped)</w:t></w:r>"
 
-        let result = try mutateContentControl(id: id) { control in
+        let result = try mutateContentControl(id: id, blocks: [.paragraph(Paragraph(text: newText))]) { control in
             switch control.sdt.type {
             case .picture, .dropDownList, .comboBox, .checkbox, .group,
                  .repeatingSection, .repeatingSectionItem:
                 throw WordError.unsupportedSDTType(control.sdt.type)
             case .richText, .plainText, .date, .bibliography, .citation:
                 control.content = newContent
+                control.children = []
             }
         }
         guard result else { throw WordError.contentControlNotFound(id) }
+        refreshTables()
         markTypedDirty("word/document.xml")
     }
 
     /// Replace the entire `<w:sdtContent>` region of a ContentControl with
     /// the supplied content.
     ///
-    /// The content is checked before it is applied, the way the writer will
-    /// treat it. `ContentControl.toXML` writes content that starts with `<w:`
-    /// as it stands (an XML fragment) and anything else as escaped text inside
-    /// `<w:p><w:r><w:t>`; the check follows the same split
-    /// (`ContentControl.isMarkupContent`).
+    /// The content is checked before it is applied, the way it will be
+    /// written: XML (`ContentControl.isXML`, which the writer uses too, or
+    /// comments only) goes into the document as it stands, with a paragraph
+    /// around what may not stand among blocks, and a run around comments in a
+    /// paragraph; anything else is text, which the writer escapes. Controls nested in the old content go too.
     ///
     /// A fragment is parsed (namespace-aware) as the content of the
     /// `<w:document>` open tag the writer emits for this document: the
@@ -6103,10 +6110,7 @@ extension WordDocument {
     ///
     /// Text is not parsed, so `Tom & Jerry` or `a < b` are fine as they are
     /// (the writer escapes them). Text that contains the literal `<w:sdt`,
-    /// `<w:body` or `<w:sectPr` is refused, as it always was. Note that
-    /// markup which does not start with `<w:` (leading white space, an end
-    /// tag or another prefix first) is text for the writer and ends up in the
-    /// document as visible text.
+    /// `<w:body` or `<w:sectPr` is refused, as it always was.
     ///
     /// - Throws: `WordError.contentControlNotFound(id)` when not found.
     ///   `WordError.disallowedElement(name)` when `contentXML` contains a
@@ -6118,10 +6122,19 @@ extension WordDocument {
         if let bad = try Self.disallowedElement(in: contentXML, rootAttributes: documentRootAttributes) {
             throw WordError.disallowedElement(bad)
         }
-        let result = try mutateContentControl(id: id) { control in
-            control.content = contentXML
+        // Text and nothing are read as `ContentControl.toXML()` reads them;
+        // a comment is one here, since the caller passes XML.
+        let block: BodyChild = Self.isWrittenAsXML(contentXML)
+            ? .rawBlockElement(RawElement(name: "sdtContent", xml: SDTContentLevel.block(contentXML)))
+            : .paragraph(Paragraph(text: contentXML))
+        // In a paragraph, a comment alone would be text for the writer.
+        let content = SDTContentLevel.isOnlyComments(contentXML) ? "<w:r>\(contentXML)</w:r>" : contentXML
+        let result = try mutateContentControl(id: id, blocks: [block]) { control in
+            control.content = content
+            control.children = []
         }
         guard result else { throw WordError.contentControlNotFound(id) }
+        refreshTables()
         markTypedDirty("word/document.xml")
     }
 
@@ -6129,23 +6142,45 @@ extension WordDocument {
     ///
     /// - Parameters:
     ///   - id: SDT id to remove.
-    ///   - keepContent: when `true` (default), the SDT's content is unwrapped
-    ///     into the parent container at the SDT's former position. When
-    ///     `false`, the SDT and its content are removed entirely.
+    ///   - keepContent: when `true` (default), the blocks of a block-level SDT
+    ///     are unwrapped into the parent container at the SDT's former
+    ///     position. An SDT in a paragraph, or nested in such a one, is
+    ///     removed with its content either way: read the content first if
+    ///     it is to stay. When `false`, the SDT and its content are removed
+    ///     entirely.
     /// - Throws: `WordError.contentControlNotFound(id)` when not found.
     public mutating func deleteContentControl(id: Int, keepContent: Bool = true) throws {
         let removed = removeContentControl(id: id, keepContent: keepContent, in: &body.children)
         guard removed else { throw WordError.contentControlNotFound(id) }
+        refreshTables()
         markTypedDirty("word/document.xml")
     }
 
     // MARK: - Content Control Mutation Helpers
 
+    /// Lists the tables among the blocks again, as the reader does: those of
+    /// the body and of its content controls. A change to a control can take
+    /// tables away (#298).
+    private mutating func refreshTables() {
+        func tables(in blocks: [BodyChild]) -> [Table] {
+            blocks.flatMap { block -> [Table] in
+                switch block {
+                case .table(let table): return [table]
+                case .contentControl(_, let children): return tables(in: children)
+                case .paragraph, .bookmarkMarker, .rawBlockElement: return []
+                }
+            }
+        }
+        body.tables = tables(in: body.children)
+    }
+
     /// Walk the body tree and apply `mutate` to the first ContentControl with
     /// matching id (paragraph-level, block-level, or nested). Returns true
-    /// when found.
+    /// when found. A block-level one is written from its blocks and not from
+    /// `content`, so it gets `blocks` instead (#300).
     private mutating func mutateContentControl(
         id: Int,
+        blocks: [BodyChild],
         mutate: (inout ContentControl) throws -> Void
     ) throws -> Bool {
         for i in 0..<body.children.count {
@@ -6166,10 +6201,12 @@ extension WordDocument {
             case .contentControl(var outer, var children):
                 if outer.sdt.id == id {
                     try mutate(&outer)
+                    outer.content = ""
+                    children = blocks
                     body.children[i] = .contentControl(outer, children: children)
                     return true
                 }
-                if try mutateInBodyChildList(id: id, children: &children, mutate: mutate) {
+                if try mutateInBodyChildList(id: id, children: &children, blocks: blocks, mutate: mutate) {
                     body.children[i] = .contentControl(outer, children: children)
                     return true
                 }
@@ -6200,6 +6237,7 @@ extension WordDocument {
     private mutating func mutateInBodyChildList(
         id: Int,
         children: inout [BodyChild],
+        blocks: [BodyChild],
         mutate: (inout ContentControl) throws -> Void
     ) throws -> Bool {
         for i in 0..<children.count {
@@ -6220,10 +6258,12 @@ extension WordDocument {
             case .contentControl(var outer, var inner):
                 if outer.sdt.id == id {
                     try mutate(&outer)
+                    outer.content = ""
+                    inner = blocks
                     children[i] = .contentControl(outer, children: inner)
                     return true
                 }
-                if try mutateInBodyChildList(id: id, children: &inner, mutate: mutate) {
+                if try mutateInBodyChildList(id: id, children: &inner, blocks: blocks, mutate: mutate) {
                     children[i] = .contentControl(outer, children: inner)
                     return true
                 }
@@ -6317,11 +6357,24 @@ extension WordDocument {
                 return true
             }
             // Recurse into nested children
+            let order = controls[i].contentOrder.flatMap { $0.describes(controls[i]) ? $0 : nil }
+            let child = controls[i].children.firstIndex { $0.sdt.id == id }
+            let count = controls[i].children.count
             if removeFromControlList(id: id, keepContent: keepContent, controls: &controls[i].children) {
+                if let child, controls[i].children.count < count {
+                    controls[i].contentOrder = order?.removing(child)
+                }
                 return true
             }
         }
         return false
+    }
+
+    /// Whether content given to `replaceContentControlContent` goes into the
+    /// document unescaped. The check and the write both ask here, so they
+    /// cannot disagree (PsychQuant/ooxml-swift#254).
+    private static func isWrittenAsXML(_ content: String) -> Bool {
+        ContentControl.isXML(content) || SDTContentLevel.isOnlyComments(content)
     }
 
     /// Check user-supplied content for `replaceContentControlContent`
@@ -6333,9 +6386,8 @@ extension WordDocument {
     /// is acceptable. Throws `WordError.parseError` when a fragment does not
     /// parse in the document's namespace context.
     ///
-    /// Only content the writer emits as it stands is a fragment
-    /// (`ContentControl.isMarkupContent`, the writer's own condition). It is
-    /// parsed as the content of a synthetic element, so the parser sees it the
+    /// Only content that is written as it stands is a fragment (the same
+    /// condition as in `replaceContentControlContent`). It is parsed as the content of a synthetic element, so the parser sees it the
     /// way it will sit in `document.xml`: elements are matched by namespace
     /// URI and local name, and comments, CDATA, text and attribute values are
     /// never mistaken for markup. A fragment cannot step out of that element:
@@ -6344,14 +6396,15 @@ extension WordDocument {
     ///
     /// Any other content is text the writer escapes. It cannot change the
     /// structure of `document.xml` and is not parsed; it keeps the literal
-    /// check it always had (`literalStructuralName`). One shape of it is still
-    /// refused with `parseError`: content that starts with an end tag.
+    /// check it always had (`literalStructuralName`). Two shapes of it are
+    /// still refused with `parseError`: content that starts with an end tag, or
+    /// with an element whose prefix the document root declares.
     private static func disallowedElement(in xml: String, rootAttributes: [String: String]) throws -> String? {
         let trimmed = xml.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("<?xml") {
             return "<?xml"
         }
-        guard ContentControl.isMarkupContent(xml) else {
+        guard isWrittenAsXML(xml) else {
             if let name = literalStructuralName(in: xml) {
                 return name
             }
@@ -6363,6 +6416,17 @@ extension WordDocument {
                 throw WordError.parseError(
                     "content XML could not be parsed as a well-formed fragment "
                     + "(unbalanced tags or other malformed markup): the content starts with an end tag")
+            }
+            // So is one that opens with an element of the document's own
+            // vocabulary, as in `<m:oMath><m:r></m:oMath>` (#298). A prefix
+            // the document does not declare, as in `<mailto:a@b.com>`, is text.
+            if let tag = trimmed.range(of: #"^<[A-Za-z_][A-Za-z0-9_.\-]*:[A-Za-z_]"#, options: .regularExpression) {
+                let prefix = trimmed[tag].dropFirst().prefix { $0 != ":" }
+                if contentFragmentContextOpenTag(rootAttributes).contains(" xmlns:\(prefix)=") {
+                    throw WordError.parseError(
+                        "content XML could not be parsed as a well-formed fragment "
+                        + "(unbalanced tags or other malformed markup): the content starts with an element in the namespace prefix \(prefix)")
+                }
             }
             return nil
         }
@@ -6431,10 +6495,7 @@ extension WordDocument {
     }
 
     private static func escapeContentControlText(_ s: String) -> String {
-        return s
-            .replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
+        return s.xmlEscaped(.text)
     }
 
     /// 從一段包含 SDT 的 rawXML 中抽出所有 `<w:id w:val="N"/>` 的最大值。

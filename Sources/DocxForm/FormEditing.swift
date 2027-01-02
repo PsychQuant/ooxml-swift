@@ -71,6 +71,8 @@ public enum FormError: Error, Equatable, CustomStringConvertible {
     /// A `GridSelection` built directly, not through the parser, with an
     /// empty list, a number below 1 or a reversed range (verify R1).
     case invalidGridSelection(String)
+    /// A `BoxTick` that names no box it could tick (macdoc#259).
+    case cannotTickBox(String, BoxTick.Problem)
     case conflictingOperations(String, detail: String)
     case carriesSectionBreak(String)
     case splitsField(String)
@@ -140,6 +142,8 @@ public enum FormError: Error, Equatable, CustomStringConvertible {
             return "--table-defaults \(id) 選到的填寫欄 \(cells.joined(separator: "、")) 都沒有可以定位的段落（沒有段落，或只有空段落且沒有 w14:paraId），沒有任何一格可以處理"
         case .invalidGridSelection(let detail):
             return "無效的欄列選取：\(detail)"
+        case .cannotTickBox(let id, let problem):
+            return "段落 \(id) 不能勾選：\(problem.description)"
         case .conflictingOperations(let id, let detail):
             return "段落 \(id) 同時被互相衝突的操作點名：\(detail)"
         case .carriesSectionBreak(let id):
@@ -189,11 +193,11 @@ struct XMLEditor {
         }
     }
 
-    /// Applies non-overlapping edits. Ties at the same offset apply the
-    /// replacement first and the zero-length insert after it, so an insert
-    /// lands before the replaced element.
+    /// Applies non-overlapping edits. An insert at the start of a replaced
+    /// range lands before the replacement.
     mutating func apply(_ edits: [Edit]) throws {
         guard !edits.isEmpty else { return }
+        CostProbe.counts?.editBatches += 1
         let ascending = edits.sorted {
             $0.range.lowerBound != $1.range.lowerBound
                 ? $0.range.lowerBound < $1.range.lowerBound
@@ -202,10 +206,15 @@ struct XMLEditor {
         for (a, b) in zip(ascending, ascending.dropFirst()) where a.range.upperBound > b.range.lowerBound {
             throw FormError.malformedResult("overlapping edits \(a.range) and \(b.range)")
         }
-        var out = index.bytes
-        for edit in ascending.reversed() {
-            out.replaceSubrange(edit.range, with: Array(edit.replacement.utf8))
+        var out: [UInt8] = []
+        out.reserveCapacity(index.bytes.count)
+        var copied = 0
+        for edit in ascending {
+            out += index.bytes[copied..<edit.range.lowerBound]
+            out += edit.replacement.utf8
+            copied = edit.range.upperBound
         }
+        out += index.bytes[copied...]
         do {
             index = try XMLTagIndex(out)
         } catch let error as XMLScanError {

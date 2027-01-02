@@ -81,4 +81,23 @@ final class DocumentReplaceTextTests: XCTestCase {
             XCTFail("Expected body paragraph")
         }
     }
+
+    /// A replacement beside an `mc:AlternateContent` that does not match must
+    /// not mark its fallback as edited: saving would then be refused.
+    func testReplacingBesideAlternateContentKeepsTheDocumentSavable() throws {
+        let xml = "<mc:AlternateContent><mc:Choice Requires=\"wps\"><w:r><w:t>c</w:t></w:r></mc:Choice>"
+            + "<mc:Fallback><w:r><w:t>fallback</w:t></w:r></mc:Fallback></mc:AlternateContent>"
+        var paragraph = Paragraph(text: "hello")
+        paragraph.alternateContents = [
+            AlternateContent(rawXML: xml, fallbackRuns: [Run(text: "fallback")], position: 5)
+        ]
+        var document = WordDocument()
+        document.body.children = [.paragraph(paragraph)]
+        XCTAssertEqual(try document.replaceText(find: "hello", with: "bye"), 1)
+        XCTAssertNoThrow(try DocxWriter.writeData(document))
+
+        // An edit inside the fallback is still refused on save.
+        XCTAssertEqual(try document.replaceText(find: "fallback", with: "other"), 1)
+        XCTAssertThrowsError(try DocxWriter.writeData(document))
+    }
 }

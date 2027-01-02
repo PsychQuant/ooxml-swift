@@ -35,11 +35,15 @@ public enum XMLScanError: Error, Equatable, CustomStringConvertible {
     case tooDeep(limit: Int, at: Int)
     /// More tags than `XMLTagIndex.maxTags` (macdoc#252).
     case tooManyTags(limit: Int)
+    /// An attribute without a quoted value. XML has none, and the ones after
+    /// it could not be told apart (#253).
+    case malformedAttribute(at: Int)
 
     public var description: String {
         switch self {
         case .tooDeep(let limit, let at): return "位元組 \(at) 的元素超過 \(limit) 層巢狀，拒絕處理"
         case .tooManyTags(let limit): return "XML 標籤超過 \(limit) 個，拒絕處理"
+        case .malformedAttribute(let at): return "位元組 \(at) 的屬性沒有加引號的值"
         case .doctypeNotAllowed(let at): return "位元組 \(at) 有 DOCTYPE 宣告（OPC 封裝的 part 不允許 DTD）"
         case .unterminated(let at): return "XML 標籤在位元組 \(at) 沒有結束"
         case .unexpectedClose(let name, let at): return "位元組 \(at) 的 </\(name)> 沒有對應的開始標籤"
@@ -71,6 +75,7 @@ public struct XMLTagIndex {
     public static let maxTags = 5_000_000
 
     public init(_ bytes: [UInt8], maxDepth: Int = XMLTagIndex.maxDepth, maxTags: Int = XMLTagIndex.maxTags) throws {
+        CostProbe.counts?.tagIndexes += 1
         self.bytes = bytes
         let tags = try Self.scan(bytes, maxDepth: maxDepth, maxTags: maxTags)
         self.tags = tags
@@ -95,6 +100,9 @@ public struct XMLTagIndex {
 
     private static func scan(_ b: [UInt8], maxDepth: Int, maxTags: Int) throws -> [XMLTag] {
         var tags: [XMLTag] = []
+        // Reserved from the number of `<`, so the array never doubles past
+        // what the part needs (macdoc#265).
+        tags.reserveCapacity(min(b.reduce(into: 0) { if $1 == lt { $0 += 1 } }, maxTags))
         var stack: [Int] = []
         let n = b.count
         var i = 0
@@ -130,6 +138,9 @@ public struct XMLTagIndex {
             let selfClosing = !isClose && j > attrStart && b[j - 1] == slash
             let attrEnd = selfClosing ? j - 1 : j
             let end = j + 1
+            if !isClose, let at = malformedAttribute(in: attrStart..<attrEnd, of: b) {
+                throw XMLScanError.malformedAttribute(at: at)
+            }
             let index = tags.count
             if index >= maxTags { throw XMLScanError.tooManyTags(limit: maxTags) }
             // An element's depth counts itself and every open ancestor.
@@ -273,6 +284,15 @@ public struct XMLTagIndex {
     /// The attribute parser behind `attribute(_:of:)`, usable while the index
     /// is being built.
     static func attribute(_ name: String, in range: Range<Int>, of b: [UInt8]) -> String? {
+        attributeValueRange(name, in: range, of: b).map { XMLText.decode(String(decoding: b[$0], as: UTF8.self)) }
+    }
+
+    /// Byte range of an attribute's value as written, without its quotes.
+    func attributeValueRange(_ name: String, of i: Int) -> Range<Int>? {
+        Self.attributeValueRange(name, in: tags[i].attributes, of: bytes)
+    }
+
+    private static func attributeValueRange(_ name: String, in range: Range<Int>, of b: [UInt8]) -> Range<Int>? {
         guard !range.isEmpty else { return nil }
         var k = range.lowerBound
         let end = range.upperBound
@@ -290,11 +310,31 @@ public struct XMLTagIndex {
             k += 1
             let valueStart = k
             while k < end, b[k] != quote { k += 1 }
-            let value = String(decoding: b[valueStart..<min(k, end)], as: UTF8.self)
+            if attrName == name { return valueStart..<min(k, end) }
             k += 1
-            if attrName == name { return XMLText.decode(value) }
         }
         return nil
+    }
+
+    /// Where the first attribute without `="…"` or `='…'` starts.
+    private static func malformedAttribute(in range: Range<Int>, of b: [UInt8]) -> Int? {
+        var k = range.lowerBound
+        let end = range.upperBound
+        while true {
+            while k < end, isSpace(b[k]) { k += 1 }
+            guard k < end else { return nil }
+            let start = k
+            while k < end, b[k] != UInt8(ascii: "="), !isSpace(b[k]) { k += 1 }
+            while k < end, isSpace(b[k]) { k += 1 }
+            guard k < end, b[k] == UInt8(ascii: "=") else { return start }
+            k += 1
+            while k < end, isSpace(b[k]) { k += 1 }
+            guard k < end, b[k] == dquote || b[k] == squote else { return start }
+            let quote = b[k]
+            k += 1
+            while k < end, b[k] != quote { k += 1 }
+            k += 1
+        }
     }
 
     private static func isSpace(_ c: UInt8) -> Bool {
@@ -331,6 +371,52 @@ public struct XMLTagIndex {
             }
         }
         flush(range.upperBound)
+        return out
+    }
+
+    /// The scalars of `text(of:)`, each with the bytes that spell it: its own
+    /// UTF-8, or the whole reference (`&#9633;`).
+    func scalars(of i: Int) -> [(scalar: Unicode.Scalar, range: Range<Int>)] {
+        let content = contentRange(i)
+        var out: [(Unicode.Scalar, Range<Int>)] = []
+        func append(_ range: Range<Int>, decodingReferences: Bool) {
+            var offset = range.lowerBound
+            // As in `XMLText.decode`: what is no reference stands as written up
+            // to its `;`, so each `;` is looked for once.
+            var writtenEnd = offset
+            while offset < range.upperBound {
+                if decodingReferences, offset >= writtenEnd, bytes[offset] == UInt8(ascii: "&") {
+                    let semi = bytes[offset..<range.upperBound].firstIndex(of: UInt8(ascii: ";"))
+                    writtenEnd = semi.map { $0 + 1 } ?? range.upperBound
+                    if semi != nil {
+                        let written = string(offset..<writtenEnd)
+                        let decoded = XMLText.decode(written)
+                        if decoded != written, let scalar = decoded.unicodeScalars.first {
+                            out.append((scalar, offset..<writtenEnd))
+                            offset = writtenEnd
+                            continue
+                        }
+                    }
+                }
+                let next = bytes[(offset + 1)..<range.upperBound].firstIndex { $0 & 0xC0 != 0x80 } ?? range.upperBound
+                if let scalar = string(offset..<next).unicodeScalars.first { out.append((scalar, offset..<next)) }
+                offset = next
+            }
+        }
+        var k = content.lowerBound
+        var runStart = k
+        while k < content.upperBound {
+            let markup = [("<![CDATA[", "]]>"), ("<!--", "-->"), ("<?", "?>")].first { Self.has(bytes, $0.0, at: k) }
+            guard let markup, let close = Self.find(bytes, markup.1, from: k + markup.0.utf8.count, before: content.upperBound) else {
+                k += 1
+                continue
+            }
+            append(runStart..<k, decodingReferences: true)
+            if markup.0 == "<![CDATA[" { append((k + 9)..<close, decodingReferences: false) }
+            k = close + markup.1.utf8.count
+            runStart = k
+        }
+        append(runStart..<content.upperBound, decodingReferences: true)
         return out
     }
 

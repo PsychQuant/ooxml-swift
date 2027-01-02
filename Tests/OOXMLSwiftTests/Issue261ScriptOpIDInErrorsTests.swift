@@ -147,6 +147,32 @@ final class Issue261ScriptOpIDInErrorsTests: XCTestCase {
                        log.entries.map(\.op))
     }
 
+    /// The ID of a `// @op` line stays with that line's entry: a paragraph
+    /// block after it wrote none.
+    func testAParagraphAfterAnOpLineDoesNotTakeItsOpID() throws {
+        let opID = "00000000-0000-4000-8000-000000000002"
+        let source = script([
+            "// @op {\"op_id\":\"\(opID)\",\"op_type\":\"setText\",\"target\":\"w14:paraId=0000A001\",\"text\":\"二\"}",
+            "Paragraph(id: \"0000A002\") {",
+            "    \"三\"",
+            "}",
+        ])
+        XCTAssertEqual(try ScriptImporter.parseWithOrigins(source: source).origins, [
+            ScriptImporter.OpOrigin(line: 5, scriptOpID: nil),
+            ScriptImporter.OpOrigin(line: 8, scriptOpID: opID),
+            ScriptImporter.OpOrigin(line: 9, scriptOpID: nil),
+        ])
+    }
+
+    /// The last line has an origin too, with or without a line end after it.
+    func testAnOpOnTheLastLineHasItsLine() throws {
+        let opID = "00000000-0000-4000-8000-000000000002"
+        let source = script([]) + "// @op {\"op_id\":\"\(opID)\",\"op_type\":\"setText\",\"target\":\"w14:paraId=0000A001\",\"text\":\"二\"}"
+        let expected = ScriptImporter.OpOrigin(line: 10, scriptOpID: opID)
+        XCTAssertEqual(try ScriptImporter.parseWithOrigins(source: source).origins.last, expected)
+        XCTAssertEqual(try ScriptImporter.parseWithOrigins(source: source + "\n").origins.last, expected)
+    }
+
     func testMessageWithoutAReplayIDIsLeftAlone() {
         var log = OperationLog()
         log.append(.batchEnd, source: .swift)

@@ -281,7 +281,7 @@ final class Issue56R4StackTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: outURL) }
         try ZipHelper.zip(stagingURL, to: outURL)
 
-        let doc = try DocxReader.read(from: outURL)
+        let doc = try readAutoClosing(from: outURL)
 
         XCTAssertGreaterThanOrEqual(doc.nextBookmarkId, 43,
             "nextBookmarkId SHALL surface header table bookmark id 42 (and be > 42); got \(doc.nextBookmarkId)")
@@ -419,7 +419,7 @@ final class Issue56R4StackTests: XCTestCase {
             .appendingPathComponent("r5-§3-\(UUID().uuidString).docx")
         defer { try? FileManager.default.removeItem(at: tmpURL) }
         try buildMinimalDocx(documentXML: documentXML, to: tmpURL)
-        return try DocxReader.read(from: tmpURL)
+        return try readAutoClosing(from: tmpURL)
     }
 
     private func buildMinimalDocx(documentXML: String, to url: URL) throws {
@@ -781,7 +781,7 @@ final class Issue56R4StackTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: docxURL) }
         try buildMinimalDocxWithFootnotes(documentXML: documentXML, footnotesXML: footnotesXML, to: docxURL)
 
-        var document = try DocxReader.read(from: docxURL)
+        var document = try readAutoClosing(from: docxURL)
         XCTAssertEqual(document.footnotes.footnotes.count, 1)
         let fn = document.footnotes.footnotes[0]
         XCTAssertEqual(fn.bodyChildren.count, 2,
@@ -1110,7 +1110,7 @@ final class Issue56R4StackTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: docxURL) }
         try buildMinimalDocxWithHeader(documentXML: documentXML, headerXML: headerXML, headerRId: "rId10", to: docxURL)
 
-        let document = try DocxReader.read(from: docxURL)
+        let document = try readAutoClosing(from: docxURL)
 
         // Post-fix: revision id=88 surfaces with source = .header(id: "rId10").
         let rev = document.revisions.revisions.first { $0.id == 88 }
@@ -1531,7 +1531,7 @@ final class Issue56R4StackTests: XCTestCase {
             to: docxURL
         )
 
-        let doc = try DocxReader.read(from: docxURL)
+        let doc = try readAutoClosing(from: docxURL)
         guard let header = doc.headers.first,
               case .paragraph(let para) = header.bodyChildren.first ?? .paragraph(Paragraph()),
               let hyperlink = para.hyperlinks.first
@@ -1714,7 +1714,7 @@ final class Issue56R4StackTests: XCTestCase {
         try buildMinimalDocxWithFooter(documentXML: documentXML, footerXML: footerXML,
                                        footerRId: "rId10", to: docxURL)
 
-        let doc = try DocxReader.read(from: docxURL)
+        let doc = try readAutoClosing(from: docxURL)
         let rev = doc.revisions.revisions.first { $0.id == 42 }
         XCTAssertNotNil(rev, "Footer p1 revision SHALL surface in document.revisions")
         XCTAssertEqual(rev?.paragraphIndex, 1,

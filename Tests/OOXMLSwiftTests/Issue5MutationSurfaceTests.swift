@@ -62,7 +62,7 @@ final class Issue5MutationSurfaceTests: XCTestCase {
         let url = try buildSimpleParagraphFixture()
         defer { try? FileManager.default.removeItem(at: url) }
 
-        let doc = try DocxReader.read(from: url)
+        let doc = try readAutoClosing(from: url)
         guard let para = firstParagraph(in: doc) else {
             XCTFail("Fixture missing paragraph")
             return
@@ -81,7 +81,7 @@ final class Issue5MutationSurfaceTests: XCTestCase {
         let url = try buildSimpleParagraphFixture()
         defer { try? FileManager.default.removeItem(at: url) }
 
-        var doc = try DocxReader.read(from: url)
+        var doc = try readAutoClosing(from: url)
         guard var para = firstParagraph(in: doc) else {
             XCTFail("Fixture missing paragraph")
             return

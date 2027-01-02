@@ -526,10 +526,12 @@ public protocol FieldCode {
 
 extension FieldCode {
     /// 產生欄位 XML（5-run `<w:fldChar>` begin/separate/end structure）
+    ///
+    /// `fieldInstruction` and `cachedResult` are plain text and are escaped here.
     public func toFieldXML() -> String {
         var xml = ""
         xml += "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>"
-        xml += "<w:r><w:instrText xml:space=\"preserve\"> \(fieldInstruction) </w:instrText></w:r>"
+        xml += "<w:r><w:instrText xml:space=\"preserve\"> \(fieldInstruction.xmlEscaped(.text)) </w:instrText></w:r>"
         xml += "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>"
         xml += "<w:r><w:t>\(escapeXMLForField(cachedResult ?? ""))</w:t></w:r>"
         xml += "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>"
@@ -1082,7 +1084,7 @@ public struct NestedField {
         // 外部指令的開頭部分
         let parts = outerInstruction.split(separator: "{", maxSplits: 1)
         if let firstPart = parts.first {
-            xml += "<w:r><w:instrText xml:space=\"preserve\"> \(String(firstPart))</w:instrText></w:r>"
+            xml += "<w:r><w:instrText xml:space=\"preserve\"> \(String(firstPart).xmlEscaped(.text))</w:instrText></w:r>"
         }
 
         // 插入內部欄位
@@ -1092,11 +1094,11 @@ public struct NestedField {
 
         // 外部指令的結尾部分（如果有）
         if parts.count > 1 {
-            xml += "<w:r><w:instrText xml:space=\"preserve\">\(String(parts[1]))</w:instrText></w:r>"
+            xml += "<w:r><w:instrText xml:space=\"preserve\">\(String(parts[1]).xmlEscaped(.text))</w:instrText></w:r>"
         }
 
         xml += "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>"
-        xml += "<w:r><w:t>\(cachedResult ?? "")</w:t></w:r>"
+        xml += "<w:r><w:t>\((cachedResult ?? "").xmlEscaped(.text))</w:t></w:r>"
         xml += "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>"
         return xml
     }
@@ -1554,42 +1556,179 @@ public struct ContentControl: Equatable {
         )
     }
 
-    /// Whether `toXML()` writes `content` as it stands (markup) or as escaped
-    /// text inside `<w:p><w:r><w:t>`. This is the only place that decides it:
-    /// `WordDocument.replaceContentControlContent` checks a replacement as an
-    /// XML fragment exactly when this is true, so the check and the writer
-    /// cannot disagree about what reaches `document.xml` unescaped
-    /// (PsychQuant/ooxml-swift#254).
-    static func isMarkupContent(_ content: String) -> Bool {
-        content.hasPrefix("<w:")
+    /// The control as a block of the body: text and nothing become a paragraph.
+    public func toXML() -> String {
+        xml(content: { Self.isXML($0) ? $0 : "<w:p>\(Self.run($0))</w:p>" }, child: { $0.toXML() })
     }
 
-    /// 產生內容控制項 XML
-    public func toXML() -> String {
+    /// The control as part of a paragraph, where `w:sdtContent` holds runs and
+    /// never `w:p` (#301). Of paragraphs in `content` the runs are written.
+    func toInlineXML() -> String {
+        xml(content: { Self.isXML($0) ? SDTContentLevel.inline($0) : Self.run($0) }, child: { $0.toInlineXML() })
+    }
+
+    /// Whether `content` is XML; anything else is text. What starts with `<w:`
+    /// always is, so that a broken fragment is reported when the document is
+    /// saved. With another prefix (`m:`, `mc:`) it also has to parse:
+    /// `<mailto:a@b.com>` is text.
+    static func isXML(_ content: String) -> Bool {
+        let start = content.unicodeScalars.drop { $0.isXMLWhitespace }
+        if start.starts(with: "<w:".unicodeScalars) { return true }
+        return start.first == "<" && SDTContentLevel.startsWithPrefixedElement(content)
+    }
+
+    private static func run(_ text: String) -> String {
+        "<w:r><w:t\(text.isEmpty ? "" : " xml:space=\"preserve\"")>\(text.xmlEscaped(.text))</w:t></w:r>"
+    }
+
+    private func xml(content body: (String) -> String, child: (ContentControl) -> String) -> String {
         var xml = "<w:sdt>"
         xml += sdt.toSdtPrXML()
         xml += "<w:sdtContent>"
-        if Self.isMarkupContent(content) {
-            // 已經是 XML 格式
-            xml += content
-        } else if !content.isEmpty {
-            // 純文字，包裝成段落
-            xml += "<w:p><w:r><w:t>\(escapeXML(content))</w:t></w:r></w:p>"
-        } else if children.isEmpty {
-            // 空內容且無子項，插入空段落
-            xml += "<w:p><w:r><w:t></w:t></w:r></w:p>"
-        }
-        // 巢狀 SDT 依插入順序附加在 content 之後
-        for child in children {
-            xml += child.toXML()
+        if let order = contentOrder, order.describes(self) {
+            // As in the source: nested controls where they stood (#302).
+            for (index, piece) in order.pieces.enumerated() {
+                if !piece.isEmpty { xml += body(piece) }
+                if index < children.count { xml += child(children[index]) }
+            }
+        } else {
+            if !content.isEmpty || children.isEmpty { xml += body(content) }
+            // 巢狀 SDT 依插入順序附加在 content 之後
+            for control in children { xml += child(control) }
         }
         xml += "</w:sdtContent>"
         xml += "</w:sdt>"
         return xml
     }
+}
 
-    private func escapeXML(_ string: String) -> String {
-        return escapeXMLAttribute(string)
+/// Fits the content of a `w:sdt` to where the control stands (#301).
+enum SDTContentLevel {
+    private static let blocks: Set<String> = ["p", "tbl", "altChunk", "customXml", "sdt"]
+
+    /// `fragment` without its paragraphs: their content, a line break between
+    /// one and the next. A fragment that holds none, or does not parse, comes
+    /// back as it is. So do the paragraphs of a table, which stay in it.
+    static func inline(_ fragment: String) -> String {
+        guard let (elements, bytes) = topLevel(of: fragment), elements.contains(where: holdsParagraph) else {
+            return fragment
+        }
+        var out = Data()
+        appendInline(elements, in: bytes, to: &out)
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    private static func appendInline(_ elements: [XmlNode], in bytes: Data, to out: inout Data) {
+        var afterParagraph = false
+        for element in elements {
+            guard let range = element.sourceRange else { continue }
+            guard holdsParagraph(element) else {
+                out += bytes[range]
+                continue
+            }
+            // No run may stand between the branches of `mc:AlternateContent`.
+            if !["Choice", "Fallback"].contains(element.localName) {
+                if afterParagraph { out += Data("<w:r><w:br/></w:r>".utf8) }
+                afterParagraph = true
+            }
+            if isWord(element, "p") {
+                for node in element.children where !isWord(node, "pPr") {
+                    append(node, of: element, in: bytes, to: &out)
+                }
+            } else {
+                let inner = element.children.compactMap(\.sourceRange)
+                guard let first = inner.first, let last = inner.last else { continue }
+                out += bytes[range.lowerBound..<first.lowerBound]
+                appendInline(element.children.filter { $0.kind == .element }, in: bytes, to: &out)
+                out += bytes[last.upperBound..<range.upperBound]
+            }
+        }
+    }
+
+    /// A paragraph, or one of the wrappers that may hold runs as well as
+    /// blocks (closed list) with a paragraph in it.
+    private static func holdsParagraph(_ node: XmlNode) -> Bool {
+        if isWord(node, "p") { return true }
+        let wrappers = node.prefix == "w" ? ["sdt", "sdtContent", "customXml"] : ["AlternateContent", "Choice", "Fallback"]
+        return wrappers.contains(node.localName) && node.children.contains { $0.kind == .element && holdsParagraph($0) }
+    }
+
+    /// Writes `node` with the namespaces that `parent`, which is left out,
+    /// declared for it.
+    private static func append(_ node: XmlNode, of parent: XmlNode, in bytes: Data, to out: inout Data) {
+        guard let range = node.sourceRange else { return }
+        guard node.kind == .element else { return out += bytes[range] }
+        let declarations = parent.attributes.filter { attribute in
+            (attribute.prefix == "xmlns" || (attribute.prefix == nil && attribute.localName == "xmlns"))
+                && !node.attributes.contains { $0.prefix == attribute.prefix && $0.localName == attribute.localName }
+        }.map { " \($0.prefix.map { $0 + ":" } ?? "")\($0.localName)=\"\(escapeXMLAttribute($0.value))\"" }.joined()
+        let nameEnd = range.lowerBound + 1 + (node.prefix.map { $0.utf8.count + 1 } ?? 0) + node.localName.utf8.count
+        out += bytes[range.lowerBound..<nameEnd] + Data(declarations.utf8) + bytes[nameEnd..<range.upperBound]
+    }
+
+    /// `fragment` with a paragraph around whatever may not stand among blocks,
+    /// and one paragraph when it has no element at all.
+    static func block(_ fragment: String) -> String {
+        guard let (elements, bytes) = topLevel(of: fragment) else { return fragment }
+        guard elements.contains(where: isBlock) else { return "<w:p>\(fragment)</w:p>" }
+        guard !elements.allSatisfy({ isBlock($0) || isMarker($0) }) else { return fragment }
+        var out = Data()
+        var isOpen = false
+        for element in elements {
+            guard let range = element.sourceRange else { continue }
+            if isBlock(element) == isOpen, !isMarker(element) {
+                out += Data((isOpen ? "</w:p>" : "<w:p>").utf8)
+                isOpen.toggle()
+            }
+            out += bytes[range]
+        }
+        if isOpen { out += Data("</w:p>".utf8) }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    /// The top-level elements of `fragment`, each as written.
+    static func elements(of fragment: String) -> [String]? {
+        guard let (elements, bytes) = topLevel(of: fragment) else { return nil }
+        return elements.compactMap(\.sourceRange).map { String(decoding: bytes[$0], as: UTF8.self) }
+    }
+
+    static func startsWithPrefixedElement(_ fragment: String) -> Bool {
+        topLevel(of: fragment)?.elements.first?.prefix != nil
+    }
+
+    /// Whether `fragment` holds comments or processing instructions and
+    /// nothing else that shows.
+    static func isOnlyComments(_ fragment: String) -> Bool {
+        guard let children = try? XmlTreeReader.parse(Data("<x>\(fragment)</x>".utf8)).root.children,
+              children.contains(where: { $0.kind != .text }) else { return false }
+        return children.allSatisfy {
+            $0.kind != .element
+                && ($0.kind != .text || $0.textContent.unicodeScalars.allSatisfy(\.isXMLWhitespace))
+        }
+    }
+
+    private static func isBlock(_ node: XmlNode) -> Bool {
+        if node.prefix == "w" { return blocks.contains(node.localName) }
+        // `mc:AlternateContent` is what its branches hold.
+        return node.localName == "AlternateContent"
+            && node.children.contains { $0.children.contains { $0.kind == .element && isBlock($0) } }
+    }
+
+    /// Range markers may stand among blocks and among runs.
+    private static func isMarker(_ node: XmlNode) -> Bool {
+        let name = node.localName
+        return node.prefix == "w" && (name.hasSuffix("RangeStart") || name.hasSuffix("RangeEnd")
+            || ["bookmarkStart", "bookmarkEnd", "permStart", "permEnd", "proofErr"].contains(name))
+    }
+
+    private static func isWord(_ node: XmlNode, _ name: String) -> Bool {
+        node.kind == .element && node.prefix == "w" && node.localName == name
+    }
+
+    private static func topLevel(of fragment: String) -> (elements: [XmlNode], bytes: Data)? {
+        let bytes = Data("<x>\(fragment)</x>".utf8)
+        guard let root = try? XmlTreeReader.parse(bytes).root else { return nil }
+        return (root.children.filter { $0.kind == .element }, bytes)
     }
 }
 

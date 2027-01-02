@@ -26,7 +26,7 @@ final class SDTParserTests: XCTestCase {
             .appendingPathComponent("sdt-fixture-\(UUID().uuidString).docx")
         try fixtureData.write(to: tempURL)
         defer { try? FileManager.default.removeItem(at: tempURL) }
-        return try DocxReader.read(from: tempURL)
+        return try readAutoClosing(from: tempURL)
     }
 
     // MARK: - Task 3.1: DocxReader surfaces ContentControls
@@ -142,7 +142,7 @@ final class SDTParserTests: XCTestCase {
         try bytes.write(to: tempURL)
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
-        let parsed = try DocxReader.read(from: tempURL)
+        let parsed = try readAutoClosing(from: tempURL)
         XCTAssertEqual(parsed.body.children.count, 1, "expected 1 block-level SDT in body")
         guard case .contentControl(let parsedControl, let parsedChildren) = parsed.body.children[0] else {
             XCTFail("expected BodyChild.contentControl, got \(parsed.body.children[0])")
@@ -177,7 +177,7 @@ final class SDTParserTests: XCTestCase {
         try bytes.write(to: tempURL)
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
-        let reread = try DocxReader.read(from: tempURL)
+        let reread = try readAutoClosing(from: tempURL)
         let rereadControls = reread.getParagraphs().flatMap { $0.contentControls }
         XCTAssertEqual(rereadControls.count, originalControls.count,
             "SDT count drift across round-trip: \(originalControls.count) → \(rereadControls.count)")

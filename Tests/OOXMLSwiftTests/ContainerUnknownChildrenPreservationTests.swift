@@ -119,7 +119,7 @@ final class ContainerUnknownChildrenPreservationTests: XCTestCase {
     func testUnknownElementClassesAreInTheTree() throws {
         let fixture = try buildFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
-        let doc = try DocxReader.read(from: fixture)
+        let doc = try readAutoClosing(from: fixture)
 
         func containsDescendant(_ node: XmlNode, prefix: String?, localName: String) -> Bool {
             if node.kind == .element && node.localName == localName && node.prefix == prefix {
@@ -146,7 +146,7 @@ final class ContainerUnknownChildrenPreservationTests: XCTestCase {
     func testNoOpRoundTripByteEqualOnAllParts() throws {
         let fixture = try buildFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
-        let doc = try DocxReader.read(from: fixture)
+        let doc = try readAutoClosing(from: fixture)
         let outURL = try save(doc)
         defer { try? FileManager.default.removeItem(at: outURL) }
 
@@ -164,7 +164,7 @@ final class ContainerUnknownChildrenPreservationTests: XCTestCase {
     func testUntouchedContainersByteEqualUnderBodyMutation() throws {
         let fixture = try buildFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
-        var doc = try DocxReader.read(from: fixture)
+        var doc = try readAutoClosing(from: fixture)
         doc.appendParagraph(Paragraph(text: "new body paragraph"))
 
         let outURL = try save(doc)
@@ -208,7 +208,7 @@ final class ContainerUnknownChildrenPreservationTests: XCTestCase {
     func testTypedModelStillParsesKnownContent() throws {
         let fixture = try buildFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
-        let doc = try DocxReader.read(from: fixture)
+        let doc = try readAutoClosing(from: fixture)
 
         XCTAssertFalse(doc.headers.isEmpty, "typed header parse must still work")
         XCTAssertTrue(doc.footnotes.footnotes.contains { $0.id == 1 },

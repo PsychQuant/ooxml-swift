@@ -290,21 +290,52 @@ extension ScriptTranscodeTests {
             }
         }
         """
+        // With text after an atom each string is a run, and an atom is in the
+        // run before it (#284); the atoms used to end up behind all the text.
         let l = try ScriptImporter.parse(source: src)
+        XCTAssertEqual(l.entries.count, 4, "appendParagraph + content + insertTab + insertBreak")
+        guard case .appendParagraph(_, let p) = l.entries[0].op,
+              case .setParagraphContent(let target, let items) = l.entries[1].op,
+              case .insertTab(let tab) = l.entries[2].op,
+              case .insertBreak(let lineBreak) = l.entries[3].op else {
+            return XCTFail("\(l.entries.map(\.op))")
+        }
+        XCTAssertEqual(p.text, "")
+        XCTAssertEqual(target.raw, "w14:paraId=p1")
+        XCTAssertEqual(items.map { $0.run?.text }, ["Header", "Right-aligned"])
+        XCTAssertEqual([tab, lineBreak], items.map { ElementID(libraryUUID: $0.runID!) })
+        XCTAssertTrue(ScriptExporter.exportSwift(log: l).contains("""
+                Paragraph(id: "p1") {
+                    "Header"
+                    Tab()
+                    "Right-aligned"
+                    Break()
+                }
+        """))
+    }
 
-        XCTAssertEqual(l.entries.count, 3, "appendParagraph + insertTab + insertBreak")
-        guard case .appendParagraph(_, let p) = l.entries[0].op else {
-            return XCTFail("first op must be the paragraph itself")
+    /// Text and then atoms: the same form, so that the runs of the exported
+    /// paragraph come back as they were.
+    func testAtomsAfterAllTheTextStayInTheLastRun() throws {
+        let src = """
+        let document = WordDocument {
+            Section(id: "main") {
+                Paragraph(id: "p1") {
+                    "Header"
+                    Tab()
+                    Break()
+                }
+            }
         }
-        XCTAssertEqual(p.text, "HeaderRight-aligned")
-        guard case .insertTab(let t1) = l.entries[1].op else {
-            return XCTFail("expected insertTab, got \(l.entries[1].op)")
-        }
-        XCTAssertEqual(t1.raw, "w14:paraId=p1",
-                       "atom targets the containing paragraph (reducer wraps in <w:r>)")
-        guard case .insertBreak = l.entries[2].op else {
-            return XCTFail("expected insertBreak, got \(l.entries[2].op)")
-        }
+        """
+        let ops = try ScriptImporter.parse(source: src).entries.map(\.op)
+        guard ops.count == 4, case .setParagraphContent(let target, let items) = ops[1] else { return XCTFail("\(ops)") }
+        let run = ElementID(libraryUUID: try XCTUnwrap(items.first?.runID))
+        XCTAssertEqual(ops, [
+            .appendParagraph(in: nil, paragraph: ParagraphPayload(text: "", paraId: "p1")),
+            .setParagraphContent(target: target, items: [.run(RunPayload(text: "Header"), id: items[0].runID!)]),
+            .insertTab(in: run), .insertBreak(in: run),
+        ])
     }
 }
 

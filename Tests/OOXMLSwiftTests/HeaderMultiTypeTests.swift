@@ -23,7 +23,7 @@ final class HeaderMultiTypeTests: XCTestCase {
             .appendingPathComponent("hdr-rt-\(UUID().uuidString).docx")
         try bytes.write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
-        return try DocxReader.read(from: url)
+        return try readAutoClosing(from: url)
     }
 
     // MARK: - Task 3.3: evenAndOddHeaders flag

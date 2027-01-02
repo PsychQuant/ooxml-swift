@@ -6,10 +6,10 @@ import ZIPFoundation
 /// save rewrites only the body blocks the edit touched. Every other block, and
 /// everything outside `<w:body>`, keeps its source bytes.
 ///
-/// The marker for "this block was rewritten from the typed model" is a
-/// paragraph-level section break (`w:pPr/w:sectPr`): the typed model drops it
-/// (#133 comment, 2026-09-25), so it survives a save only when the block's
-/// source bytes were kept. All fixtures are synthetic.
+/// The marker for "this block kept its source bytes" is the attribute in
+/// `<w:sectPr w:kept="1">`, which the typed model does not read. (It used to be
+/// the paragraph-level section break itself, which the typed model dropped
+/// until #228.) All fixtures are synthetic.
 final class Issue133BodySurgeryTests: XCTestCase {
 
     // MARK: - Fixture plumbing
@@ -24,9 +24,9 @@ final class Issue133BodySurgeryTests: XCTestCase {
 
     private static let minimalNamespaces = #"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#
 
-    /// A block the typed model cannot reproduce: its paragraph-level
-    /// section break is dropped by a typed re-serialization.
-    private let keptBlock = #"<w:p><w:pPr><w:sectPr><w:pgSz w:w="10000" w:h="14000"/></w:sectPr></w:pPr><w:r><w:t>乙段</w:t></w:r></w:p>"#
+    /// A block the typed writer does not reproduce: it writes `<w:sectPr>`
+    /// without the attribute.
+    private let keptBlock = #"<w:p><w:pPr><w:sectPr w:kept="1"><w:pgSz w:w="10000" w:h="14000"/></w:sectPr></w:pPr><w:r><w:t>乙段</w:t></w:r></w:p>"#
     private let firstBlock = "<w:p><w:r><w:t>甲段</w:t></w:r></w:p>"
 
     private var cleanup: [URL] = []
@@ -82,7 +82,7 @@ final class Issue133BodySurgeryTests: XCTestCase {
     }
 
     private func read(_ xml: String) throws -> WordDocument {
-        try DocxReader.read(from: makeDocx(xml))
+        try readAutoClosing(from: makeDocx(xml))
     }
 
     // MARK: - Untouched blocks keep their bytes
@@ -132,8 +132,8 @@ final class Issue133BodySurgeryTests: XCTestCase {
     /// that remains keeps its own (verify R1: content equality alone cannot
     /// tell them apart, so each kept block must come from its own source).
     func testDeletingOneOfTwoTypedEqualBlocksDoesNotKeepItsBytes() throws {
-        let first = #"<w:p><w:pPr><w:sectPr><w:pgSz w:w="10001" w:h="14000"/></w:sectPr></w:pPr><w:r><w:t>同文</w:t></w:r></w:p>"#
-        let second = #"<w:p><w:pPr><w:sectPr><w:pgSz w:w="10002" w:h="14000"/></w:sectPr></w:pPr><w:r><w:t>同文</w:t></w:r></w:p>"#
+        let first = #"<w:p><w:pPr><w:sectPr w:kept="1"><w:pgSz w:w="10001" w:h="14000"/></w:sectPr></w:pPr><w:r><w:t>同文</w:t></w:r></w:p>"#
+        let second = #"<w:p><w:pPr><w:sectPr w:kept="1"><w:pgSz w:w="10002" w:h="14000"/></w:sectPr></w:pPr><w:r><w:t>同文</w:t></w:r></w:p>"#
         var doc = try read(documentXML(body: first + second))
         defer { doc.close() }
         try doc.deleteParagraph(at: 0)
@@ -147,8 +147,8 @@ final class Issue133BodySurgeryTests: XCTestCase {
     /// paragraph gets a fresh paraId, so it can never equal either): the pair
     /// keeps its order and count, so each keeps its own bytes.
     func testInsertingNextToTypedEqualBlocksKeepsBoth() throws {
-        let first = #"<w:p><w:pPr><w:sectPr><w:pgSz w:w="10001" w:h="14000"/></w:sectPr></w:pPr></w:p>"#
-        let second = #"<w:p><w:pPr><w:sectPr><w:pgSz w:w="10002" w:h="14000"/></w:sectPr></w:pPr></w:p>"#
+        let first = #"<w:p><w:pPr><w:sectPr w:kept="1"><w:pgSz w:w="10001" w:h="14000"/></w:sectPr></w:pPr></w:p>"#
+        let second = #"<w:p><w:pPr><w:sectPr w:kept="1"><w:pgSz w:w="10002" w:h="14000"/></w:sectPr></w:pPr></w:p>"#
         var doc = try read(documentXML(body: first + second))
         defer { doc.close() }
         doc.insertParagraph(Paragraph(text: "新"), at: 0)
@@ -177,8 +177,8 @@ final class Issue133BodySurgeryTests: XCTestCase {
     /// delete the first, then change a third paragraph to the same text.
     /// The deleted block's section break must not survive on the edited one.
     func testAnEditedBlockNeverBorrowsADeletedTwinsBytes() throws {
-        let first = #"<w:p><w:pPr><w:sectPr><w:pgSz w:w="10001" w:h="14000"/></w:sectPr></w:pPr><w:r><w:t>同文</w:t></w:r></w:p>"#
-        let second = #"<w:p><w:pPr><w:sectPr><w:pgSz w:w="10002" w:h="14000"/></w:sectPr></w:pPr><w:r><w:t>同文</w:t></w:r></w:p>"#
+        let first = #"<w:p><w:pPr><w:sectPr w:kept="1"><w:pgSz w:w="10001" w:h="14000"/></w:sectPr></w:pPr><w:r><w:t>同文</w:t></w:r></w:p>"#
+        let second = #"<w:p><w:pPr><w:sectPr w:kept="1"><w:pgSz w:w="10002" w:h="14000"/></w:sectPr></w:pPr><w:r><w:t>同文</w:t></w:r></w:p>"#
         var doc = try read(documentXML(body: first + second + "<w:p><w:r><w:t>其他</w:t></w:r></w:p>"))
         defer { doc.close() }
         try doc.deleteParagraph(at: 0)
@@ -193,8 +193,8 @@ final class Issue133BodySurgeryTests: XCTestCase {
     /// typed-equal. Deleting an ordinary empty paragraph must not cost the
     /// section breaks around it.
     func testDeletingAnEmptyParagraphKeepsTheSectionBreaksAroundIt() throws {
-        let secA = #"<w:p><w:pPr><w:sectPr><w:pgSz w:w="10001" w:h="14000"/></w:sectPr></w:pPr></w:p>"#
-        let secB = #"<w:p><w:pPr><w:sectPr><w:pgSz w:w="10002" w:h="14000"/></w:sectPr></w:pPr></w:p>"#
+        let secA = #"<w:p><w:pPr><w:sectPr w:kept="1"><w:pgSz w:w="10001" w:h="14000"/></w:sectPr></w:pPr></w:p>"#
+        let secB = #"<w:p><w:pPr><w:sectPr w:kept="1"><w:pgSz w:w="10002" w:h="14000"/></w:sectPr></w:pPr></w:p>"#
         var doc = try read(documentXML(body: firstBlock + secA + "<w:p/><w:p/>" + secB + thirdBlock))
         defer { doc.close() }
         try doc.deleteParagraph(at: 2)
@@ -225,7 +225,9 @@ final class Issue133BodySurgeryTests: XCTestCase {
     }
 
     /// A copy gets a fresh paraId on insert, so it is a different block: it
-    /// must not gain the original's section break, and the original keeps it.
+    /// must not gain what the typed model cannot see in the original, and the
+    /// original keeps it. The section break is modelled since #228, so the copy
+    /// has it like any other property.
     func testACopiedBlockDoesNotDuplicateUnmodelledContent() throws {
         var doc = try read(documentXML(body: keptBlock + firstBlock))
         defer { doc.close() }
@@ -233,20 +235,22 @@ final class Issue133BodySurgeryTests: XCTestCase {
         doc.insertParagraph(original, at: 2)
         let xml = try save(doc)
         XCTAssertTrue(xml.contains(keptBlock), xml)
-        XCTAssertEqual(xml.components(separatedBy: #"w:w="10000""#).count - 1, 1,
-                       "the section break exists once, on the original:\n\(xml)")
+        XCTAssertEqual(xml.components(separatedBy: "w:kept").count - 1, 1,
+                       "the marker exists once, on the original:\n\(xml)")
+        XCTAssertEqual(xml.components(separatedBy: #"w:w="10000""#).count - 1, 2, xml)
         XCTAssertEqual(xml.components(separatedBy: "乙段").count - 1, 2)
     }
 
     // MARK: - Copies and moves (verify R2)
 
-    private let paraIdKept = #"<w:p w14:paraId="1A2B3C4D"><w:pPr><w:sectPr><w:pgSz w:w="10000" w:h="14000"/></w:sectPr></w:pPr><w:r><w:t>乙段</w:t></w:r></w:p>"#
+    private let paraIdKept = #"<w:p w14:paraId="1A2B3C4D"><w:pPr><w:sectPr w:kept="1"><w:pgSz w:w="10000" w:h="14000"/></w:sectPr></w:pPr><w:r><w:t>乙段</w:t></w:r></w:p>"#
 
     /// A paragraph read from a Word file keeps its paraId when copied
     /// (`withStampedParaId` only stamps paragraphs without one), so the copy
     /// and the original are two unchanged values with the same identity. They
     /// cannot be told apart: both are rewritten and the untouched original
-    /// loses its section break (CHANGELOG Known limits).
+    /// loses its source bytes (CHANGELOG Known limits), but not its section
+    /// break (#228).
     func testACopyThatKeepsItsParaIdMakesBothRewritten() throws {
         var doc = try read(documentXML(body: paraIdKept + firstBlock))
         defer { doc.close() }
@@ -254,7 +258,8 @@ final class Issue133BodySurgeryTests: XCTestCase {
         XCTAssertNotNil(original.w14ParaId)
         doc.insertParagraph(original, at: 2)
         let xml = try save(doc)
-        XCTAssertEqual(xml.components(separatedBy: #"w:w="10000""#).count - 1, 0, "known limit changed:\n\(xml)")
+        XCTAssertFalse(xml.contains("w:kept"), "known limit changed:\n\(xml)")
+        XCTAssertEqual(xml.components(separatedBy: #"w:w="10000""#).count - 1, 2, xml)
         XCTAssertEqual(xml.components(separatedBy: "乙段").count - 1, 2)
         XCTAssertNoThrow(try XMLDocument(xmlString: xml, options: []))
     }
@@ -275,10 +280,11 @@ final class Issue133BodySurgeryTests: XCTestCase {
 
     /// Two paragraphs swapped (delete one, insert the same value after the
     /// other): only one of them can stay in source order. Exactly one keeps
-    /// its bytes; which one is the longest-run tie-break, not pinned.
+    /// its bytes; which one is the longest-run tie-break, not pinned. The moved
+    /// one keeps its section break all the same (#228).
     func testSwappingTwoBlocksKeepsExactlyOneOfThem() throws {
-        let a = #"<w:p w14:paraId="0A000001"><w:pPr><w:sectPr><w:pgSz w:w="10001" w:h="14000"/></w:sectPr></w:pPr><w:r><w:t>甲甲</w:t></w:r></w:p>"#
-        let b = #"<w:p w14:paraId="0B000002"><w:pPr><w:sectPr><w:pgSz w:w="10002" w:h="14000"/></w:sectPr></w:pPr><w:r><w:t>乙乙</w:t></w:r></w:p>"#
+        let a = #"<w:p w14:paraId="0A000001"><w:pPr><w:sectPr w:kept="1"><w:pgSz w:w="10001" w:h="14000"/></w:sectPr></w:pPr><w:r><w:t>甲甲</w:t></w:r></w:p>"#
+        let b = #"<w:p w14:paraId="0B000002"><w:pPr><w:sectPr w:kept="1"><w:pgSz w:w="10002" w:h="14000"/></w:sectPr></w:pPr><w:r><w:t>乙乙</w:t></w:r></w:p>"#
         var doc = try read(documentXML(body: a + b + thirdBlock))
         defer { doc.close() }
         guard case .paragraph(let first) = doc.body.children[0] else { return XCTFail("fixture") }
@@ -287,7 +293,7 @@ final class Issue133BodySurgeryTests: XCTestCase {
         let xml = try save(doc)
         let kept = [a, b].filter { xml.contains($0) }
         XCTAssertEqual(kept.count, 1, "exactly one of the swapped pair keeps its bytes:\n\(xml)")
-        XCTAssertEqual(xml.components(separatedBy: "w:pgSz").count - 1, 1, xml)
+        XCTAssertEqual(xml.components(separatedBy: "w:pgSz").count - 1, 2, xml)
         XCTAssertLessThan(try XCTUnwrap(xml.range(of: "乙乙")).lowerBound, try XCTUnwrap(xml.range(of: "甲甲")).lowerBound)
         XCTAssertTrue(xml.contains(thirdBlock), xml)
         XCTAssertNoThrow(try XMLDocument(xmlString: xml, options: []))
@@ -326,8 +332,8 @@ final class Issue133BodySurgeryTests: XCTestCase {
     /// A block value taken from another document never borrows bytes here,
     /// even when it lands where a typed-equal block was deleted.
     func testABlockFromAnotherDocumentNeverBorrowsBytes() throws {
-        let k1 = #"<w:p><w:pPr><w:sectPr><w:pgSz w:w="10001" w:h="14000"/></w:sectPr></w:pPr><w:r><w:t>同文</w:t></w:r></w:p>"#
-        let k2 = #"<w:p><w:pPr><w:sectPr><w:pgSz w:w="10002" w:h="14000"/></w:sectPr></w:pPr><w:r><w:t>同文</w:t></w:r></w:p>"#
+        let k1 = #"<w:p><w:pPr><w:sectPr w:kept="1"><w:pgSz w:w="10001" w:h="14000"/></w:sectPr></w:pPr><w:r><w:t>同文</w:t></w:r></w:p>"#
+        let k2 = #"<w:p><w:pPr><w:sectPr w:kept="1"><w:pgSz w:w="10002" w:h="14000"/></w:sectPr></w:pPr><w:r><w:t>同文</w:t></w:r></w:p>"#
         var other = try read(documentXML(body: k1 + firstBlock))
         defer { other.close() }
         var doc = try read(documentXML(body: k2 + firstBlock))
@@ -339,7 +345,7 @@ final class Issue133BodySurgeryTests: XCTestCase {
         doc.markTypedDirty("word/document.xml")
         let xml = try save(doc)
         XCTAssertFalse(xml.contains(#"w:w="10002""#), "the deleted block's bytes survived:\n\(xml)")
-        XCTAssertFalse(xml.contains(#"w:w="10001""#), "the other document's bytes leaked in:\n\(xml)")
+        XCTAssertFalse(xml.contains("w:kept"), "the other document's bytes leaked in:\n\(xml)")
         XCTAssertTrue(xml.contains("同文"))
     }
 
@@ -479,8 +485,8 @@ final class Issue133BodySurgeryTests: XCTestCase {
     /// Known limit (CHANGELOG, #241): the materialized tree is no longer the
     /// tree the baseline was read from, so a typed edit after the append
     /// falls back to the full writer and the untouched block loses its
-    /// section break. When this starts failing, update the CHANGELOG.
-    func testATypedEditAfterAnAppendFallsBack() throws {
+    /// source bytes. When this starts failing, update the CHANGELOG.
+    func testATypedEditAfterAnAppendKeepsUntouchedBlocks() throws {
         var doc = try read(documentXML(body: firstBlock + keptBlock))
         defer { doc.close() }
         doc.insertParagraph(Paragraph(text: "首段"), at: 0)
@@ -490,12 +496,11 @@ final class Issue133BodySurgeryTests: XCTestCase {
         for text in ["新首", "甲段", "乙段", "尾段"] {
             XCTAssertTrue(xml.contains(text), "\(text) missing:\n\(xml)")
         }
-        XCTAssertFalse(xml.contains(keptBlock), "known limit changed:\n\(xml)")
+        XCTAssertTrue(xml.contains(keptBlock), xml)
     }
 
-    /// An op-log edit makes the live tree the authority and the read-time
-    /// baseline stale; a later typed edit must fall back to the full typed
-    /// serialization and keep both edits.
+    /// An op-log edit changes the live tree; a later typed edit keeps both
+    /// edits and the bytes of the untouched block (#241).
     func testTypedEditAfterAnOpLogEditKeepsBothEdits() throws {
         var doc = try read(documentXML(body: firstBlock + keptBlock))
         defer { doc.close() }
@@ -506,10 +511,26 @@ final class Issue133BodySurgeryTests: XCTestCase {
             XCTAssertTrue(xml.contains(text), "\(text) missing:\n\(xml)")
         }
         XCTAssertNoThrow(try XMLDocument(xmlString: xml, options: []))
-        // Known limit (CHANGELOG): the read-time baseline does not follow the
-        // tree, so in this order the untouched block is rewritten and loses
-        // its section break. When this starts failing, the limit is gone:
-        // update the CHANGELOG.
-        XCTAssertFalse(xml.contains(keptBlock), "known limit changed:\n\(xml)")
+        XCTAssertTrue(xml.contains(keptBlock), xml)
+    }
+
+    /// The order an agent writes in: append, edit, save, append, edit, save.
+    /// A paragraph with formatting only the graft can add is among them (#241).
+    func testAlternatingAppendsAndEditsKeepUntouchedBlocks() throws {
+        var doc = try read(documentXML(body: firstBlock + keptBlock))
+        defer { doc.close() }
+        doc.appendParagraph(Paragraph(text: "尾一"))
+        try doc.updateParagraph(at: 0, text: "改一")
+        let first = try save(doc)
+        XCTAssertTrue(first.contains(keptBlock), first)
+        var page = Paragraph(text: "尾二")
+        page.hasPageBreak = true
+        doc.appendParagraph(page)
+        try doc.updateParagraph(at: 0, text: "改二")
+        try doc.deleteParagraph(at: 2)
+        let xml = try save(doc)
+        XCTAssertTrue(xml.contains(keptBlock), xml)
+        for text in ["改二", "尾二"] { XCTAssertEqual(xml.components(separatedBy: text).count, 2, "\(text):\n\(xml)") }
+        for text in ["甲段", "尾一", "改一"] { XCTAssertFalse(xml.contains(text), "\(text):\n\(xml)") }
     }
 }

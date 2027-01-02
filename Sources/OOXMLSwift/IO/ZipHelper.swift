@@ -194,6 +194,12 @@ extension ZipHelper {
             if declared > limits.maximumEntryBytes {
                 throw WordError.invalidDocx("the package declares an entry of \(describeBytes(declared)) (\(displayName(path))), over the \(describeBytes(limits.maximumEntryBytes)) limit; refusing to extract it.")
             }
+            // With a limit of `.max` the clamped value passes the check above, and
+            // no limit covers the compressed size. ZIPFoundation converts both
+            // without a check and traps, so neither may reach it (PR #154).
+            guard entry.uncompressedSize <= UInt64(Int64.max), entry.compressedSize <= UInt64(Int64.max) else {
+                throw WordError.invalidDocx("the package declares an entry larger than this library can represent (\(displayName(path))); refusing to extract it.")
+            }
             // `addingReportingOverflow`, not `+=`: Swift traps on integer
             // overflow, and a caller expressing "no limit" as
             // `maximumTotalBytes: .max` (the only spelling `Limits` offers)

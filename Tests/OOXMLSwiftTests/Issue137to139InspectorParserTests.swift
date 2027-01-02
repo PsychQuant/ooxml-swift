@@ -119,7 +119,7 @@ final class Issue137to139InspectorParserTests: XCTestCase {
         let damaged = FileManager.default.temporaryDirectory.appendingPathComponent("i139-shape-\(UUID().uuidString).docx")
         try ZipHelper.zip(dir, to: damaged)
         do {
-            return DamagedDocument(document: try DocxReader.read(from: damaged), url: damaged)
+            return DamagedDocument(document: try readAutoClosing(from: damaged), url: damaged)
         } catch {
             try? FileManager.default.removeItem(at: damaged)
             throw error

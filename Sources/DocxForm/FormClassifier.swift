@@ -10,7 +10,9 @@ import Foundation
 public enum ParagraphKind: String, CaseIterable, Equatable {
     /// The paragraph's own `w:numPr` points at a numbering level whose text is a box glyph.
     case listCheckbox = "list-checkbox"
-    /// The paragraph's own visible text contains a box glyph.
+    /// The paragraph's own visible text contains a box glyph, or the paragraph
+    /// draws one with a Wingdings symbol (macdoc#330). What a tracked change
+    /// deleted or moved away does not count.
     case checkboxLine = "checkbox-line"
     /// The paragraph sits inside a table cell.
     case tableField = "table-field"
@@ -23,7 +25,7 @@ public struct ClassifiedParagraph: Equatable {
     public let kind: ParagraphKind
     public let text: String
     /// Where the paragraph's cell sits on its table's grid; only filled when
-    /// `classify(…, withCells: true)` asks for it, and nil outside cells.
+    /// `classify(…, withCells: true)` asks for it, and nil outside tables.
     public var cell: CellPosition? = nil
 }
 
@@ -34,12 +36,18 @@ public enum CellPosition: Equatable, CustomStringConvertible {
     case cell(table: Int, rows: ClosedRange<Int>, columns: ClosedRange<Int>)
     /// The table's grid cannot be read (see `TableGrid.Unreadable`).
     case unreadableTable(table: Int)
+    /// The table's grid can be read, but the paragraph is in none of its
+    /// cells: one directly under `w:tbl`, or a cell inside a wrapper other
+    /// than a content control or custom XML (#255). Word writes neither. The
+    /// paragraph still names the table for `TableDefaults`.
+    case notOnGrid(table: Int)
 
-    /// `t1:r2c3`, `t1:r2-4c2-3`, or `t2:?`.
+    /// `t1:r2c3`, `t1:r2-4c2-3`, `t2:?`, or `t2:-`.
     public var description: String {
         switch self {
         case .cell(let table, let rows, let columns): return "t\(table):" + TableGrid.label(rows: rows, columns: columns)
         case .unreadableTable(let table): return "t\(table):?"
+        case .notOnGrid(let table): return "t\(table):-"
         }
     }
 }
@@ -56,6 +64,22 @@ public struct ClassificationReport: Equatable {
 public enum FormClassifier {
     /// Exactly these five scalars count as box glyphs: □ ■ ☐ ☑ ☒.
     public static let boxGlyphs: Set<Unicode.Scalar> = ["\u{25A1}", "\u{25A0}", "\u{2610}", "\u{2611}", "\u{2612}"]
+
+    /// The symbol-font boxes (`w:sym`) that count: Wingdings F06F (empty) and
+    /// F0FE (ticked), and nothing else (macdoc#330). Another font or code
+    /// point that merely looks like a box does not count.
+    enum BoxSymbol: String {
+        case empty = "F06F"
+        case ticked = "F0FE"
+    }
+
+    /// The box a `w:sym` element draws, or nil when it draws something else.
+    /// The font name and the hex digits are compared without ASCII case.
+    static func boxSymbol(_ sym: Int, in index: XMLTagIndex) -> BoxSymbol? {
+        guard index.attribute("w:font", of: sym)?.lowercased() == "wingdings",
+              let char = index.attribute("w:char", of: sym) else { return nil }
+        return BoxSymbol(rawValue: char.uppercased())
+    }
 
     public static func containsBoxGlyph(_ s: String) -> Bool {
         s.unicodeScalars.contains { boxGlyphs.contains($0) }
@@ -130,7 +154,7 @@ public enum FormClassifier {
            containsBoxGlyph(levelText) {
             return .listCheckbox
         }
-        if containsBoxGlyph(ownText(of: p, in: index)) { return .checkboxLine }
+        if !FormOperations.ownBoxes(of: p, in: index).isEmpty { return .checkboxLine }
         if enclosingCell(of: p, in: index) != nil { return .tableField }
         return .body
     }
@@ -165,12 +189,13 @@ struct CellPositions {
     }
 
     mutating func position(of p: Int) -> CellPosition? {
-        guard let tc = FormClassifier.enclosingCell(of: p, in: index),
-              let table = index.ancestor(of: tc, named: "w:tbl"),
+        // The rule by which a paragraph names its table for `TableDefaults`.
+        guard case .table(let table) = FormOperations.enclosingTable(of: p, in: index),
               let ordinal = ordinals[table] else { return nil }
         if grids[table] == nil { grids[table] = .some(try? TableGrid(table: table, in: index)) }
-        guard let grid = grids[table] ?? nil, let cell = grid.cell(containing: tc) else {
-            return .unreadableTable(table: ordinal)
+        guard let grid = grids[table] ?? nil else { return .unreadableTable(table: ordinal) }
+        guard let tc = FormClassifier.enclosingCell(of: p, in: index), let cell = grid.cell(containing: tc) else {
+            return .notOnGrid(table: ordinal)
         }
         return .cell(table: ordinal, rows: cell.rows, columns: cell.columns)
     }

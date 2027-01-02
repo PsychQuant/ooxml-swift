@@ -52,7 +52,8 @@ internal struct RelationshipDescriptor: Equatable {
 ///    - If `rel.type ∈ typedManagedTypes` AND typed model still claims `rel.id`
 ///      → emit (typed model authoritative on target; ID preserved).
 ///    - If `rel.type ∈ typedManagedTypes` AND typed model dropped `rel.id`
-///      → drop (deletion).
+///      → drop (deletion), unless the caller says that the typed model never
+///      listed it (`keepsUnclaimed`).
 ///    - If `rel.type ∉ typedManagedTypes` → preserve verbatim (theme/webSettings/etc.).
 /// 3. For each typed-model rel whose ID is NOT in original → append as new.
 ///
@@ -86,11 +87,16 @@ internal struct RelationshipsOverlay {
     ///     typed model, which would have to invent everything but the target
     ///     (PsychQuant/ooxml-swift#246). Once the target differs, the typed
     ///     rel is emitted as for any other managed type.
+    ///   - keepsUnclaimed: asked for an original rel of a managed type that
+    ///     `typedRels` does not claim. True keeps the row verbatim: the typed
+    ///     model never listed it, so its absence is not a deletion
+    ///     (PsychQuant/ooxml-swift#201, #203).
     /// - Returns: Complete XML document for `word/_rels/document.xml.rels`.
     func merge(
         typedRels: [RelationshipDescriptor],
         typedManagedTypes: Set<String>,
-        targetOnlyTypes: Set<String> = []
+        targetOnlyTypes: Set<String> = [],
+        keepsUnclaimed: (RelationshipDescriptor) -> Bool = { _ in false }
     ) -> String {
         var merged: [RelationshipDescriptor] = []
         // First-wins, never `Dictionary(uniqueKeysWithValues:)` (#139): that
@@ -117,8 +123,11 @@ internal struct RelationshipsOverlay {
                         && typed.type == rel.type && typed.target == rel.target
                     merged.append(untouched ? rel : typed)
                     emittedIds.insert(rel.id)
+                } else if keepsUnclaimed(rel) {
+                    merged.append(rel)
+                    emittedIds.insert(rel.id)
                 }
-                // Typed model deleted this managed rel — drop.
+                // Otherwise the typed model deleted this managed rel — drop.
             } else {
                 merged.append(rel)
                 emittedIds.insert(rel.id)

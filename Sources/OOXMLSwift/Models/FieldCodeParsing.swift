@@ -136,3 +136,35 @@ extension ReferenceField {
         )
     }
 }
+
+extension SequenceField.SequenceFormat {
+    /// `number` as Word writes it in this format. Letters repeat after Z:
+    /// AA, BB, CC.
+    internal func text(for number: Int) -> String {
+        guard number > 0 else { return "\(number)" }
+        switch self {
+        case .arabic: return "\(number)"
+        case .alphabetic: return Self.letters(number)
+        case .lowerAlphabetic: return Self.letters(number).lowercased()
+        case .roman: return Self.romanNumeral(number)
+        case .lowerRoman: return Self.romanNumeral(number).lowercased()
+        }
+    }
+
+    private static func letters(_ number: Int) -> String {
+        let letter = Character(UnicodeScalar(UInt8(ascii: "A") + UInt8((number - 1) % 26)))
+        return String(repeating: letter, count: (number - 1) / 26 + 1)
+    }
+
+    private static func romanNumeral(_ number: Int) -> String {
+        let steps: [(Int, String)] = [
+            (1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"),
+            (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"),
+        ]
+        var (rest, text) = (number, "")
+        for (value, numeral) in steps {
+            while rest >= value { text += numeral; rest -= value }
+        }
+        return text
+    }
+}

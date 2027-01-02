@@ -379,9 +379,22 @@ public enum OperationReducer {
         }
     }
 
+    /// Where a block appended to `parent` goes: in front of its `<w:sectPr>`,
+    /// which stays last, or after everything.
+    static func blockEnd(of parent: XmlNode) -> Int {
+        parent.children.firstIndex {
+            $0.kind == .element && $0.localName == "sectPr"
+        } ?? parent.children.count
+    }
+
     /// Applies a single entry's op to the tree. Control and package-addressed
     /// operations are interpreted or routed by the surrounding pipeline.
-    internal static func apply(entry: LogEntry, to tree: inout XmlTree) throws {
+    ///
+    /// A caller that applies many operations can say what it already knows
+    /// (`ReplayIndex`): `target` is the node that `ReplayIndex.contentTarget`
+    /// of the operation names, `bodyEnd` is `blockEnd` of the body.
+    internal static func apply(entry: LogEntry, to tree: inout XmlTree,
+                               target known: XmlNode? = nil, bodyEnd: Int? = nil) throws {
         switch entry.op {
         case .setText(let target, let text):
             guard let node = findNode(elementID: target, in: tree) else {
@@ -501,17 +514,12 @@ public enum OperationReducer {
             if let v = payload.rsidP { newP.setAttribute(prefix: "w", localName: "rsidP", value: v) }
             // Insert before a trailing body-level <w:sectPr> so the section
             // marker stays last (OOXML body shape).
-            if let sectIdx = parent.children.firstIndex(where: {
-                $0.kind == .element && $0.localName == "sectPr"
-            }) {
-                parent.children.insert(newP, at: sectIdx)
-            } else {
-                parent.children.append(newP)
-            }
+            parent.children.insert(
+                newP, at: (container == nil ? bodyEnd : nil) ?? blockEnd(of: parent))
 
         case .setRuns(let target, let runs):
             // §4b (#128): replace inline content, keep <w:pPr>.
-            guard let node = findNode(elementID: target, in: tree) else {
+            guard let node = known ?? findNode(elementID: target, in: tree) else {
                 throw ReducerError.elementNotFound(opID: entry.opID, elementID: target)
             }
             // 7.4 verify P3: setRuns is paragraph-scoped — applying it to a
@@ -530,7 +538,7 @@ public enum OperationReducer {
             // word-canonical-forms task 2.4: ordered run|marker inline
             // content, keeping <w:pPr>. Markers are self-contained leaf
             // elements stamped verbatim in position.
-            guard let node = findNode(elementID: target, in: tree) else {
+            guard let node = known ?? findNode(elementID: target, in: tree) else {
                 throw ReducerError.elementNotFound(opID: entry.opID, elementID: target)
             }
             guard node.localName == "p" else {
@@ -586,13 +594,8 @@ public enum OperationReducer {
             }
             let newTbl = try makeTable(payload: payload, opID: entry.opID)
             newTbl.libraryUUID = entry.opID
-            if let sectIdx = parent.children.firstIndex(where: {
-                $0.kind == .element && $0.localName == "sectPr"
-            }) {
-                parent.children.insert(newTbl, at: sectIdx)
-            } else {
-                parent.children.append(newTbl)
-            }
+            parent.children.insert(
+                newTbl, at: (container == nil ? bodyEnd : nil) ?? blockEnd(of: parent))
 
         case .appendBlockMarker(let marker):
             guard let body = tree.root.children.first(where: {
@@ -608,13 +611,7 @@ public enum OperationReducer {
                                   localName: attribute.localName,
                                   value: attribute.value)
             }
-            if let sectIndex = body.children.firstIndex(where: {
-                $0.kind == .element && $0.localName == "sectPr"
-            }) {
-                body.children.insert(node, at: sectIndex)
-            } else {
-                body.children.append(node)
-            }
+            body.children.insert(node, at: bodyEnd ?? blockEnd(of: body))
 
         case .setDocumentProlog(let prolog):
             // word-canonical-forms (task 3.1): carry the synthesized prolog
@@ -730,7 +727,7 @@ public enum OperationReducer {
              .insertNoBreakHyphen(let containerID):
             // §4b (#128): run-scoped inline atoms. A paragraph target gets a
             // synthesized wrapping <w:r> (atoms are schema-invalid outside runs).
-            guard let node = findNode(elementID: containerID, in: tree) else {
+            guard let node = known ?? findNode(elementID: containerID, in: tree) else {
                 throw ReducerError.elementNotFound(opID: entry.opID, elementID: containerID)
             }
             let atomName: String
@@ -1198,7 +1195,9 @@ public enum OperationReducer {
                 userInfo: [NSLocalizedDescriptionKey: "Fragment contained no element"]
             )
         }
-        return parsed
+        // A copy without source ranges: those point into `data`, and the writer
+        // would read them from the bytes of the part the node goes into.
+        return parsed.deepClone()
     }
 
     private static func isRectangular<T>(
@@ -2577,14 +2576,15 @@ public enum OperationReducer {
             // Caller's responsibility to handle (typically: skip materialize).
             return nil
         }
-        for (path, tree) in trees {
-            for targetID in targetIDs {
-                if findNode(elementID: targetID, in: tree) != nil {
-                    return path
-                }
-            }
+        // An id may be in more than one part: the same one is picked every
+        // time, and the main document's first.
+        func holdsTarget(_ path: String) -> Bool {
+            guard let tree = trees[path] else { return false }
+            return targetIDs.contains { findNode(elementID: $0, in: tree) != nil }
         }
-        return nil
+        let main = "word/document.xml"
+        if holdsTarget(main) { return main }
+        return trees.keys.sorted().first { $0 != main && holdsTarget($0) }
     }
 
     /// Returns true if the op references the given ElementID in any of its

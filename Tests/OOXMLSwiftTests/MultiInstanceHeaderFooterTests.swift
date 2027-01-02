@@ -87,7 +87,7 @@ final class MultiInstanceHeaderFooterTests: XCTestCase {
         let url = tempDir.appendingPathComponent("test.docx")
         try DocxWriter.write(src, to: url)
 
-        let loaded = try DocxReader.read(from: url)
+        let loaded = try readAutoClosing(from: url)
         let names = loaded.headers.map { $0.fileName }
         XCTAssertEqual(Set(names).count, names.count,
                        "Reader-loaded headers SHALL preserve unique fileNames from source archive; got \(names)")

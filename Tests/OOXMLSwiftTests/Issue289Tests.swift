@@ -19,7 +19,7 @@ final class Issue289Tests: XCTestCase {
             changed.appendParagraph(Paragraph(text: "\(mode)"))
             try DocxWriter.write(changed, to: target)
             XCTAssertEqual(try manager.attributesOfItem(atPath: target.path)[.posixPermissions] as? Int, mode)
-            XCTAssertEqual(try DocxReader.read(from: target).getText(), "\(mode)")
+            XCTAssertEqual(try readAutoClosing(from: target).getText(), "\(mode)")
         }
         XCTAssertEqual(try manager.contentsOfDirectory(atPath: folder.path), ["a.docx"])
     }

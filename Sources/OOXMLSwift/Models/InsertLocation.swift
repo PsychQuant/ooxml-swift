@@ -22,6 +22,18 @@ public enum InsertLocation: Equatable {
     case intoTableCell(tableIndex: Int, row: Int, col: Int)
     case afterText(String, instance: Int, options: AnchorLookupOptions = .exact)
     case beforeText(String, instance: Int, options: AnchorLookupOptions = .exact)
+
+    /// The case's name without its payload, for error messages (#23).
+    internal var anchorKindName: String {
+        switch self {
+        case .paragraphIndex: return "paragraphIndex"
+        case .afterImageId: return "afterImageId"
+        case .afterTableIndex: return "afterTableIndex"
+        case .intoTableCell: return "intoTableCell"
+        case .afterText: return "afterText"
+        case .beforeText: return "beforeText"
+        }
+    }
 }
 
 /// Options for text-anchor lookup used by `findBodyChildContainingText` and
@@ -58,21 +70,25 @@ public extension AnchorLookupOptions {
     /// closest ASCII / base-letter representation. Characters outside the
     /// explicit table and not under a combining mark are left unchanged.
     static func canonicalizeMathScriptVariants(_ text: String) -> String {
-        // NFD decompose so combining macron / acute / hat / dot / tilde land
-        // on their own scalar after the base, then drop nonspacing marks. This
-        // turns X̄ into X regardless of whether the source was precomposed or
-        // already-decomposed.
-        let decomposed = text.decomposedStringWithCanonicalMapping
-        var result = ""
-        result.reserveCapacity(decomposed.unicodeScalars.count)
-        for scalar in decomposed.unicodeScalars {
-            if scalar.properties.generalCategory == .nonspacingMark {
-                continue
-            }
-            if let replacement = Self.mathScriptVariantMap[scalar] {
-                result.append(replacement)
-            } else {
+        // Most text has nothing to fold. It is told apart by scalar range,
+        // without normalizing it (PsychQuant/ooxml-swift#207).
+        guard let first = text.unicodeScalars.firstIndex(where: { !isInert($0) }) else { return text }
+
+        var result = String(text.unicodeScalars[..<first])
+        for scalar in text.unicodeScalars[first...] {
+            if isInert(scalar) {
                 result.unicodeScalars.append(scalar)
+            } else if let replacement = Self.mathScriptVariantMap[scalar] {
+                result.append(replacement)
+            } else if scalar.properties.generalCategory == .nonspacingMark {
+                continue
+            } else {
+                // NFD decompose so a precomposed letter loses its mark too:
+                // X̄ becomes X whether the source was precomposed or not.
+                for part in String(Character(scalar)).decomposedStringWithCanonicalMapping.unicodeScalars
+                where part.properties.generalCategory != .nonspacingMark {
+                    result.append(Self.mathScriptVariantMap[part] ?? String(Character(part)))
+                }
             }
         }
         return result
@@ -88,6 +104,25 @@ public extension AnchorLookupOptions {
 }
 
 private extension AnchorLookupOptions {
+    /// `true` for a scalar in a range where no character decomposes, is a
+    /// nonspacing mark or has an entry in `mathScriptVariantMap`. `false` only
+    /// means "look closer".
+    static func isInert(_ scalar: UnicodeScalar) -> Bool {
+        switch scalar.value {
+        case 0..<0xB2,            // ASCII, Latin-1 signs before U+00B2
+             0x0391...0x03A9,     // Greek capitals without accents
+             0x03B1...0x03C9,     // Greek small letters without accents
+             0x2010...0x2027,     // dashes, quotes, ellipsis
+             0x3000...0x3029,     // CJK punctuation
+             0x3400...0x4DBF,     // CJK ideographs, extension A
+             0x4E00...0x9FFF,     // CJK ideographs
+             0xFF01...0xFF60:     // full-width forms
+            return true
+        default:
+            return false
+        }
+    }
+
     static let mathScriptVariantMap: [UnicodeScalar: String] = {
         var map: [UnicodeScalar: String] = [:]
         func add(_ glyph: String, _ replacement: String) {
@@ -159,8 +194,33 @@ public enum InsertLocationError: Error, Equatable {
     /// abused `.invalidParagraphIndex(-1)` as a sentinel — structurally lying
     /// because that case is documented for "out-of-range index", not "wrong
     /// anchor kind". This dedicated case lets callers distinguish the two
-    /// failures cleanly.
+    /// failures cleanly. No longer thrown since #23; kept so existing code
+    /// that names it still compiles.
     case inlineModeRequiresParagraphIndex
+    /// The inline-mode rejection above, with the kind of anchor that was
+    /// passed: the `InsertLocation` case name, e.g. `"afterText"` (#23).
+    case inlineModeRequiresParagraphIndexForAnchor(String)
+}
+
+extension InsertLocationError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .invalidParagraphIndex(let index):
+            return "Paragraph index \(index) is out of range for the document"
+        case .imageIdNotFound(let relationshipId):
+            return "No image with relationship id '\(relationshipId)' was found in the document"
+        case .tableIndexOutOfRange(let index):
+            return "Table index \(index) is out of range for the document"
+        case .tableCellOutOfRange(let tableIndex, let row, let col):
+            return "Table cell (table \(tableIndex), row \(row), col \(col)) is out of range"
+        case .textNotFound(let searchText, let instance):
+            return "Could not find instance \(instance) of text '\(searchText)' in the document"
+        case .inlineModeRequiresParagraphIndex:
+            return "An inline equation can only be placed by paragraph index; use a paragraph index or a display equation"
+        case .inlineModeRequiresParagraphIndexForAnchor(let anchorKind):
+            return "An inline equation can only be placed by paragraph index, not by \(anchorKind); use a paragraph index or a display equation"
+        }
+    }
 }
 
 // MARK: - Document resolution
@@ -397,6 +457,9 @@ extension WordDocument {
         options: AnchorLookupOptions = .exact
     ) -> Int? {
         guard nthInstance >= 1, !needle.isEmpty else { return nil }
+        // Once here instead of once per paragraph; folding it again is a no-op.
+        let needle = options.mathScriptInsensitive
+            ? AnchorLookupOptions.canonicalizeMathScriptVariants(needle) : needle
         var seen = 0
         for (i, child) in body.children.enumerated() {
             if Self.bodyChildContainsText(child, needle: needle, options: options) {
@@ -528,7 +591,7 @@ extension Paragraph {
         //   `<w:r>see eq </w:r><m:oMath>δ</m:oMath><w:r> here</w:r>`
         //   → "see eq δ here"  (NOT "see eq  here" with δ appended).
         parts.append(Self.flattenRunsAndDirectChildOMML(
-            runs: runs,
+            runs: acceptAllViewRuns,   // PsychQuant/che-word-mcp#276
             unrecognizedChildren: unrecognizedChildren
         ))
         // PsychQuant/che-word-mcp#100 / #102 — direct-child OMML inside

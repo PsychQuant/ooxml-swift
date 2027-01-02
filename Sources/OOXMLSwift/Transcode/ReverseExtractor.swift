@@ -107,10 +107,10 @@ public enum ReverseExtractor {
 
     // MARK: - Paragraphs-only reverse (#172)
 
-    /// A `BodyChild` other than `.paragraph` that `paragraphsOnly` cannot
-    /// carry into the script — this path only extracts paragraph text +
-    /// `pStyle`, so every other body-level element is omitted, not
-    /// preserved.
+    /// What `paragraphsOnly` cannot carry into the script: a `BodyChild` other
+    /// than `.paragraph`, or content inside a paragraph that is not text. This
+    /// path only extracts paragraph text + `pStyle`, so everything else is
+    /// omitted, not preserved.
     ///
     /// **Closed, versioned enum** (per #172): the extraction switches
     /// exhaustively over `BodyChild`'s own non-`.paragraph` cases (four as of
@@ -148,9 +148,17 @@ public enum ReverseExtractor {
         /// `RawElement.name` — the element's local name (e.g. `"sdt"`,
         /// `"oMath"`, `"customXml"`) — carried through for diagnostics.
         case rawBlockElement(name: String)
+        /// Content of a paragraph whose text was carried: `name` is the
+        /// element's local name, e.g. `"drawing"`, `"oMath"`, `"sym"` or
+        /// `"footnoteReference"`. `"br"` is a page or column break, which the
+        /// script has as a line break; `"ruby"` stands for the annotation, as
+        /// the script has the base text, and `"checkBox"` for a form field's
+        /// box. One per paragraph and name (#284).
+        case inlineContent(name: String)
     }
 
-    /// One omitted body-level block, positioned by its index into
+    /// One omitted body-level block, or omitted content of the paragraph there,
+    /// positioned by its index into
     /// `WordDocument.body.children` (document order, paragraphs included in
     /// the count) — the same addressing scheme `body.children[index]` uses.
     public struct OmittedBodyBlock: Equatable, Sendable {
@@ -174,11 +182,20 @@ public enum ReverseExtractor {
     /// with `reverse(parts:)`, whose upgrade rule only marks a part DSL when
     /// the trial rebuild is byte-equal.
     ///
+    /// The text is what the reader of the document sees with all tracked
+    /// changes accepted, in source order: text in hyperlinks, content controls,
+    /// fields and tracked insertions is part of it, deleted text and field
+    /// codes are not, and a paragraph whose mark is deleted runs on into the
+    /// next one. Tabs and breaks become `Tab()` and `Break()`. Pictures,
+    /// formulas, symbols and note marks are reported as `.inlineContent`;
+    /// formatting is dropped without a report (#284).
+    ///
     /// Paragraphs without a native `w14:paraId` get a synthesized sequential
     /// id (`"p<N>"`, `N` counting every top-level paragraph from 1) so the
     /// script always uses DSL `Paragraph` blocks and `slots` can address
     /// them — re-executing then stamps that id into the rebuilt docx rather
-    /// than reproducing the paraId-less source exactly.
+    /// than reproducing the paraId-less source exactly. So does a paragraph
+    /// whose id an earlier one has; a number already taken gets `-2`, `-3`, ….
     ///
     /// Does NOT consult an oplog sidecar next to `url`. Callers that care
     /// about sidecar precedence make that decision before calling this: the
@@ -193,7 +210,7 @@ public enum ReverseExtractor {
     ///     `ScriptExporter.exportSwift(log:slots:)` — empty slots (the
     ///     default) delegate to the canonical (non-parameterized) exporter.
     /// - Returns: the exported `.mdocx.swift` source text, and every omitted
-    ///   body-level block in document order.
+    ///   body-level block and paragraph content in document order.
     /// - Throws: `TranscodeError.slotDesignationFailure` for an invalid or
     ///   unresolvable slot designation (propagated from `ScriptExporter`,
     ///   never swallowed); file/parse errors from `DocxReader.read`.
@@ -204,19 +221,44 @@ public enum ReverseExtractor {
         var log = OperationLog()
         var omitted: [OmittedBodyBlock] = []
 
-        var paragraphIndex = 0
-        for (bodyIndex, child) in document.body.children.enumerated() {
-            switch child {
+        func nativeID(_ paragraph: Paragraph) -> String? {
+            guard let raw = paragraph.elementID?.raw, raw.hasPrefix("w14:paraId=") else { return nil }
+            let id = raw.dropFirst("w14:paraId=".count)
+            return id.isEmpty ? nil : String(id)
+        }
+        var paragraphNumbers: [Int: Int] = [:]
+        var nativeIDs = Set<String>()
+        for (index, child) in document.body.children.enumerated() {
+            guard case .paragraph(let paragraph) = child else { continue }
+            paragraphNumbers[index] = paragraphNumbers.count + 1
+            if let id = nativeID(paragraph) { nativeIDs.insert(id) }
+        }
+        var usedIDs = Set<String>()
+        for block in document.body.children.blocks(showing: .accepted) {
+            let bodyIndex = block.index
+            switch block.child {
             case .paragraph(let paragraph):
-                paragraphIndex += 1
-                var paraId: String?
-                if let raw = paragraph.elementID?.raw, raw.hasPrefix("w14:paraId=") {
-                    paraId = String(raw.dropFirst("w14:paraId=".count))
+                // Operations name a paragraph by its id, so each needs its own.
+                var paraId = nativeID(paragraph) ?? ""
+                if paraId.isEmpty || usedIDs.contains(paraId) {
+                    let number = "p\(paragraphNumbers[bodyIndex]!)"
+                    paraId = number
+                    var attempt = 1
+                    while usedIDs.contains(paraId) || nativeIDs.contains(paraId) {
+                        attempt += 1
+                        paraId = "\(number)-\(attempt)"
+                    }
                 }
-                log.append(.appendParagraph(in: nil, paragraph: ParagraphPayload(
-                    text: paragraph.text,
-                    styleId: paragraph.properties.style,
-                    paraId: paraId ?? "p\(paragraphIndex)")), source: .swift)
+                usedIDs.insert(paraId)
+                let fragments = block.inlineFragments()
+                for operation in paragraphOperations(
+                    fragments, styleId: paragraph.properties.style, paraId: paraId) {
+                    log.append(operation, source: .swift)
+                }
+                var reported = Set<String>()
+                for name in fragments.flatMap(omittedElements) where reported.insert(name).inserted {
+                    omitted.append(OmittedBodyBlock(index: bodyIndex, reason: .inlineContent(name: name)))
+                }
             case .table:
                 omitted.append(OmittedBodyBlock(index: bodyIndex, reason: .table))
             case .contentControl:
@@ -230,6 +272,61 @@ public enum ReverseExtractor {
         }
         let script = try ScriptExporter.exportSwift(log: log, slots: slots)
         return (script, omitted)
+    }
+
+    /// The operations for one paragraph of `paragraphsOnly`: its text in one
+    /// `appendParagraph`, or, with tabs or breaks, those of a block with
+    /// `Tab()` and `Break()` in it.
+    private static func paragraphOperations(_ fragments: [InlineFragment],
+                                            styleId: String?, paraId: String) -> [Operation] {
+        var content = OrderedInlineContent(paraId: paraId)
+        var text = ""
+        var hasAtoms = false
+        func add(_ atom: (ElementID) -> Operation) {
+            if !text.isEmpty { content.append(text: text) }
+            text = ""
+            content.append(atom: atom)
+            hasAtoms = true
+        }
+        for fragment in fragments where !fragment.isFieldCode {
+            switch fragment.content {
+            case .text(let part): text += part
+            case .tab: add { .insertTab(in: $0) }
+            case .lineBreak: add { .insertBreak(in: $0) }
+            case .symbol, .formula, .drawing, .reference, .fieldCode, .unsupported: continue
+            }
+        }
+        if hasAtoms, !text.isEmpty { content.append(text: text) }
+        let paragraph = ParagraphPayload(text: hasAtoms ? "" : text, styleId: styleId, paraId: paraId)
+        return [.appendParagraph(in: nil, paragraph: paragraph)]
+            + (hasAtoms ? content.operations(target: ElementID(rawString: "w14:paraId=\(paraId)")) : [])
+    }
+
+    /// The local names of the elements that `paragraphOperations` loses.
+    private static func omittedElements(_ fragment: InlineFragment) -> [String] {
+        if fragment.isFieldCode {
+            // The box is drawn by the field, which has no result.
+            if case .fieldCode(let code) = fragment.content, code.contains("FORMCHECKBOX") { return ["checkBox"] }
+            return []
+        }
+        var names: [String] = []
+        for case .ruby(let annotation) in fragment.containers.map(\.kind) where !annotation.isEmpty { names.append("ruby") }
+        if let name = omittedElement(fragment) { names.append(name) }
+        return names
+    }
+
+    private static func omittedElement(_ fragment: InlineFragment) -> String? {
+        switch fragment.content {
+        case .text, .tab, .lineBreak(.line), .fieldCode: return nil
+        case .lineBreak(.page), .lineBreak(.column): return "br"
+        case .symbol: return "sym"
+        case .formula(_, let isDisplay): return isDisplay ? "oMathPara" : "oMath"
+        case .drawing: return "drawing"
+        case .reference(.footnote, _): return "footnoteReference"
+        case .reference(.endnote, _): return "endnoteReference"
+        case .reference(.comment, _): return "commentReference"
+        case .unsupported(let name, _): return name
+        }
     }
 
     // MARK: - document.xml typed extraction (trial + byte-compare)

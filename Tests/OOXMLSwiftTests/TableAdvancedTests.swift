@@ -34,7 +34,7 @@ final class TableAdvancedTests: XCTestCase {
             .appendingPathComponent("table-rt-\(UUID().uuidString).docx")
         try bytes.write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
-        return try DocxReader.read(from: url)
+        return try readAutoClosing(from: url)
     }
 
     // MARK: - Task 4.1: 4 sibling mutators

@@ -409,10 +409,13 @@ final class Issue240RewriteLimitAndStagingNameTests: XCTestCase {
         let input = dir.appendingPathComponent("missing.docx")
         let output = dir.appendingPathComponent("out.docx")
         try Data("keep me".utf8).write(to: output)
-        XCTAssertThrowsError(try DocxPackage.rewriteDocument(input: input, output: output, force: false,
-                                                             stagingPrefix: "a/b") { d, _ in d }) { error in
-            guard case .writeFailed = error as? DocxPackageError else {
-                return XCTFail("expected writeFailed, got \(error)")
+        // A slash joined by a combining mark is one Character, and still a slash.
+        for prefix in ["a/b", "a/\u{0301}"] {
+            XCTAssertThrowsError(try DocxPackage.rewriteDocument(input: input, output: output, force: false,
+                                                                 stagingPrefix: prefix) { d, _ in d }) { error in
+                guard case .writeFailed = error as? DocxPackageError else {
+                    return XCTFail("expected writeFailed, got \(error)")
+                }
             }
         }
         XCTAssertEqual(try Data(contentsOf: output), Data("keep me".utf8))

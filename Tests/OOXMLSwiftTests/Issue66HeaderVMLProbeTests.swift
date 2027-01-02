@@ -9,7 +9,7 @@ final class Issue66HeaderVMLProbeTests: XCTestCase {
         // real-world fixture: a third party's document name does not belong
         // in the repo; see the repo privacy discipline.
         let raw = try TemplateFixtureGate.requireTemplate(TemplateFixtureGate.documentFixtureName)
-        let doc = try DocxReader.read(from: raw)
+        let doc = try readAutoClosing(from: raw)
         XCTAssertGreaterThan(doc.headers.count, 0, "expected at least one header")
         var foundPict = false
         for h in doc.headers {
@@ -38,7 +38,7 @@ final class Issue66HeaderVMLProbeTests: XCTestCase {
         let out = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("issue66_repro.docx")
         try? FileManager.default.removeItem(at: out)
 
-        let doc = try DocxReader.read(from: raw)
+        let doc = try readAutoClosing(from: raw)
         try DocxWriter.write(doc, to: out)
 
         // Re-read the output, count <w:pict> in any header

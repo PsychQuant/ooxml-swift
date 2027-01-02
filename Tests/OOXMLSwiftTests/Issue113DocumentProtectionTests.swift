@@ -129,13 +129,13 @@ final class Issue113DocumentProtectionTests: XCTestCase {
     private func read(_ settingsChildren: String) throws -> WordDocument {
         let fixture = try buildFixture(settingsChildren: settingsChildren)
         defer { try? FileManager.default.removeItem(at: fixture) }
-        return try DocxReader.read(from: fixture)
+        return try readAutoClosing(from: fixture)
     }
 
     private func read(settingsXML: String?) throws -> WordDocument {
         let fixture = try buildFixture(settingsXML: settingsXML)
         defer { try? FileManager.default.removeItem(at: fixture) }
-        return try DocxReader.read(from: fixture)
+        return try readAutoClosing(from: fixture)
     }
 
     // MARK: - Reader
@@ -250,7 +250,7 @@ final class Issue113DocumentProtectionTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: fixture) }
         let source = try XCTUnwrap(try settingsXML(of: fixture))
 
-        let doc = try DocxReader.read(from: fixture)
+        let doc = try readAutoClosing(from: fixture)
         XCTAssertEqual(doc.documentProtection?.edit, .forms, "fixture precondition")
         XCTAssertEqual(try savedSettingsXML(doc), source)
     }
@@ -264,7 +264,7 @@ final class Issue113DocumentProtectionTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: fixture) }
         let source = try XCTUnwrap(try settingsXML(of: fixture))
 
-        var doc = try DocxReader.read(from: fixture)
+        var doc = try readAutoClosing(from: fixture)
         doc.appendParagraph(Paragraph(text: "an unrelated edit"))
         XCTAssertEqual(try savedSettingsXML(doc), source)
     }
@@ -275,7 +275,7 @@ final class Issue113DocumentProtectionTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: fixture) }
         let source = try XCTUnwrap(try settingsXML(of: fixture))
 
-        var doc = try DocxReader.read(from: fixture)
+        var doc = try readAutoClosing(from: fixture)
         let current = doc.documentProtection
         doc.documentProtection = current
         XCTAssertFalse(doc.modifiedPartsView.contains("word/settings.xml"))
@@ -350,7 +350,7 @@ final class Issue113DocumentProtectionTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: fixture) }
         let source = try XCTUnwrap(try settingsXML(of: fixture))
 
-        var doc = try DocxReader.read(from: fixture)
+        var doc = try readAutoClosing(from: fixture)
         XCTAssertEqual(try savedSettingsXML(doc), source)
 
         doc.enableTrackChanges(author: "Tester")
@@ -392,7 +392,7 @@ final class Issue113DocumentProtectionTests: XCTestCase {
             let saved = try save(doc)
             defer { try? FileManager.default.removeItem(at: saved) }
             XCTAssertEqual(protectionElement(in: try XCTUnwrap(try settingsXML(of: saved))), expected)
-            XCTAssertEqual(try DocxReader.read(from: saved).documentProtection, protection)
+            XCTAssertEqual(try readAutoClosing(from: saved).documentProtection, protection)
         }
     }
 
@@ -469,7 +469,7 @@ final class Issue113DocumentProtectionTests: XCTestCase {
             #"<w:documentProtection w:edit="comments" w:enforcement="1"/>"#)
         XCTAssertEqual(try settingsChildNames(xml), ["zoom", "documentProtection", "defaultTabStop"])
         XCTAssertEqual(
-            try DocxReader.read(from: saved).documentProtection, DocumentProtection(edit: .comments))
+            try readAutoClosing(from: saved).documentProtection, DocumentProtection(edit: .comments))
     }
 
     /// The new element uses the prefix the part binds to the
@@ -487,7 +487,7 @@ final class Issue113DocumentProtectionTests: XCTestCase {
             protectionElement(in: xml),
             #"<x:documentProtection x:edit="forms" x:enforcement="1"/>"#)
         XCTAssertEqual(
-            try DocxReader.read(from: saved).documentProtection, DocumentProtection(edit: .forms))
+            try readAutoClosing(from: saved).documentProtection, DocumentProtection(edit: .forms))
     }
 
     /// A root in the default namespace has no prefix, but attributes cannot
@@ -508,7 +508,7 @@ final class Issue113DocumentProtectionTests: XCTestCase {
             #"<documentProtection w:edit="readOnly" w:enforcement="1"/>"#)
         XCTAssertEqual(try settingsChildNames(xml), ["zoom", "documentProtection", "defaultTabStop"])
         XCTAssertEqual(
-            try DocxReader.read(from: saved).documentProtection, DocumentProtection(edit: .readOnly))
+            try readAutoClosing(from: saved).documentProtection, DocumentProtection(edit: .readOnly))
     }
 
     // MARK: - Changing protection
@@ -524,7 +524,7 @@ final class Issue113DocumentProtectionTests: XCTestCase {
         XCTAssertEqual(
             protectionElement(in: try XCTUnwrap(try settingsXML(of: saved))),
             Self.passwordProtected.replacingOccurrences(of: #"w:edit="readOnly""#, with: #"w:edit="comments""#))
-        let reread = try XCTUnwrap(try DocxReader.read(from: saved).documentProtection)
+        let reread = try XCTUnwrap(try readAutoClosing(from: saved).documentProtection)
         XCTAssertEqual(reread.edit, .comments)
         XCTAssertTrue(reread.hasPasswordHash)
     }
@@ -600,7 +600,7 @@ final class Issue113DocumentProtectionTests: XCTestCase {
         XCTAssertEqual(try settingsChildNames(xml), ["zoom", "trackRevisions", "defaultTabStop", "compat"])
         XCTAssertTrue(xml.contains(#"w:name="compatibilityMode""#))
 
-        let reread = try DocxReader.read(from: saved)
+        let reread = try readAutoClosing(from: saved)
         XCTAssertNil(reread.documentProtection)
         XCTAssertTrue(reread.isTrackChangesEnabled())
     }
@@ -611,7 +611,7 @@ final class Issue113DocumentProtectionTests: XCTestCase {
 
         let protected = try save(doc)
         defer { try? FileManager.default.removeItem(at: protected) }
-        var reread = try DocxReader.read(from: protected)
+        var reread = try readAutoClosing(from: protected)
         XCTAssertEqual(
             reread.documentProtection,
             DocumentProtection(edit: .trackedChanges, formatting: true, enforcement: true))
@@ -619,7 +619,7 @@ final class Issue113DocumentProtectionTests: XCTestCase {
         reread.documentProtection = nil
         let cleared = try save(reread)
         defer { try? FileManager.default.removeItem(at: cleared) }
-        XCTAssertNil(try DocxReader.read(from: cleared).documentProtection)
+        XCTAssertNil(try readAutoClosing(from: cleared).documentProtection)
         XCTAssertEqual(
             try settingsChildNames(try XCTUnwrap(try settingsXML(of: cleared))), ["zoom", "defaultTabStop"])
     }
@@ -634,7 +634,7 @@ final class Issue113DocumentProtectionTests: XCTestCase {
         let fixture = try buildFixture(settingsXML: nil)
         defer { try? FileManager.default.removeItem(at: fixture) }
 
-        var doc = try DocxReader.read(from: fixture)
+        var doc = try readAutoClosing(from: fixture)
         XCTAssertNil(doc.documentProtection)
 
         // Saved untouched, the package still has no settings part.
@@ -655,7 +655,7 @@ final class Issue113DocumentProtectionTests: XCTestCase {
         XCTAssertTrue(names.contains("defaultTabStop"))
 
         XCTAssertEqual(
-            try DocxReader.read(from: protected).documentProtection, DocumentProtection(edit: .readOnly))
+            try readAutoClosing(from: protected).documentProtection, DocumentProtection(edit: .readOnly))
     }
 
     func testScratchDocument() throws {
@@ -674,7 +674,7 @@ final class Issue113DocumentProtectionTests: XCTestCase {
             Array(try settingsChildNames(xml).prefix(3)),
             ["trackRevisions", "documentProtection", "defaultTabStop"])
         XCTAssertEqual(
-            try DocxReader.read(from: saved).documentProtection, DocumentProtection(edit: .forms))
+            try readAutoClosing(from: saved).documentProtection, DocumentProtection(edit: .forms))
 
         doc.documentProtection = nil
         XCTAssertFalse(try savedSettingsXML(doc).contains("documentProtection"))

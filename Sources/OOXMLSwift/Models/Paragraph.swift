@@ -32,14 +32,35 @@ public struct Paragraph: Equatable {
     /// instead and this buffer is ignored. Renamed from the previous public
     /// `runs` stored property in v0.31.0 (`paragraph-tree-projection-impl`).
     internal var _legacyRuns: [Run] = []
+    /// PsychQuant/ooxml-swift#250: `DocxReader` read every stored field of this
+    /// paragraph before it set `xmlNode`. Until the node is edited, the fields
+    /// and the node say the same.
+    internal var isReadInFull = false
     public var properties: ParagraphProperties
     public var hasPageBreak: Bool = false      // 是否為分頁符段落
     public var bookmarks: [Bookmark] = []      // 段落內的書籤
     public var hyperlinks: [Hyperlink] = []    // 段落內的超連結
     @available(*, deprecated, message: "Use commentRangeMarkers (source of truth since Phase 4) or the computed commentRangeIds. Stored commentIds is no longer populated by Reader since v0.21.4 and will be removed in v0.22.")
-    public var commentIds: [Int] = []          // 段落關聯的註解 ID（v0.21.4+ deprecated — Reader 不再填值）
-    public var footnoteIds: [Int] = []         // 段落內的腳註 ID
-    public var endnoteIds: [Int] = []          // 段落內的尾註 ID
+    public var commentIds: [Int] {             // 段落關聯的註解 ID（v0.21.4+ deprecated — Reader 不再填值）
+        get { sessionCommentIds }
+        set { sessionCommentIds = newValue }
+    }
+    /// Storage behind the deprecated `commentIds` (PsychQuant/ooxml-swift#18).
+    /// `WordDocument.insertComment` still records its ids here and the writer
+    /// still emits them, so code in this package uses this name and only
+    /// outside callers see the deprecation warning.
+    internal var sessionCommentIds: [Int] = []
+    public var footnoteIds: [Int] = [] {       // 段落內的腳註 ID
+        didSet { notePositions.removeFootnotes(notIn: footnoteIds) }
+    }
+    public var endnoteIds: [Int] = [] {        // 段落內的尾註 ID
+        didSet { notePositions.removeEndnotes(notIn: endnoteIds) }
+    }
+    /// Where the references in `footnoteIds` / `endnoteIds` stand among the
+    /// positioned children (PsychQuant/ooxml-swift#205). Empty until something
+    /// has to go after one of them: a reference without a position is written
+    /// last, as before. References read from a file are runs, not in here.
+    internal var notePositions = NoteReferencePositions()
     public var revisions: [Revision] = []      // 段落內的修訂記錄（w:ins/w:del）
     public var semantic: SemanticAnnotation?  // 語義標註
 
@@ -222,21 +243,64 @@ public struct Paragraph: Equatable {
     ///   `word-aligned-state-sync` adds `Run(xmlNode:)` and rewires this getter
     ///   so further accessors propagate freshly. Existing tests only assert on
     ///   `count`, so this stub is sufficient for Phase 1.
+    ///   **Exception (PsychQuant/ooxml-swift#250):** a paragraph that
+    ///   `DocxReader` connected to its node returns the runs it read, with
+    ///   formatting, drawings and the rest, as long as nobody edited the node.
     /// - Detached: returns the legacy stored buffer.
     ///
-    /// Setter writes to `_legacyRuns` in both modes. In tree-backed mode the
-    /// write is a "ghost" buffer (not visible through the getter); proper
-    /// tree-mutating routing arrives with the op-log path in Phase 2.
+    /// Setter (PsychQuant/ooxml-swift#244): a paragraph that `DocxReader`
+    /// connected to its node lets go of the node, whose content is no longer
+    /// what the paragraph holds (`xmlNode` and `id` become nil). Any other
+    /// tree-backed paragraph has the `<w:r>` children of its node replaced.
     public var runs: [Run] {
         get {
-            guard let node = xmlNode else { return _legacyRuns }
+            guard let node = xmlNode, !storedFieldsMatchNode else { return _legacyRuns }
             return node.children.compactMap { child -> Run? in
                 guard child.kind == .element, child.localName == "r" else { return nil }
                 let text = Self.concatenatedText(in: child)
                 return Run(text: text)
             }
         }
-        set { _legacyRuns = newValue }
+        set {
+            if let node = xmlNode, !detachFromNode() {
+                Self.replaceRuns(of: node, with: newValue)
+            }
+            _legacyRuns = newValue
+        }
+    }
+
+    /// Whether the stored fields say what `xmlNode` says.
+    internal var storedFieldsMatchNode: Bool {
+        guard isReadInFull, let node = xmlNode else { return false }
+        return node.isAsRead
+    }
+
+    /// Lets go of `xmlNode` when the stored fields hold all of its content, so
+    /// that the fields can be edited. False, with nothing changed, when they
+    /// do not.
+    internal mutating func detachFromNode() -> Bool {
+        guard storedFieldsMatchNode else { return false }
+        xmlNode = nil
+        return true
+    }
+
+    /// Puts `runs` where the first `<w:r>` child of `node` stands, or last,
+    /// and removes the other `<w:r>` children.
+    private static func replaceRuns(of node: XmlNode, with runs: [Run]) {
+        let declarations = WordDocument.standardWordNamespaces.filter { $0.key != "xml" }
+            .sorted { $0.key < $1.key }.map { "xmlns:\($0.key)=\"\($0.value)\"" }.joined(separator: " ")
+        let xml = "<w:p \(declarations)>" + runs.map { $0.toXML() }.joined() + "</w:p>"
+        let added = (try? XmlTreeReader.parse(Data(xml.utf8)))?.root.deepClone().children
+            ?? runs.map { run in
+                .element(prefix: "w", localName: "r", children: [
+                    .element(prefix: "w", localName: "t", children: [.text(run.text)])])
+            }
+        func isRun(_ child: XmlNode) -> Bool { child.kind == .element && child.localName == "r" }
+        let first = node.children.firstIndex(where: isRun) ?? node.children.count
+        let before = Array(node.children[..<first])
+        let after = node.children[first...].filter { !isRun($0) }
+        node.children = before + added + after
+        node.markDirty()
     }
 
     /// v0.31.0+ Mode-aware view of the paragraph's plain-text content.
@@ -364,18 +428,18 @@ extension Paragraph {
 
     /// Detached-mode content equality across all legacy stored fields.
     /// Mirrors what auto-synthesized `Equatable` would have compared.
-    /// `commentIds` is included for behavioral parity even though it is
-    /// deprecated (the existing warning is consistent with Document.swift's
-    /// other call sites; the field is slated for removal in v0.22).
+    /// The ids behind the deprecated `commentIds` are included for behavioral
+    /// parity (the public property is slated for removal).
     private static func contentEquals(_ lhs: Paragraph, _ rhs: Paragraph) -> Bool {
         return lhs._legacyRuns == rhs._legacyRuns
             && lhs.properties == rhs.properties
             && lhs.hasPageBreak == rhs.hasPageBreak
             && lhs.bookmarks == rhs.bookmarks
             && lhs.hyperlinks == rhs.hyperlinks
-            && lhs.commentIds == rhs.commentIds
+            && lhs.sessionCommentIds == rhs.sessionCommentIds
             && lhs.footnoteIds == rhs.footnoteIds
             && lhs.endnoteIds == rhs.endnoteIds
+            && lhs.notePositions == rhs.notePositions
             && lhs.revisions == rhs.revisions
             && lhs.semantic == rhs.semantic
             && lhs.paragraphFormatChangeRevisionId == rhs.paragraphFormatChangeRevisionId
@@ -398,6 +462,24 @@ extension Paragraph {
     }
 }
 
+/// Positions (always positive) of the note references a paragraph keeps as
+/// bare ids, by id. See `Paragraph.notePositions`.
+internal struct NoteReferencePositions: Equatable {
+    var footnotes: [Int: Int] = [:]
+    var endnotes: [Int: Int] = [:]
+
+    var all: [Int] { Array(footnotes.values) + Array(endnotes.values) }
+
+    // A removed id can be given to a new note later; its place must not be.
+    mutating func removeFootnotes(notIn ids: [Int]) {
+        if !footnotes.isEmpty { footnotes = footnotes.filter { ids.contains($0.key) } }
+    }
+
+    mutating func removeEndnotes(notIn ids: [Int]) {
+        if !endnotes.isEmpty { endnotes = endnotes.filter { ids.contains($0.key) } }
+    }
+}
+
 // MARK: - Paragraph Properties
 
 /// 段落格式屬性
@@ -410,7 +492,15 @@ public struct ParagraphProperties: Equatable {
     public var keepNext: Bool = false          // 與下段同頁
     public var keepLines: Bool = false         // 段落不分頁
     public var pageBreakBefore: Bool = false   // 段落前分頁
-    public var sectionBreak: SectionBreakType? // 分節符類型
+    /// 分節符類型。讀進來的分節符沒有 `<w:type>` 時是 `.nextPage`（schema 預設）。
+    public var sectionBreak: SectionBreakType? {
+        didSet { if sectionBreak == nil { sourceSection = nil } }
+    }
+    /// PsychQuant/ooxml-swift#228: the section that ends at this paragraph, as
+    /// read from `<w:pPr><w:sectPr>` (page size, margins, header and footer
+    /// references, …). `sectionBreak` holds its type. Assigning another type
+    /// changes only the type; assigning nil removes the break with all of it.
+    internal var sourceSection: SourceSectionBox?
     /// 段落邊框。v3.13.0+ (#176)：任何指派（setter、直接指派、`border?.top?.color
     /// = …` 這類經由 optional chaining 的修改）都會清掉 `sourceBorder`——之後一律
     /// typed 輸出，即使新值剛好等於讀取時的有損投影（revooxmlc MEDIUM-1）。
@@ -495,7 +585,10 @@ public struct ParagraphProperties: Equatable {
         if other.keepNext { self.keepNext = true }
         if other.keepLines { self.keepLines = true }
         if other.pageBreakBefore { self.pageBreakBefore = true }
-        if let sectionBreak = other.sectionBreak { self.sectionBreak = sectionBreak }
+        if let sectionBreak = other.sectionBreak {
+            self.sectionBreak = sectionBreak
+            if let sourceSection = other.sourceSection { self.sourceSection = sourceSection }
+        }
         // #176：取用 `other` 的值是一次指派（`didSet` 清掉自己的來源原文），
         // 來源原文跟著值走：`other` 是讀進來、沒被指派過的，就帶著它的原文；
         // `other` 是呼叫端自組的（沒有原文），就是 typed 輸出——即使值剛好等於
@@ -530,6 +623,19 @@ internal struct RawChildSourceAnchor: Equatable {
 internal struct SourcePreservedPPrChild<Projection: Equatable>: Equatable {
     let xml: String
     let projection: Projection
+}
+
+/// PsychQuant/ooxml-swift#228: holds a section by reference. Nearly every
+/// paragraph has none, and stored inline it would enlarge every stack frame
+/// that handles paragraph properties (see `ParagraphPropertiesBox`).
+internal final class SourceSectionBox: Equatable {
+    let section: SectionProperties
+
+    init(_ section: SectionProperties) { self.section = section }
+
+    static func == (lhs: SourceSectionBox, rhs: SourceSectionBox) -> Bool {
+        lhs.section == rhs.section
+    }
 }
 
 // MARK: - Supporting Types
@@ -652,7 +758,7 @@ extension Paragraph {
             || !commentRangeMarkers.isEmpty || !permissionRangeMarkers.isEmpty
             || !smartTags.isEmpty || !customXmlBlocks.isEmpty || !bidiOverrides.isEmpty
             || !footnoteIds.isEmpty || !endnoteIds.isEmpty || !unrecognizedChildren.isEmpty
-            || !commentIds.isEmpty   // written by insertComment in the session (deprecated, still emitted)
+            || !sessionCommentIds.isEmpty   // written by insertComment in the session (deprecated, still emitted)
             || hasPageBreak          // emitted as its own untracked <w:r><w:br w:type="page"/></w:r>
     }
 
@@ -660,7 +766,13 @@ extension Paragraph {
     /// paragraph's positioned children (nil when none is positioned). Runs
     /// given this position sort ahead of every existing child: the
     /// positioned list adds runs first and the sort is stable.
-    internal var minimumSourcePosition: Int? {
+    internal var minimumSourcePosition: Int? { sourcePositions.min() }
+
+    /// PsychQuant/che-word-mcp#276: highest source position (nil when none
+    /// is positioned). A run given a larger one sorts after every child.
+    internal var maximumSourcePosition: Int? { sourcePositions.max() }
+
+    private var sourcePositions: [Int] {
         var positions: [Int?] = runs.map(\.position) + hyperlinks.map(\.position)
         positions += fieldSimples.map(\.position) + alternateContents.map(\.position)
         positions += bookmarkMarkers.map(\.position) + commentRangeMarkers.map(\.position)
@@ -668,7 +780,8 @@ extension Paragraph {
         positions += smartTags.map(\.position) + customXmlBlocks.map(\.position)
         positions += bidiOverrides.map(\.position) + unrecognizedChildren.map(\.position)
         positions += contentControls.map(\.position)
-        return positions.compactMap { $0 }.filter { $0 > 0 }.min()
+        positions += notePositions.all.map { $0 }
+        return positions.compactMap { $0 }.filter { $0 > 0 }
     }
 
     internal var hasSourcePositionedChildren: Bool {
@@ -795,14 +908,15 @@ extension Paragraph {
         var xml = "<w:pPr>\(propsXML)"
 
         // 分節符放在段落屬性中
-        if let sectionBreak = properties.sectionBreak {
-            xml += "<w:sectPr><w:type w:val=\"\(sectionBreak.rawValue)\"/></w:sectPr>"
-        }
+        xml += properties.sectionBreakXML()
 
         // v0.18.0+ (che-word-mcp#45): pPrChange tracks paragraph format change
         if let revision = formatChangeRevision, let prev = previousProperties {
             xml += revision.toOpeningXML()
-            xml += "<w:pPr>\(prev.toXML())</w:pPr>"
+            // CT_PPrBase: no paragraph-mark formatting inside `w:pPrChange`.
+            var base = prev
+            base.markRunProperties = nil
+            xml += "<w:pPr>\(base.toXML())</w:pPr>"
             xml += revision.toClosingXML()
         }
 
@@ -828,7 +942,7 @@ extension Paragraph {
         }
 
         // 註解範圍開始標記
-        for commentId in commentIds {
+        for commentId in sessionCommentIds {
             xml += "<w:commentRangeStart w:id=\"\(commentId)\"/>"
         }
 
@@ -856,7 +970,7 @@ extension Paragraph {
 
         // v0.15.0+ (#44 task 3.0): Content Controls as proper siblings of runs.
         for control in contentControls {
-            xml += control.toXML()
+            xml += control.toInlineXML()
         }
 
         // 超連結
@@ -865,19 +979,19 @@ extension Paragraph {
         }
 
         // 註解範圍結束標記和參照
-        for commentId in commentIds {
+        for commentId in sessionCommentIds {
             xml += "<w:commentRangeEnd w:id=\"\(commentId)\"/>"
             xml += "<w:r><w:commentReference w:id=\"\(commentId)\"/></w:r>"
         }
 
         // 腳註參照
         for footnoteId in footnoteIds {
-            xml += "<w:r><w:rPr><w:rStyle w:val=\"FootnoteReference\"/></w:rPr><w:footnoteReference w:id=\"\(footnoteId)\"/></w:r>"
+            xml += Self.footnoteReferenceXML(footnoteId)
         }
 
         // 尾註參照
         for endnoteId in endnoteIds {
-            xml += "<w:r><w:rPr><w:rStyle w:val=\"EndnoteReference\"/></w:rPr><w:endnoteReference w:id=\"\(endnoteId)\"/></w:r>"
+            xml += Self.endnoteReferenceXML(endnoteId)
         }
 
         // 書籤結束標記
@@ -958,7 +1072,7 @@ extension Paragraph {
         // source-loaded commentRangeMarker, preserving R2 P0-5 no-double-emit
         // semantics while restoring R3-NEW-3 insertComment marker output.
         let commentIdsCoveredByMarkers = Set(commentRangeMarkers.map { $0.id })
-        for commentId in commentIds where !commentIdsCoveredByMarkers.contains(commentId) {
+        for commentId in sessionCommentIds where !commentIdsCoveredByMarkers.contains(commentId) {
             xml += "<w:commentRangeStart w:id=\"\(commentId)\"/>"
         }
         return xml
@@ -1045,7 +1159,15 @@ extension Paragraph {
         // joins the sorted emit. Position-0 controls are API-built and stay on
         // the post-content legacy path below for backward-compatibility.
         for control in contentControls where (control.position ?? 0) > 0 {
-            positioned.append((control.position!, .xml(control.toXML())))
+            positioned.append((control.position!, .xml(control.toInlineXML())))
+        }
+        for id in footnoteIds {
+            guard let position = notePositions.footnotes[id] else { continue }
+            positioned.append((position, .xml(Self.footnoteReferenceXML(id))))
+        }
+        for id in endnoteIds {
+            guard let position = notePositions.endnotes[id] else { continue }
+            positioned.append((position, .xml(Self.endnoteReferenceXML(id))))
         }
 
         // Stable sort by position. Equal positions retain insertion order.
@@ -1121,7 +1243,7 @@ extension Paragraph {
         // list above at their source position; emitting them again would
         // duplicate the SDT in the output.
         for control in contentControls where (control.position ?? 0) == 0 {
-            xml += control.toXML()
+            xml += control.toInlineXML()
         }
         // v0.19.5+ (#56 R5-CONT P0 #6): symmetric post-content emit for
         // API-built (position == 0) runs / hyperlinks / fieldSimples /
@@ -1131,8 +1253,22 @@ extension Paragraph {
         // paragraph silently relocated text to the paragraph head. Now they
         // emit AFTER source-loaded children, matching the append semantics
         // that contentControls (R5 P0 #2) and the legacy emit path use.
-        for run in runs where (run.position ?? 0) == 0 {
-            xml += Self.emitRun(run, asDelText: false, paragraphRevisions: revisions)
+        // PsychQuant/che-word-mcp#276: grouped like the legacy path, so a
+        // tracked run without a source position is still written inside its
+        // revision wrapper (it used to be written bare — untracked).
+        for group in Self.groupRunsByRevisionId(runs.filter { ($0.position ?? 0) == 0 }) {
+            if let revisionId = group.revisionId,
+               let revision = revisions.first(where: { $0.id == revisionId }) {
+                xml += revision.toOpeningXML()
+                for run in group.runs {
+                    xml += Self.emitRun(run, asDelText: revision.type == .deletion, paragraphRevisions: revisions)
+                }
+                xml += revision.toClosingXML()
+            } else {
+                for run in group.runs {
+                    xml += Self.emitRun(run, asDelText: false, paragraphRevisions: revisions)
+                }
+            }
         }
         for hyperlink in hyperlinks where (hyperlink.position ?? 0) == 0 {
             xml += hyperlink.toXML()
@@ -1180,15 +1316,15 @@ extension Paragraph {
         // rather than threaded through from `sortByPositionPreContentXML()`,
         // so each helper stays self-contained.
         let commentIdsCoveredByMarkers = Set(commentRangeMarkers.map { $0.id })
-        for commentId in commentIds where !commentIdsCoveredByMarkers.contains(commentId) {
+        for commentId in sessionCommentIds where !commentIdsCoveredByMarkers.contains(commentId) {
             xml += "<w:commentRangeEnd w:id=\"\(commentId)\"/>"
             xml += "<w:r><w:commentReference w:id=\"\(commentId)\"/></w:r>"
         }
-        for footnoteId in footnoteIds {
-            xml += "<w:r><w:rPr><w:rStyle w:val=\"FootnoteReference\"/></w:rPr><w:footnoteReference w:id=\"\(footnoteId)\"/></w:r>"
+        for footnoteId in footnoteIds where notePositions.footnotes[footnoteId] == nil {
+            xml += Self.footnoteReferenceXML(footnoteId)
         }
-        for endnoteId in endnoteIds {
-            xml += "<w:r><w:rPr><w:rStyle w:val=\"EndnoteReference\"/></w:rPr><w:endnoteReference w:id=\"\(endnoteId)\"/></w:r>"
+        for endnoteId in endnoteIds where notePositions.endnotes[endnoteId] == nil {
+            xml += Self.endnoteReferenceXML(endnoteId)
         }
         if bookmarkMarkers.isEmpty {
             for bookmark in bookmarks {
@@ -1204,6 +1340,14 @@ extension Paragraph {
     fileprivate enum PositionedEntry {
         case run(Run)
         case xml(String)
+    }
+
+    fileprivate static func footnoteReferenceXML(_ id: Int) -> String {
+        "<w:r><w:rPr><w:rStyle w:val=\"FootnoteReference\"/></w:rPr><w:footnoteReference w:id=\"\(id)\"/></w:r>"
+    }
+
+    fileprivate static func endnoteReferenceXML(_ id: Int) -> String {
+        "<w:r><w:rPr><w:rStyle w:val=\"EndnoteReference\"/></w:rPr><w:endnoteReference w:id=\"\(id)\"/></w:r>"
     }
 
     /// Emit a `<w:bookmarkStart>` or `<w:bookmarkEnd>` from a marker. For
@@ -1299,59 +1443,35 @@ extension Paragraph {
         if let rawXML = run.rawXML { return rawXML }
         if let rawXML = run.properties.rawXML { return rawXML }
 
-        let formatRevision: Revision? = {
-            guard let id = run.formatChangeRevisionId else { return nil }
-            return paragraphRevisions.first { $0.id == id }
-        }()
-
-        if !asDelText && formatRevision == nil {
-            return run.toXML()
+        var formatChange = ""
+        if let id = run.formatChangeRevisionId,
+           let revision = paragraphRevisions.first(where: { $0.id == id }) {
+            formatChange = revision.toOpeningXML()
+                + (revision.previousFormat ?? RunProperties()).toChangeXML()
+                + revision.toClosingXML()
         }
-
-        var xml = "<w:r>"
-
-        let propsXML = run.properties.toXML()
-        if !propsXML.isEmpty || formatRevision != nil {
-            xml += "<w:rPr>\(propsXML)"
-            if let revision = formatRevision, let prev = revision.previousFormat {
-                xml += revision.toOpeningXML()
-                xml += prev.toChangeXML()
-                xml += revision.toClosingXML()
-            }
-            xml += "</w:rPr>"
-        }
-
-        if let drawing = run.drawing {
-            xml += drawing.toXML()
-        } else if !run.text.isEmpty || (run.rawElements?.isEmpty ?? true) {
-            if asDelText {
-                xml += "<w:delText xml:space=\"preserve\">\(escapeRunText(run.text))</w:delText>"
-            } else {
-                xml += "<w:t xml:space=\"preserve\">\(escapeRunText(run.text))</w:t>"
-            }
-        }
-
-        if let rawElements = run.rawElements {
-            for raw in rawElements {
-                xml += raw.xml
-            }
-        }
-
-        xml += "</w:r>"
-        return xml
+        return run.writtenXML(formatChange: formatChange, deleted: asDelText)
     }
 
     fileprivate static func escapeRunText(_ string: String) -> String {
-        return string
-            .replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-            .replacingOccurrences(of: "\"", with: "&quot;")
-            .replacingOccurrences(of: "'", with: "&apos;")
+        return string.xmlEscaped(.quoted)
     }
 }
 
 extension ParagraphProperties {
+    /// The `<w:sectPr>` of this paragraph, or "" when no section ends here.
+    @inline(never)
+    internal func sectionBreakXML() -> String {
+        guard let sectionBreak else { return "" }
+        guard var section = sourceSection?.section else {
+            return "<w:sectPr><w:type w:val=\"\(sectionBreak.rawValue)\"/></w:sectPr>"
+        }
+        if sectionBreak != section.sectionBreakType ?? .nextPage {
+            section.sectionBreakType = sectionBreak
+        }
+        return section.toXML()
+    }
+
     /// v3.13.0+ (#175)：ECMA-376 `CT_PPr` 子元素的 schema 位置，key 是 `w:`
     /// 命名空間下的 local name。順序抄自 ISO/IEC 29500-4:2016 transitional
     /// `wml.xsd` 的 `CT_PPrBase` sequence（33 個）加上 `CT_PPr` extension 的
@@ -1390,6 +1510,10 @@ extension ParagraphProperties {
         "textAlignment": 29, "textboxTightWrap": 30, "outlineLvl": 31, "divId": 32,
         "cnfStyle": 33, "rPr": 34, "sectPr": 35, "pPrChange": 36,
     ]
+
+    /// The typed flags. Read as off (`w:val="0"`), the element is kept in
+    /// `rawChildren` instead.
+    internal static let onOffNames: Set<String> = ["keepNext", "keepLines", "pageBreakBefore"]
 
     /// 錨點不存在（規則 3）時的位置：早於所有 schema 位置。
     private static let leadingPosition = 0
@@ -1560,6 +1684,9 @@ extension ParagraphProperties {
         var precedingKnown: String? = nil
         for raw in rawChildren {
             if let local = Self.schemaLocalName(ofRawXML: raw.xml) {
+                // An off that was read, while the typed flag has been set since.
+                if Self.onOffNames.contains(local),
+                   local == "keepNext" ? keepNext : local == "keepLines" ? keepLines : pageBreakBefore { continue }
                 slots.append((Self.canonicalPPrPosition[local]!, 0, slots.count, raw.xml))
                 precedingKnown = local
                 continue
