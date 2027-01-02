@@ -22,7 +22,7 @@ final class RevisionResolutionTests: XCTestCase {
         "<w:p><w:pPr>\(pPr)<w:rPr>\(marks)</w:rPr></w:pPr>\(text.isEmpty ? "" : run(text))</w:p>"
     }
 
-    private func open(_ body: String) throws -> WordDocument {
+    private func open(_ body: String, treeBacked: Bool = false) throws -> WordDocument {
         let package = "http://schemas.openxmlformats.org/package/2006"
         let parts: [(String, String)] = [
             ("[Content_Types].xml", #"<Types xmlns="\#(package)/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#),
@@ -39,7 +39,7 @@ final class RevisionResolutionTests: XCTestCase {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("revisions-\(UUID().uuidString).docx")
         try XCTUnwrap(archive.data).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
-        return try readAutoClosing(from: url)
+        return try readAutoClosing(from: url, wireTreeBackedViews: treeBacked)
     }
 
     /// The content of `<w:body>` as saved.
@@ -335,6 +335,87 @@ final class RevisionResolutionTests: XCTestCase {
         XCTAssertTrue(accepted.contains("<w:sdtContent>\(run("in"))</w:sdtContent></w:sdt>\(run("a"))</w:p>"), accepted)
         let rejected = try saved(body) { try $0.tryRejectAllRevisions() }
         XCTAssertTrue(rejected.contains("<w:sdtContent>\(run("out"))</w:sdtContent></w:sdt></w:p>"), rejected)
+    }
+
+    /// Blocks that are still connected to their tree nodes (#244, #250) are
+    /// resolved and reported like any other.
+    func testTreeBackedBlocksAreResolvedLikeOthers() throws {
+        let link = "<w:p><w:hyperlink w:anchor=\"x\">\(run("l", "<w:b/><w:rPrChange w:id=\"7\" \(by)><w:rPr/></w:rPrChange>"))</w:hyperlink></w:p>"
+        let joined = marked("<w:ins w:id=\"50\" \(by)/>", "a") + "<w:p>\(run("b"))</w:p>"
+        let cell = table(row("", "", cell: joined)) + "<w:p/>"
+        for body in [structural, link + structural, joined, cell] {
+            for accepting in [true, false] {
+                var outcomes: [String] = []
+                for treeBacked in [false, true] {
+                    var document = try open(body, treeBacked: treeBacked)
+                    do {
+                        if accepting { try document.tryAcceptAllRevisions() } else { try document.tryRejectAllRevisions() }
+                    } catch { outcomes.append("\(error)") }
+                    outcomes.append(try saved(document))
+                }
+                XCTAssertEqual(Array(outcomes.prefix(outcomes.count / 2)), Array(outcomes.suffix(outcomes.count / 2)))
+            }
+        }
+        for body in [joined, cell] {
+            let single = try [false, true].map { treeBacked -> String in
+                var document = try open(body, treeBacked: treeBacked)
+                try document.rejectRevision(revisionId: 50)
+                return try saved(document)
+            }
+            XCTAssertEqual(single[0], single[1])
+            XCTAssertFalse(single[0].contains("<w:ins"), single[0])
+        }
+    }
+
+    /// Only a block that has changes lets go of its node.
+    func testBlocksWithoutChangesStayTreeBacked() throws {
+        let plain = "<w:p>\(run("a", "<w:b/><w:rtl/>"))</w:p>" + table(row("", "x"))
+        var document = try open("<w:p><w:ins w:id=\"1\" \(by)>\(run("n"))</w:ins></w:p>" + plain, treeBacked: true)
+        try document.tryAcceptAllRevisions()
+        guard case .paragraph(let paragraph) = document.body.children[1],
+              case .table(let table) = document.body.children[2] else { return XCTFail("fixture") }
+        XCTAssertNotNil(paragraph.xmlNode)
+        XCTAssertNotNil(table.xmlNode)
+    }
+
+    /// A block whose node was edited is saved from the node. Resolving its
+    /// revisions through the model used to report success and save them all.
+    func testARevisionInABlockEditedThroughItsNodeIsRefused() throws {
+        let change = "<w:rPrChange w:id=\"8\" \(by)><w:rPr/></w:rPrChange>"
+        let body = "<w:p>\(run("old", "<w:b/>" + change))<w:ins w:id=\"9\" \(by)>\(run("new"))</w:ins></w:p>"
+        for accepting in [true, false] {
+            var document = try open(body, treeBacked: true)
+            guard case .paragraph(let paragraph) = document.body.children[0], let node = paragraph.xmlNode else {
+                return XCTFail("fixture")
+            }
+            node.children[0].children[1].children = [.text("edited")]
+            node.children[0].children[1].markDirty()
+            document.markPartDirty("word/document.xml")
+            for id in [8, 9] {
+                XCTAssertThrowsError(try accepting ? document.acceptRevision(revisionId: id) : document.rejectRevision(revisionId: id))
+            }
+            XCTAssertThrowsError(try accepting ? document.tryAcceptAllRevisions() : document.tryRejectAllRevisions())
+            XCTAssertEqual(Set(document.getRevisionsFull().map(\.id)), [8, 9])
+            let xml = try saved(document)
+            XCTAssertTrue(xml.contains("edited") && xml.contains("<w:b/>"), xml)
+            XCTAssertTrue(xml.contains("<w:ins w:id=\"9\"") && xml.contains("<w:rPrChange w:id=\"8\""), xml)
+        }
+    }
+
+    /// Accept all rewrites a block that has nothing but records of earlier
+    /// formatting, unless its node was edited: the model has only the text.
+    func testAcceptAllKeepsTheFormattingOfABlockEditedThroughItsNode() throws {
+        let body = "<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr>\(run("old", "<w:b/><w:rPrChange w:id=\"8\" \(by)><w:rPr/></w:rPrChange>"))</w:p>"
+        var document = try open(body, treeBacked: true)
+        guard case .paragraph(let paragraph) = document.body.children[0], let node = paragraph.xmlNode else {
+            return XCTFail("fixture")
+        }
+        node.children[1].children[1].children = [.text("edited")]
+        node.children[1].children[1].markDirty()
+        document.markPartDirty("word/document.xml")
+        XCTAssertThrowsError(try document.tryAcceptAllRevisions())
+        let xml = try saved(document)
+        XCTAssertTrue(xml.contains("edited") && xml.contains("<w:b/>"), xml)
     }
 
     func testAPartWithoutChangesIsNotRewritten() throws {

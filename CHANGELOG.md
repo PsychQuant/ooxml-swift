@@ -360,6 +360,8 @@ All notable changes to ooxml-swift will be documented in this file.
   - 儲存格的 `cellIns`、`cellDel`、`cellMerge`、`tcPrChange` 在表格重寫後仍在；以前會不見。
 - **拒絕插入的段落標記時，帶同一個 id 的每一段都處理**（#231）。
 - **`insertTextAsRevision` 插入的文字沿用插入點的格式**（PsychQuant/che-word-mcp#296）— 用左邊那個字的格式；在段首用右邊那個字的；段落沒有文字時用段落標記的。修訂標記不複製。以前沒有格式，顯示成文件預設的字型、大小與顏色。
+- **tree-backed 讀法（`wireTreeBackedViews: true`）下，接受與拒絕修訂和預設讀法的結果相同** — 以前全部接受／全部拒絕跳過還連著樹節點的表格，段落標記與超連結裡的變更沒有處理，段落也接不到下一段；這些都列在 `partialFailure` 裡。沒有變更的區塊仍然連著樹節點。
+  - 樹節點已被直接改過的區塊由節點存檔，所以 `acceptRevision`／`rejectRevision` 拒絕處理裡面的修訂，清單不變。以前回報成功，存檔後修訂還在。全部接受也不再把這種區塊改寫成只有文字。
 
 ## [3.22.0] - 2026-11-10
 

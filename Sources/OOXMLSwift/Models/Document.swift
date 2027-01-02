@@ -3905,6 +3905,10 @@ public struct WordDocument: Equatable {
 
     private mutating func resolve(_ move: TrackedMove, accepting: Bool) throws {
         for id in move.ids {
+            guard let blocker = treeEditBlocker(ofRevision: id) else { continue }
+            throw accepting ? RevisionError.cannotAccept(blocker) : RevisionError.cannotReject(blocker)
+        }
+        for id in move.ids {
             if accepting {
                 try acceptSingleRevision(revisionId: id)
             } else {
@@ -3920,6 +3924,9 @@ public struct WordDocument: Equatable {
         }
 
         let revision = revisions.revisions[index]
+        if case .body = revision.source, let blocker = treeEditBlocker(ofRevision: revisionId) {
+            throw RevisionError.cannotAccept(blocker)
+        }
 
         // v0.19.4+ (#56 R3-NEW-4): mixed-content wrapper revisions live in
         // `paragraph.unrecognizedChildren` as raw XML. Strip / unwrap the raw
@@ -4199,6 +4206,8 @@ public struct WordDocument: Equatable {
                     hit = true
                 }
             case .table(var table):
+                // Every look at the rows of a tree-backed table walks its node.
+                _ = table.detachFromNode()
                 var changed = false
                 for r in 0..<table.rows.count {
                     for c in 0..<table.rows[r].cells.count {
@@ -4290,7 +4299,7 @@ public struct WordDocument: Equatable {
     /// A join moves runs only. Anything else left in the paragraph keeps it
     /// — never deleted (che-word-mcp#275 R2).
     static func canJoin(_ para: Paragraph, into next: Paragraph) -> Bool {
-        !para.hasNonRunContent && next.xmlNode == nil
+        !para.hasNonRunContent && (next.xmlNode == nil || next.storedFieldsMatchNode)
     }
 
     /// Moves `para`'s runs to the front of `next`, carrying the Revision
@@ -4556,6 +4565,9 @@ public struct WordDocument: Equatable {
         }
 
         let revision = revisions.revisions[index]
+        if case .body = revision.source, let blocker = treeEditBlocker(ofRevision: revisionId) {
+            throw RevisionError.cannotReject(blocker)
+        }
 
         // v0.19.4+ (#56 R3-NEW-4): mirror of acceptRevision's mixed-content
         // handling. Reject of an insertion drops the wrapper AND inner content

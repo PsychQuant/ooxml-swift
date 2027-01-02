@@ -33,8 +33,11 @@ struct RevisionSweep {
         var emptied: Set<Int> = []
         for i in children.indices {
             if var table = Self.table(at: i, in: children) {
+                let earlier = changed
+                changed = false
                 if resolveTable(&table) { emptied.insert(i) }
                 if changed { Self.store(table, at: i, in: &children) }
+                changed = changed || earlier
             } else if var inner = Self.controlContent(at: i, in: children) {
                 resolve(&inner, keepsAParagraph: keepsAParagraph)
                 if changed { Self.storeControlContent(inner, at: i, in: &children) }
@@ -130,7 +133,10 @@ struct RevisionSweep {
         at index: Int, in items: inout [BodyChild], after previous: BodyChild?,
         isOnly: Bool, keepsAParagraph: Bool
     ) -> Bool {
-        guard case .paragraph(let original) = items[index] else { return false }
+        guard case .paragraph(var original) = items[index] else { return false }
+        // A tree-backed paragraph is resolved through its stored fields. One
+        // whose node was edited is saved from the node, so it keeps its changes.
+        guard original.xmlNode == nil || original.detachFromNode() else { return false }
         var paragraph = original
         if onlyMovedMarks == nil {
             paragraph.resolveRevisions(accepting: accepting)
@@ -164,7 +170,7 @@ struct RevisionSweep {
                 }
             }
         }
-        if paragraph != original || (original.xmlNode != nil && !original.revisions.isEmpty) {
+        if paragraph != original {
             items[index] = .paragraph(paragraph)
             changed = true
         }
@@ -238,7 +244,8 @@ struct RevisionSweep {
 
     /// Returns true when no row is left, so the table goes.
     private mutating func resolveTable(_ table: inout Table) -> Bool {
-        guard table.xmlNode == nil else { return false }
+        // As for a paragraph, see `resolveParagraph`.
+        guard table.xmlNode == nil || table.detachFromNode() else { return false }
         var rows = table.rows
         if onlyMovedMarks == nil, resolveProperties(of: &table, rows: &rows) { return true }
         for r in rows.indices {

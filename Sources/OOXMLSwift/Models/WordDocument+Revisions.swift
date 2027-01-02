@@ -125,12 +125,37 @@ extension WordDocument {
         var rewritten = false
         for i in body.children.indices {
             guard let index = base.index(of: body.children[i]) else { continue }
-            let names = Self.revisionMarkup(in: base.bodyChildren[base.blockNodeIndex[index]]).map(\.name)
+            let node = base.bodyChildren[base.blockNodeIndex[index]]
+            // A block edited through its node is saved from the node: the model
+            // has no more than its text.
+            guard !node.hasDirtyNode else { continue }
+            let names = Self.revisionMarkup(in: node).map(\.name)
             guard !names.isEmpty, names.allSatisfy({ $0.hasSuffix("Change") }) else { continue }
             body.children[i].bodySourceIdentity = BodySourceIdentity()
             rewritten = true
         }
         return rewritten
+    }
+
+    /// Why revision `id` of the body cannot be resolved: its block was edited
+    /// through its XML tree and is saved from there, so a change of the typed
+    /// model would be reported and not happen.
+    func treeEditBlocker(ofRevision id: Int) -> String? {
+        func holds(_ node: XmlNode) -> Bool {
+            Self.revisionMarkup(in: node).contains { $0.id == id }
+        }
+        for child in body.children {
+            let node: XmlNode?
+            switch child {
+            case .paragraph(let paragraph): node = paragraph.storedFieldsMatchNode ? nil : paragraph.xmlNode
+            case .table(let table): node = table.storedFieldsMatchNode ? nil : table.xmlNode
+            case .contentControl, .bookmarkMarker, .rawBlockElement: node = nil
+            }
+            if let node, holds(node) {
+                return "revision \(id) is in a block that was edited through its XML tree; save and read the document again to resolve it"
+            }
+        }
+        return nil
     }
 
     // MARK: - Tracked moves
