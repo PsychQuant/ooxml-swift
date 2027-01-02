@@ -127,6 +127,24 @@ All notable changes to ooxml-swift will be documented in this file.
 - **`updateAllFields` 也更新超連結、`w:fldSimple`、`mc:AlternateContent` 與行內內容控制項裡的 SEQ**（#26）— **行為改變**：這些容器裡的 SEQ 以前不計數也不改寫，現在依文件順序一起編號，所以同一份文件後面的編號可能比以前大。`mc:AlternateContent` 只算一次；兩個分支的欄位相同時都寫入同一個號碼。`w:fldSimple` 沒有結果文字時補上一個 run，有 `\h` 的除外。超連結裡不是 run 的內容留在原位。還沒有涵蓋：超連結或內容控制項裡面的 `w:fldSimple`。
 - **取代文字後，同一段有 `mc:AlternateContent` 的文件存得了檔** — 段落裡有 `mc:AlternateContent` 時，就算它的 fallback 沒有比對到任何文字，`replaceText` 也會把它記成改過，存檔時丟出 `RoundtripError.unserializedFallbackEdit`。現在只有真的改到 fallback 才會。
 - **跨 run 的文字取代保留後面 run 的格式**（#193）— **行為改變**：比對到的文字跨越多個 run、而取代文字的字數相同時，取代文字依原本的 run 邊界切開，每個字沿用原位置那個字的格式；以前全部併進第一個 run，後面 run 的字型等格式會遺失。字數不同時仍整段沿用比對起點那個 run 的格式，規則寫在 `TextReplacementEngine` 的說明裡。正規表示式以展開後的文字計算字數。超連結、`w:fldSimple`、頁首頁尾、註腳與行內內容控制項都適用。行內內容控制項裡被改動的 `w:t` 若開頭或結尾是空白，會補上 `xml:space="preserve"`，否則 Word 會丟掉那個空白。
+- **幾個邊界情形**（#298 的其中幾項）
+  - 操作紀錄：不認得的操作，payload 裡有 `op_id`、`ts`、`source`、`op_type` 這些鍵，或 payload 不是物件時，也能寫出再讀回，寫在 `"$payload"` 底下。其他 payload 的位元組不變。`opType` 含控制字元時，匯出的腳本讀得回來。
+  - slot 取代標籤之後的文字時，`mc:AlternateContent` 裡的書籤與註解標記只留一份，以前 `mc:Choice` 與 `mc:Fallback` 各留一份。
+  - 改掉或刪除內容控制項之後，`body.tables` 不再列出已經不在的表格。
+  - **行為改變**：`m:nary` 的運算子不在 `MathNary.NaryOperator` 裡時（例如 `∭`，或 `∫` 加 U+FE00），讀成 `UnknownMath` 並原樣寫回，以前一律變成 `∑`。用字元參照寫的運算子現在認得。
+  - **行為改變**：`replaceContentControlContent` 收到以文件宣告過的前綴開頭、但不合語法的片段（例如 `<m:oMath><m:r></m:oMath>`）時擲出 `WordError.parseError`，以前把標記當文字寫進文件。`<mailto:a@b.com>` 這類文字照常接受。
+  - **行為改變**：DocxForm 把 `./word/document.xml`、`word//document.xml`、`word\document.xml` 與 `word/document.xml` 當成重複的 entry，一起出現時拒絕。
+- **DocxForm：格線讀得出、但段落不在任何儲存格裡時，不再說整張表讀不出**（#255）— `CellPosition` 新增 `.notOnGrid(table:)`，寫成 `t2:-`；`.unreadableTable(table:)`（`t2:?`）只用在格線讀不出的表格。
+  - **行為改變**：段落屬於哪張表，`classify` 現在與 `TableDefaults` 用同一套規則。直接放在 `w:tbl` 底下的段落以前沒有位置，現在是 `.notOnGrid`。Word 不會產生這種結構。
+  - `CellPosition` 多了一個 case；對它寫窮舉 `switch` 的呼叫端要補上。
+- **DocxForm：屬性值沒有加引號的文件會被拒絕**（#253）— **行為改變**：以前這種屬性之後的屬性都讀不到，帶 `w14:paraId` 的段落因此不列出也不計入。XML 規定屬性值一定要加引號，所以 `XMLTagIndex` 現在以 `XMLScanError.malformedAttribute(at:)` 拒絕，和其他格式錯誤一致。
+  - `XMLScanError` 多了一個 case；對它寫窮舉 `switch` 的呼叫端要補上。
+- **raw channel 的 slot 不再把註解、處理指令與 CDATA 裡的內容當成標籤**（#258、#257）— 找段落與讀段落內容現在共用同一個由前往後的掃描。以前註解裡的 `<w:t>` 會被讀成文字，註解裡的 run 會決定新文字的格式，`w:pPr`、`w:rPr` 前面有註解時格式會遺失。
+  - `<w:t>` 裡的註解與處理指令不算文字，CDATA 的內容算，而且照原樣讀。
+  - 掃描不再以 `Character` 為單位。以前 `w:t` 的文字以組合字元（例如 U+0E34）開頭時，填值會連同後面的段落一起無聲刪掉。
+  - 段落標記的 `w:rPr` 裡什麼都沒有時，不論標籤怎麼寫，填入的 run 都不帶空的 `w:rPr`。
+  - 讀檔還原只有空白的文字時，也認得 `>` 前有空白的結束標籤（`</w:t >`）。
+  - **行為改變**：帶這類標記的文件，以前的版本匯出的腳本要重新匯出，因為預設值裡的文字會不同。
 - **段落裡的內容控制項不再寫成 `w:p` 包 `w:p`**（#301）— 純文字與 `updateContentControl` 的新文字現在寫成 run；`replaceContentControlContent` 給段落 XML 時取出其中的 run，段落之間換行，段落格式不保留。body 層的控制項收到只有 run 的片段時，補上一個段落。以 `<m:oMath>`、`<mc:AlternateContent>` 開頭的內容原樣寫出，以前被當成純文字跳脫。`ContentControl.toXML()` 仍輸出 body 層的形式；它的純文字現在帶 `xml:space="preserve"`。`replaceContentControlContent` 收到只有註解的 XML 時，註解不會變成看得見的文字。段落在 `w:customXml` 或 `mc:AlternateContent` 裡時也一樣取出。
 - **行內控制項裡巢狀的控制項留在原位**（#302）— 改同一段的文字再存檔時，原本在文字前面的巢狀控制項以前會跑到文字後面。刪掉其中一個巢狀控制項時，其餘的也留在原位。
 - **`updateContentControl` 與 `replaceContentControlContent` 換掉整個內容**（#303）— 行內控制項裡巢狀的控制項以前會留在新內容後面，現在照說明一併移除，和 body 層的控制項一致。

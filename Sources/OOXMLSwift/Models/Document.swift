@@ -6087,6 +6087,7 @@ extension WordDocument {
             }
         }
         guard result else { throw WordError.contentControlNotFound(id) }
+        refreshTables()
         markTypedDirty("word/document.xml")
     }
 
@@ -6145,6 +6146,7 @@ extension WordDocument {
             control.children = []
         }
         guard result else { throw WordError.contentControlNotFound(id) }
+        refreshTables()
         markTypedDirty("word/document.xml")
     }
 
@@ -6162,10 +6164,27 @@ extension WordDocument {
     public mutating func deleteContentControl(id: Int, keepContent: Bool = true) throws {
         let removed = removeContentControl(id: id, keepContent: keepContent, in: &body.children)
         guard removed else { throw WordError.contentControlNotFound(id) }
+        refreshTables()
         markTypedDirty("word/document.xml")
     }
 
     // MARK: - Content Control Mutation Helpers
+
+    /// Lists the tables among the blocks again, as the reader does: those of
+    /// the body and of its content controls. A change to a control can take
+    /// tables away (#298).
+    private mutating func refreshTables() {
+        func tables(in blocks: [BodyChild]) -> [Table] {
+            blocks.flatMap { block -> [Table] in
+                switch block {
+                case .table(let table): return [table]
+                case .contentControl(_, let children): return tables(in: children)
+                case .paragraph, .bookmarkMarker, .rawBlockElement: return []
+                }
+            }
+        }
+        body.tables = tables(in: body.children)
+    }
 
     /// Walk the body tree and apply `mutate` to the first ContentControl with
     /// matching id (paragraph-level, block-level, or nested). Returns true
@@ -6389,8 +6408,9 @@ extension WordDocument {
     ///
     /// Any other content is text the writer escapes. It cannot change the
     /// structure of `document.xml` and is not parsed; it keeps the literal
-    /// check it always had (`literalStructuralName`). One shape of it is still
-    /// refused with `parseError`: content that starts with an end tag.
+    /// check it always had (`literalStructuralName`). Two shapes of it are
+    /// still refused with `parseError`: content that starts with an end tag, or
+    /// with an element whose prefix the document root declares.
     private static func disallowedElement(in xml: String, rootAttributes: [String: String]) throws -> String? {
         let trimmed = xml.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("<?xml") {
@@ -6408,6 +6428,17 @@ extension WordDocument {
                 throw WordError.parseError(
                     "content XML could not be parsed as a well-formed fragment "
                     + "(unbalanced tags or other malformed markup): the content starts with an end tag")
+            }
+            // So is one that opens with an element of the document's own
+            // vocabulary, as in `<m:oMath><m:r></m:oMath>` (#298). A prefix
+            // the document does not declare, as in `<mailto:a@b.com>`, is text.
+            if let tag = trimmed.range(of: #"^<[A-Za-z_][A-Za-z0-9_.\-]*:[A-Za-z_]"#, options: .regularExpression) {
+                let prefix = trimmed[tag].dropFirst().prefix { $0 != ":" }
+                if contentFragmentContextOpenTag(rootAttributes).contains(" xmlns:\(prefix)=") {
+                    throw WordError.parseError(
+                        "content XML could not be parsed as a well-formed fragment "
+                        + "(unbalanced tags or other malformed markup): the content starts with an element in the namespace prefix \(prefix)")
+                }
             }
             return nil
         }

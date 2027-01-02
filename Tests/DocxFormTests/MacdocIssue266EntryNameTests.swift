@@ -30,6 +30,10 @@ final class MacdocIssue266EntryNameTests: XCTestCase {
     func testDuplicateNamesAreRefused() throws {
         try assertRefused([DocxPackage.documentPart], .duplicateEntryName(DocxPackage.documentPart))
         try assertRefused(["word/a.xml", "Word/A.xml"], .duplicateEntryName("Word/A.xml"))
+        // Spellings that some consumers take for the same part (#298).
+        for name in ["./word/document.xml", "word//document.xml", "word\\document.xml", "word/./Document.xml"] {
+            try assertRefused([name], .duplicateEntryName(name))
+        }
     }
 
     func testControlCharactersAreRefused() throws {
