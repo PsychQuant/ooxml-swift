@@ -102,6 +102,9 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
+- **刪除圖片、註解、腳註、尾註時，正文裡的引用一起移除**（#245）— `deleteImage`、`deleteComment`、`deleteFootnote`、`deleteEndnote` 以前只刪資源，讀進來的引用留在正文，存檔後指向不存在的關係、註解或註腳；編號重用時還會接到新的內容上。現在段落、表格（含巢狀）、內容控制項、超連結、欄位、修訂，以及以原始 XML 保存的內容都會處理，註解的範圍標記也一樣。沒有引用的區塊沿用原 bytes。
+  - 只有引用的 run 整個移除；同一個 run 裡的文字保留。**行為改變**：`deleteImage` 以前把圖所在的 run 連同文字一起刪掉。
+  - **行為改變**：圖片是群組、文字方塊或物件的一部分時，`deleteImage` 拒絕，文件不變：單獨拿掉它會連帶刪掉其他內容。
 - **在尾端加內容之後再編輯，沒被碰的區塊仍沿用原 bytes**（#241）— 以前只要 append、op-log 編輯或套用格式設定檔動過 live tree，之後的 typed 編輯就整份重寫，沒被碰的區塊失去 typed model 沒有的內容。現在區塊的原 bytes 在讀檔時就記下，不看 live tree 後來怎麼變。
 - **tree-backed 讀法（`wireTreeBackedViews: true`）的修改會寫進存檔，也不再遺失格式與圖**（#244、#250）
   - reader 接上樹節點的段落與表格，只要節點沒被直接改過，`runs` 與 `rows` 回傳讀到的完整內容，不再是只有文字的 stub。經由它們的修改（`updateParagraph`、`updateCell`、`updateCellParagraph`…）會生效，被改寫的段落保留其他 run 的格式、tab 與圖。

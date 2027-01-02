@@ -1947,6 +1947,49 @@ public struct WordDocument: Equatable {
         markTypedDirty("word/\(footer.fileName)")
     }
 
+    /// PsychQuant/ooxml-swift#245: takes what the text says about a resource
+    /// out of `word/document.xml`, wherever it stands. Throws, with nothing
+    /// changed, when a reference cannot be taken out by itself.
+    private mutating func removeBodyReferences(_ reference: BodyReference) throws {
+        var children: [BodyChild] = []
+        var changed = false
+        for child in body.children {
+            // The source says more than the typed model, which reads a group of
+            // pictures as its first one and some drawings not at all.
+            let isInSource = try sourceHolds(reference, for: child)
+            var blocks = [child]
+            if try BodyReferenceRemoval.remove(reference, from: &blocks) {
+                changed = true
+            } else if isInSource {
+                // Written from the typed model, which has no reference.
+                blocks[0].bodySourceIdentity = BodySourceIdentity()
+                changed = true
+            }
+            children += blocks
+        }
+        guard changed else { return }
+        body.children = children
+        let tables = children.compactMap { child -> Table? in
+            if case .table(let table) = child { return table }
+            return nil
+        }
+        if tables.count == body.tables.count { body.tables = tables }
+    }
+
+    /// Whether `block`, unchanged since it was read, has `reference` in the
+    /// source bytes a save would keep. Throws when it cannot be taken out.
+    private func sourceHolds(_ reference: BodyReference, for block: BodyChild) throws -> Bool {
+        let identity = block.bodySourceIdentity
+        guard let base = bodySourceBaseline, identity.generation == base.generation,
+              base.snapshot.indices.contains(identity.index) else { return false }
+        let node = base.bodyChildren[base.blockNodeIndex[identity.index]]
+        guard !node.hasDirtyNode, BodyReferenceRemoval.contains(reference, in: node),
+              try DocxWriter.xmlForBodyChild(block) == DocxWriter.xmlForBodyChild(base.snapshot[identity.index])
+        else { return false }
+        try BodyReferenceRemoval.checkRemovable(reference, in: node)
+        return true
+    }
+
     // MARK: - Image Operations
 
     /// 取得下一個可用的圖片關係 ID
@@ -2113,20 +2156,18 @@ public struct WordDocument: Equatable {
     }
 
     /// 刪除圖片
+    ///
+    /// Removes the picture wherever `word/document.xml` shows it (#245): in
+    /// body paragraphs, table cells, content controls, hyperlinks and content
+    /// that is kept as raw XML. Throws, with nothing changed, when the picture
+    /// is part of a larger drawing or an object.
     public mutating func deleteImage(imageId: String) throws {
         // 移除圖片資源
         guard let resourceIndex = images.firstIndex(where: { $0.id == imageId }) else {
             throw WordError.invalidFormat("Image '\(imageId)' not found")
         }
+        try removeBodyReferences(.image(imageId))
         images.remove(at: resourceIndex)
-
-        // 搜尋並移除含有此圖片的 Run
-        for i in 0..<body.children.count {
-            if case .paragraph(var para) = body.children[i] {
-                para.runs.removeAll { $0.drawing?.imageId == imageId }
-                body.children[i] = .paragraph(para)
-            }
-        }
         markTypedDirty("word/document.xml")
         markTypedDirty("word/_rels/document.xml.rels")
         markTypedDirty("[Content_Types].xml")
@@ -3110,21 +3151,16 @@ public struct WordDocument: Equatable {
             throw CommentError.notFound(commentId)
         }
 
-        // 從段落中移除註解標記
-        let paragraphIndex = comments.comments[index].paragraphIndex
-        let paragraphIndices = body.children.enumerated().compactMap { (i, child) -> Int? in
-            if case .paragraph = child { return i }
-            return nil
+        // 移除正文裡的註解範圍與引用，表格、內容控制項與保留的原始 XML 裡的也算（#245）
+        try removeBodyReferences(.comment(commentId))
+        for index in footnotes.footnotes.indices {
+            guard try BodyReferenceRemoval.remove(.comment(commentId), from: &footnotes.footnotes[index].bodyChildren) else { continue }
+            markTypedDirty("word/footnotes.xml")
         }
-
-        if paragraphIndex >= 0 && paragraphIndex < paragraphIndices.count {
-            let actualIndex = paragraphIndices[paragraphIndex]
-            if case .paragraph(var para) = body.children[actualIndex] {
-                para.sessionCommentIds.removeAll { $0 == commentId }
-                body.children[actualIndex] = .paragraph(para)
-            }
+        for index in endnotes.endnotes.indices {
+            guard try BodyReferenceRemoval.remove(.comment(commentId), from: &endnotes.endnotes[index].bodyChildren) else { continue }
+            markTypedDirty("word/endnotes.xml")
         }
-
         comments.comments.remove(at: index)
         markTypedDirty("word/comments.xml")
         markTypedDirty("word/document.xml")
@@ -4824,21 +4860,8 @@ public struct WordDocument: Equatable {
             throw FootnoteError.notFound(footnoteId)
         }
 
-        // 從段落中移除腳註參照
-        let paragraphIndex = footnotes.footnotes[index].paragraphIndex
-        let paragraphIndices = body.children.enumerated().compactMap { (i, child) -> Int? in
-            if case .paragraph = child { return i }
-            return nil
-        }
-
-        if paragraphIndex >= 0 && paragraphIndex < paragraphIndices.count {
-            let actualIndex = paragraphIndices[paragraphIndex]
-            if case .paragraph(var para) = body.children[actualIndex] {
-                para.footnoteIds.removeAll { $0 == footnoteId }
-                body.children[actualIndex] = .paragraph(para)
-            }
-        }
-
+        // 移除正文裡的腳註引用，表格、內容控制項與保留的原始 XML 裡的也算（#245）
+        try removeBodyReferences(.footnote(footnoteId))
         footnotes.footnotes.remove(at: index)
         markTypedDirty("word/footnotes.xml")
         markTypedDirty("word/document.xml")
@@ -4894,21 +4917,8 @@ public struct WordDocument: Equatable {
             throw EndnoteError.notFound(endnoteId)
         }
 
-        // 從段落中移除尾註參照
-        let paragraphIndex = endnotes.endnotes[index].paragraphIndex
-        let paragraphIndices = body.children.enumerated().compactMap { (i, child) -> Int? in
-            if case .paragraph = child { return i }
-            return nil
-        }
-
-        if paragraphIndex >= 0 && paragraphIndex < paragraphIndices.count {
-            let actualIndex = paragraphIndices[paragraphIndex]
-            if case .paragraph(var para) = body.children[actualIndex] {
-                para.endnoteIds.removeAll { $0 == endnoteId }
-                body.children[actualIndex] = .paragraph(para)
-            }
-        }
-
+        // 移除正文裡的尾註引用，表格、內容控制項與保留的原始 XML 裡的也算（#245）
+        try removeBodyReferences(.endnote(endnoteId))
         endnotes.endnotes.remove(at: index)
         markTypedDirty("word/endnotes.xml")
         markTypedDirty("word/document.xml")

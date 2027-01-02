@@ -195,15 +195,13 @@ final class Issue129TreeBackedSurgeryTests: XCTestCase {
     /// (#245); a surgery-level scan was tried and withdrawn (verify R2 of
     /// #129). The call now takes the references out itself. The other
     /// picture's paragraph keeps its bytes.
-    func testDeletingAnImageNeverLeavesADanglingReference_knownLimit() throws {
+    func testDeletingAnImageNeverLeavesADanglingReference() throws {
         var doc = try readTreeBacked(body: drawingParagraph + drawingParagraphB + textParagraph)
         defer { doc.close() }
         XCTAssertTrue(doc.images.contains { $0.id == "rId4" }, "fixture: the image must be typed")
         try doc.deleteImage(imageId: "rId4")
         let xml = try save(doc)
-        XCTExpectFailure("PsychQuant/ooxml-swift#245 — delete mutators leave the body reference", strict: true) {
-            XCTAssertFalse(xml.contains(#"r:embed="rId4""#), "a dangling reference to the deleted image:\n\(xml)")
-        }
+        XCTAssertFalse(xml.contains(#"r:embed="rId4""#), "a dangling reference to the deleted image:\n\(xml)")
         XCTAssertTrue(xml.contains(drawingParagraphB + textParagraph), "the other picture keeps its bytes:\n\(xml)")
     }
 
