@@ -3277,6 +3277,10 @@ public struct WordDocument: Equatable {
     /// equation outside a run). The Revision records the paragraph's flat
     /// index.
     ///
+    /// The new text is formatted like the character before it, at position 0
+    /// like the one after it, and in a paragraph without text like the
+    /// paragraph mark (PsychQuant/che-word-mcp#296).
+    ///
     /// Throws `WordError.trackChangesNotEnabled` when track changes is off
     /// (no auto-enable side effect). Throws `WordError.invalidIndex` for
     /// out-of-range paragraph index or character position.
@@ -3298,7 +3302,7 @@ public struct WordDocument: Equatable {
         }
 
         let revisionId = allocateRevisionId()
-        var newRun = Run(text: text)
+        var newRun = Run(text: text, properties: paragraph.formattingForInsertion(at: position))
         newRun.revisionId = revisionId
         paragraph.runs = try paragraph.placing([newRun], at: position)
 

@@ -74,6 +74,26 @@ extension Paragraph {
         runs.reduce(0) { $0 + textRevisionLength(of: $1) }
     }
 
+    /// PsychQuant/che-word-mcp#296: the run properties of text inserted at
+    /// `position`: those of the character before it, or after it at the start
+    /// of the paragraph, or of the paragraph mark when there is no text.
+    /// Without the markup of any revision.
+    func formattingForInsertion(at position: Int) -> RunProperties {
+        var source: RunProperties?
+        var seen = 0
+        for run in acceptAllViewRuns {
+            if !run.text.isEmpty, run.rawXML == nil, source == nil || seen < position {
+                source = run.properties
+            }
+            seen += textRevisionLength(of: run)
+            if seen >= position, source != nil { break }
+        }
+        var properties = source ?? self.properties.markRunProperties ?? RunProperties()
+        properties.rawXML = nil
+        properties.removeRawChildren(named: RevisionSweep.markNames.union(["rPrChange"]))
+        return properties
+    }
+
     /// Why offsets in this paragraph cannot be mapped onto its runs, or nil.
     /// Text the library keeps as raw XML at paragraph level is part of the
     /// paragraph but not of any run, so an offset after it would land in the

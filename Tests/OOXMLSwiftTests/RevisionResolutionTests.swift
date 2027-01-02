@@ -7,7 +7,7 @@ import ZIPFoundation
 /// in what is saved, not only in the returned result. Each test saves and looks
 /// at `word/document.xml`.
 ///
-/// PsychQuant/che-word-mcp#279, #284, #288, #289, #291, #297, #323;
+/// PsychQuant/che-word-mcp#279, #284, #288, #289, #291, #296, #297, #323;
 /// PsychQuant/ooxml-swift#231, #233.
 final class RevisionResolutionTests: XCTestCase {
 
@@ -386,7 +386,24 @@ final class RevisionResolutionTests: XCTestCase {
         }
     }
 
-    // MARK: - The order of a run (che-word-mcp#297)
+    // MARK: - Inserted text and the order of a run (che-word-mcp#296, #297)
+
+    func testInsertedTextTakesTheFormattingOfTheCharacterBeforeIt() throws {
+        let change = "<w:rPrChange w:id=\"7\" \(by)><w:rPr/></w:rPrChange>"
+        let body = "<w:p>\(run("ab", "<w:b/>" + change))\(run("cd", "<w:i/>"))</w:p>"
+        for (position, properties) in [(0, "<w:b/>"), (1, "<w:b/>"), (2, "<w:b/>"), (3, "<w:i/>"), (4, "<w:i/>")] {
+            let xml = try saved(body) {
+                $0.enableTrackChanges(author: "B")
+                _ = try $0.insertTextAsRevision(text: "NEW", atParagraph: 0, position: position)
+            }
+            XCTAssertTrue(xml.contains(">" + run("NEW", properties) + "</w:ins>"), "\(position): \(xml)")
+        }
+        let empty = try saved(marked("<w:ins w:id=\"1\" \(by)/><w:b/>")) {
+            $0.enableTrackChanges(author: "B")
+            _ = try $0.insertTextAsRevision(text: "NEW", atParagraph: 0, position: 0)
+        }
+        XCTAssertTrue(empty.contains(">" + run("NEW", "<w:b/>") + "</w:ins>"), empty)
+    }
 
     func testARunKeepsTheOrderOfItsChildren() throws {
         let hint = "<w:r><w:lastRenderedPageBreak/><w:t>gamma delta</w:t></w:r>"

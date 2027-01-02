@@ -344,6 +344,7 @@ All notable changes to ooxml-swift will be documented in this file.
   - **行為改變**：有剩下的修訂時，`tryAcceptAllRevisions()`／`tryRejectAllRevisions()` 以 `RevisionError.partialFailure` 列出它們的 id。
   - 儲存格的 `cellIns`、`cellDel`、`cellMerge`、`tcPrChange` 在表格重寫後仍在；以前會不見。
 - **拒絕插入的段落標記時，帶同一個 id 的每一段都處理**（#231）。
+- **`insertTextAsRevision` 插入的文字沿用插入點的格式**（PsychQuant/che-word-mcp#296）— 用左邊那個字的格式；在段首用右邊那個字的；段落沒有文字時用段落標記的。修訂標記不複製。以前沒有格式，顯示成文件預設的字型、大小與顏色。
 
 ## [3.22.0] - 2026-11-10
 
