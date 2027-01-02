@@ -462,20 +462,20 @@ final class RevisionResolutionTests: XCTestCase {
 
     // MARK: - Time (ooxml-swift#233)
 
+    /// The old code took 16 times as long for four times the revisions.
     func testAcceptAllAndRejectAllAreLinear() throws {
-        func seconds(_ count: Int, accepting: Bool) throws -> Double {
-            let body = (0..<count).map { "<w:p><w:ins w:id=\"\($0 + 1)\" \(by)>\(run("t"))</w:ins>\(run("u"))</w:p>" }.joined()
-            var document = try open(body)
-            let start = Date()
-            if accepting { try document.tryAcceptAllRevisions() } else { try document.tryRejectAllRevisions() }
-            return Date().timeIntervalSince(start)
-        }
         for accepting in [true, false] {
-            let small = try seconds(300, accepting: accepting)
-            let large = try seconds(2400, accepting: accepting)
-            print("resolve all, accepting \(accepting): 300 in \(small) s, 2400 in \(large) s")
-            // Eight times the work; the old one took 64 times as long.
-            XCTAssertLessThan(large, max(small, 0.01) * 24)
+            try XCTAssertScalesLinearly(
+                accepting ? "accept all" : "reject all", baseSize: 600,
+                prepare: { count in
+                    try open((0..<count).map {
+                        "<w:p><w:ins w:id=\"\($0 + 1)\" \(by)>\(run("t"))</w:ins>\(run("u"))</w:p>"
+                    }.joined())
+                },
+                { document in
+                    var document = document
+                    if accepting { try document.tryAcceptAllRevisions() } else { try document.tryRejectAllRevisions() }
+                })
         }
     }
 
