@@ -509,7 +509,7 @@ public struct WordDocument: Equatable {
               !paragraph.hasPageBreak,
               paragraph.bookmarks.isEmpty,
               paragraph.hyperlinks.isEmpty,
-              paragraph.commentIds.isEmpty,            // deprecated field; harmless, kept for detached callers
+              paragraph.sessionCommentIds.isEmpty,     // behind the deprecated commentIds; harmless, kept for detached callers
               paragraph.commentRangeMarkers.isEmpty,   // the live comment-range source of truth
               paragraph.permissionRangeMarkers.isEmpty,
               paragraph.proofErrorMarkers.isEmpty,
@@ -3067,7 +3067,7 @@ public struct WordDocument: Equatable {
         // 在段落中添加註解標記
         let actualIndex = paragraphIndices[paragraphIndex]
         if case .paragraph(var para) = body.children[actualIndex] {
-            para.commentIds.append(commentId)
+            para.sessionCommentIds.append(commentId)
             body.children[actualIndex] = .paragraph(para)
         }
 
@@ -3108,7 +3108,7 @@ public struct WordDocument: Equatable {
         if paragraphIndex >= 0 && paragraphIndex < paragraphIndices.count {
             let actualIndex = paragraphIndices[paragraphIndex]
             if case .paragraph(var para) = body.children[actualIndex] {
-                para.commentIds.removeAll { $0 == commentId }
+                para.sessionCommentIds.removeAll { $0 == commentId }
                 body.children[actualIndex] = .paragraph(para)
             }
         }

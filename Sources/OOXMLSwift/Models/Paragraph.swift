@@ -37,7 +37,15 @@ public struct Paragraph: Equatable {
     public var bookmarks: [Bookmark] = []      // 段落內的書籤
     public var hyperlinks: [Hyperlink] = []    // 段落內的超連結
     @available(*, deprecated, message: "Use commentRangeMarkers (source of truth since Phase 4) or the computed commentRangeIds. Stored commentIds is no longer populated by Reader since v0.21.4 and will be removed in v0.22.")
-    public var commentIds: [Int] = []          // 段落關聯的註解 ID（v0.21.4+ deprecated — Reader 不再填值）
+    public var commentIds: [Int] {             // 段落關聯的註解 ID（v0.21.4+ deprecated — Reader 不再填值）
+        get { sessionCommentIds }
+        set { sessionCommentIds = newValue }
+    }
+    /// Storage behind the deprecated `commentIds` (PsychQuant/ooxml-swift#18).
+    /// `WordDocument.insertComment` still records its ids here and the writer
+    /// still emits them, so code in this package uses this name and only
+    /// outside callers see the deprecation warning.
+    internal var sessionCommentIds: [Int] = []
     public var footnoteIds: [Int] = []         // 段落內的腳註 ID
     public var endnoteIds: [Int] = []          // 段落內的尾註 ID
     public var revisions: [Revision] = []      // 段落內的修訂記錄（w:ins/w:del）
@@ -364,16 +372,15 @@ extension Paragraph {
 
     /// Detached-mode content equality across all legacy stored fields.
     /// Mirrors what auto-synthesized `Equatable` would have compared.
-    /// `commentIds` is included for behavioral parity even though it is
-    /// deprecated (the existing warning is consistent with Document.swift's
-    /// other call sites; the field is slated for removal in v0.22).
+    /// The ids behind the deprecated `commentIds` are included for behavioral
+    /// parity (the public property is slated for removal).
     private static func contentEquals(_ lhs: Paragraph, _ rhs: Paragraph) -> Bool {
         return lhs._legacyRuns == rhs._legacyRuns
             && lhs.properties == rhs.properties
             && lhs.hasPageBreak == rhs.hasPageBreak
             && lhs.bookmarks == rhs.bookmarks
             && lhs.hyperlinks == rhs.hyperlinks
-            && lhs.commentIds == rhs.commentIds
+            && lhs.sessionCommentIds == rhs.sessionCommentIds
             && lhs.footnoteIds == rhs.footnoteIds
             && lhs.endnoteIds == rhs.endnoteIds
             && lhs.revisions == rhs.revisions
@@ -652,7 +659,7 @@ extension Paragraph {
             || !commentRangeMarkers.isEmpty || !permissionRangeMarkers.isEmpty
             || !smartTags.isEmpty || !customXmlBlocks.isEmpty || !bidiOverrides.isEmpty
             || !footnoteIds.isEmpty || !endnoteIds.isEmpty || !unrecognizedChildren.isEmpty
-            || !commentIds.isEmpty   // written by insertComment in the session (deprecated, still emitted)
+            || !sessionCommentIds.isEmpty   // written by insertComment in the session (deprecated, still emitted)
             || hasPageBreak          // emitted as its own untracked <w:r><w:br w:type="page"/></w:r>
     }
 
@@ -828,7 +835,7 @@ extension Paragraph {
         }
 
         // 註解範圍開始標記
-        for commentId in commentIds {
+        for commentId in sessionCommentIds {
             xml += "<w:commentRangeStart w:id=\"\(commentId)\"/>"
         }
 
@@ -865,7 +872,7 @@ extension Paragraph {
         }
 
         // 註解範圍結束標記和參照
-        for commentId in commentIds {
+        for commentId in sessionCommentIds {
             xml += "<w:commentRangeEnd w:id=\"\(commentId)\"/>"
             xml += "<w:r><w:commentReference w:id=\"\(commentId)\"/></w:r>"
         }
@@ -958,7 +965,7 @@ extension Paragraph {
         // source-loaded commentRangeMarker, preserving R2 P0-5 no-double-emit
         // semantics while restoring R3-NEW-3 insertComment marker output.
         let commentIdsCoveredByMarkers = Set(commentRangeMarkers.map { $0.id })
-        for commentId in commentIds where !commentIdsCoveredByMarkers.contains(commentId) {
+        for commentId in sessionCommentIds where !commentIdsCoveredByMarkers.contains(commentId) {
             xml += "<w:commentRangeStart w:id=\"\(commentId)\"/>"
         }
         return xml
@@ -1180,7 +1187,7 @@ extension Paragraph {
         // rather than threaded through from `sortByPositionPreContentXML()`,
         // so each helper stays self-contained.
         let commentIdsCoveredByMarkers = Set(commentRangeMarkers.map { $0.id })
-        for commentId in commentIds where !commentIdsCoveredByMarkers.contains(commentId) {
+        for commentId in sessionCommentIds where !commentIdsCoveredByMarkers.contains(commentId) {
             xml += "<w:commentRangeEnd w:id=\"\(commentId)\"/>"
             xml += "<w:r><w:commentReference w:id=\"\(commentId)\"/></w:r>"
         }
