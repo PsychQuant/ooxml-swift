@@ -536,7 +536,8 @@ public struct WordDocument: Equatable {
               p.sectionBreak == nil,
               p.border == nil,
               p.shading == nil,
-              p.markRunProperties == nil
+              p.markRunProperties == nil,
+              p.rawChildren.isEmpty
         else { return false }
 
         // Run-level content and properties beyond RunPayload's vocabulary

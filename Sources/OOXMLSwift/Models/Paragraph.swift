@@ -1511,6 +1511,10 @@ extension ParagraphProperties {
         "cnfStyle": 33, "rPr": 34, "sectPr": 35, "pPrChange": 36,
     ]
 
+    /// The typed flags. Read as off (`w:val="0"`), the element is kept in
+    /// `rawChildren` instead.
+    internal static let onOffNames: Set<String> = ["keepNext", "keepLines", "pageBreakBefore"]
+
     /// 錨點不存在（規則 3）時的位置：早於所有 schema 位置。
     private static let leadingPosition = 0
 
@@ -1680,6 +1684,9 @@ extension ParagraphProperties {
         var precedingKnown: String? = nil
         for raw in rawChildren {
             if let local = Self.schemaLocalName(ofRawXML: raw.xml) {
+                // An off that was read, while the typed flag has been set since.
+                if Self.onOffNames.contains(local),
+                   local == "keepNext" ? keepNext : local == "keepLines" ? keepLines : pageBreakBefore { continue }
                 slots.append((Self.canonicalPPrPosition[local]!, 0, slots.count, raw.xml))
                 precedingKnown = local
                 continue

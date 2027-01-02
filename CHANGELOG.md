@@ -366,6 +366,10 @@ All notable changes to ooxml-swift will be documented in this file.
 - **刪除引用之後，同一個 run 剩下的內容維持原來的次序**（#245、PsychQuant/che-word-mcp#297）— 以前會退回「圖、文字、其他元素」的次序，tab 與換行跑到文字後面。
   - reader 不能解析的圖（例如沒有 `wp:extent`）存檔時照來源寫回，`deleteImage` 卻沒有移除它，存檔後指向不存在的關係。現在一起移除。先編輯同一段、再刪群組裡的圖，也和沒有編輯時一樣拒絕。
   - 內容只有被刪引用的修訂，以及被刪的頁首、頁尾、腳註、尾註裡的修訂，不再留在修訂清單裡。
+- **`<w:keepNext w:val="0"/>`、`<w:keepLines w:val="0"/>`、`<w:pageBreakBefore w:val="0"/>` 讀成關閉** — 以前只看元素在不在，讀成開啟，編輯那一段之後也寫成開啟。現在依 ST_OnOff 讀，明確的關閉照原樣寫回，因為它用來取消樣式的設定；之後把屬性設為 `true` 時取代它。
+  - 帶有 typed model 沒有的段落屬性的段落，append 到讀進來的文件時不再遺失這些屬性。
+  - 表格列的 `cantSplit`、`tblHeader`、`hidden` 也依 ST_OnOff 讀。
+  - **行為改變**：這些值的 `keepNext`、`keepLines`、`pageBreakBefore`、`cantSplit`、`isHeader`、`hidden` 是 `false`，以前是 `true`。
 
 ## [3.22.0] - 2026-11-10
 

@@ -2380,7 +2380,7 @@ public struct DocxReader {
         return paragraph
     }
 
-    private static func parseParagraphProperties(from element: XMLElement) -> ParagraphProperties {
+    static func parseParagraphProperties(from element: XMLElement) -> ParagraphProperties {
         var props = ParagraphProperties()
 
         // 樣式
@@ -2453,14 +2453,14 @@ public struct DocxReader {
         }
 
         // 分頁控制
-        if element.elements(forName: "w:keepNext").first != nil {
-            props.keepNext = true
+        if let flag = element.elements(forName: "w:keepNext").first {
+            props.keepNext = parseOnOff(flag)
         }
-        if element.elements(forName: "w:keepLines").first != nil {
-            props.keepLines = true
+        if let flag = element.elements(forName: "w:keepLines").first {
+            props.keepLines = parseOnOff(flag)
         }
-        if element.elements(forName: "w:pageBreakBefore").first != nil {
-            props.pageBreakBefore = true
+        if let flag = element.elements(forName: "w:pageBreakBefore").first {
+            props.pageBreakBefore = parseOnOff(flag)
         }
 
         // v3.13.0+ (#176): 段落框線與網底。過去從未讀進 typed 欄位，任何
@@ -2526,7 +2526,10 @@ public struct DocxReader {
             let isWordprocessingML = childElement.name == "w:\(localName)"
             let isSchemaKnown = isWordprocessingML
                 && ParagraphProperties.canonicalPPrPosition[localName] != nil
-            if isWordprocessingML, Self.recognizedPPrChildNames.contains(localName) {
+            // An explicit off cancels what the style turns on. The typed flags
+            // cannot tell it from a missing element, so it stays raw.
+            let isExplicitOff = ParagraphProperties.onOffNames.contains(localName) && !parseOnOff(childElement)
+            if isWordprocessingML, Self.recognizedPPrChildNames.contains(localName), !isExplicitOff {
                 if isSchemaKnown { lastKnownSibling = localName }
                 continue
             }
@@ -4328,13 +4331,13 @@ public struct DocxReader {
         }
 
         // 表頭行
-        if element.elements(forName: "w:tblHeader").first != nil {
-            props.isHeader = true
+        if let flag = element.elements(forName: "w:tblHeader").first {
+            props.isHeader = parseOnOff(flag)
         }
 
         // 禁止分割
-        if element.elements(forName: "w:cantSplit").first != nil {
-            props.cantSplit = true
+        if let flag = element.elements(forName: "w:cantSplit").first {
+            props.cantSplit = parseOnOff(flag)
         }
 
         // che-word-mcp#224(b): 列級水平對齊（未觸及列在存檔後會遺失，因為
@@ -4345,8 +4348,8 @@ public struct DocxReader {
         }
 
         // che-word-mcp#224(b) 附帶修：跟 isHeader/cantSplit 同形狀的缺口
-        if element.elements(forName: "w:hidden").first != nil {
-            props.hidden = true
+        if let flag = element.elements(forName: "w:hidden").first {
+            props.hidden = parseOnOff(flag)
         }
 
         // PsychQuant/ooxml-swift#184: every other `<w:trPr>` child
