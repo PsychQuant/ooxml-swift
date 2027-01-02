@@ -3639,17 +3639,29 @@ public struct DocxReader {
         }
 
         // 底線
-        if let u = element.elements(forName: "w:u").first,
-           let val = u.attribute(forName: "w:val")?.stringValue {
-            if let type = UnderlineType(rawValue: val) {
+        // Elements whose value the typed field cannot hold; kept raw below.
+        var unreadable: Set<String> = []
+        if let u = element.elements(forName: "w:u").first {
+            let val = u.attribute(forName: "w:val")?.stringValue
+            if let type = val.flatMap({ UnderlineType(rawValue: $0) }) {
                 props.underline = type
             } else if val == "none" {
                 props.underline = nil
+            } else {
+                // Any other ST_Underline value (wavyDouble, dottedHeavy, …) has
+                // no UnderlineType case. Assigning nil would mark it explicitly
+                // specified and emit w:val="none", cancelling even a style's
+                // underline.
+                unreadable.insert("u")
             }
-            // Any other ST_Underline value (wavyDouble, dottedHeavy, …) has no
-            // UnderlineType case. Assigning nil would mark it explicitly
-            // specified and emit w:val="none", cancelling even a style's
-            // underline; leave it unspecified, as through 3.7.0.
+            if !unreadable.contains("u") {
+                // PsychQuant/che-word-mcp#277: colour and theme colour.
+                props.underlineAttributes = (u.attributes ?? []).compactMap { attribute in
+                    guard let name = attribute.name, name != "w:val",
+                          let value = attribute.stringValue else { return nil }
+                    return UnderlineAttribute(name: name, value: value)
+                }
+            }
         }
 
         // 刪除線
@@ -3658,9 +3670,15 @@ public struct DocxReader {
         }
 
         // 字型大小
-        if let sz = element.elements(forName: "w:sz").first,
-           let val = sz.attribute(forName: "w:val")?.stringValue {
-            props.fontSize = Int(val)
+        // PsychQuant/che-word-mcp#277: `w:szCs` is a value of its own.
+        let sizeText = element.elements(forName: "w:sz").first?.attribute(forName: "w:val")?.stringValue
+        props.fontSize = sizeText.flatMap { Int($0) }
+        if sizeText != nil, props.fontSize == nil { unreadable.insert("sz") }
+        let complexSizeText = element.elements(forName: "w:szCs").first?.attribute(forName: "w:val")?.stringValue
+        if let complexSizeText, complexSizeText != sizeText || props.fontSize == nil {
+            props.complexScriptSize = .value(complexSizeText)
+        } else if complexSizeText == nil, props.fontSize != nil {
+            props.complexScriptSize = .absent
         }
 
         // 字型 — v0.20.0+ (#60): 4-axis preservation. Parse `<w:rFonts>` into
@@ -3784,7 +3802,7 @@ public struct DocxReader {
         for child in element.children ?? [] {
             guard let childElement = child as? XMLElement,
                   let localName = childElement.localName,
-                  !recognizedRprChildren.contains(localName) else {
+                  !recognizedRprChildren.contains(localName) || unreadable.contains(localName) else {
                 continue
             }
             collectedRawChildren.append(

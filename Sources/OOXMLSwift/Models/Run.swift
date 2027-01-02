@@ -347,6 +347,21 @@ internal struct FontOrigin: Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool { true }
 }
 
+/// An attribute of a source `<w:u>`, by qualified name.
+internal struct UnderlineAttribute: Equatable {
+    let name: String
+    let value: String
+}
+
+/// What a run says about `<w:szCs>`.
+internal enum ComplexScriptSize: Equatable {
+    /// Written with the value of `fontSize`, if there is one.
+    case sameAsFontSize
+    /// The source has `<w:sz>` alone.
+    case absent
+    case value(String)
+}
+
 /// Run 格式屬性
 public struct RunProperties: Equatable {
     public var bold: Bool = false {
@@ -356,12 +371,25 @@ public struct RunProperties: Equatable {
         didSet { isItalicSpecified = true }
     }
     public var underline: UnderlineType? {
-        didSet { isUnderlineSpecified = true }
+        didSet {
+            isUnderlineSpecified = true
+            if underline == nil { underlineAttributes = [] }
+        }
     }
+    /// The attributes of a `<w:u>` read from a file besides `w:val`: colour
+    /// and theme colour (PsychQuant/che-word-mcp#277). Another underline type
+    /// keeps them; removing the underline drops them.
+    internal var underlineAttributes: [UnderlineAttribute] = []
     public var strikethrough: Bool = false {
         didSet { isStrikethroughSpecified = true }
     }
-    public var fontSize: Int?              // 半點 (24 = 12pt)
+    /// 半點 (24 = 12pt)。指派時也套用到複雜文字（`w:szCs`）。
+    public var fontSize: Int? {
+        didSet { complexScriptSize = .sameAsFontSize }
+    }
+    /// `<w:szCs>`, which a file may set to another size or leave out
+    /// (PsychQuant/che-word-mcp#277).
+    internal var complexScriptSize = ComplexScriptSize.sameAsFontSize
     public var fontName: String? {         // legacy single-axis; use rFonts for 4-axis preservation.
         didSet { fontOrigin.generated = false }
     }
@@ -496,6 +524,12 @@ public struct RunProperties: Equatable {
         self.rStyle = rStyle
     }
 
+    /// Drops the raw children with these local names.
+    internal mutating func removeRawChildren(named names: Set<String>) {
+        guard let kept = rawChildren?.filter({ !names.contains($0.name) }) else { return }
+        rawChildren = kept.isEmpty ? nil : kept
+    }
+
     /// PsychQuant/che-word-mcp#275: true when these properties would write
     /// anything inside `<w:rPr>` (typed or preserved raw children).
     public var hasDirectFormatting: Bool { !toXML().isEmpty }
@@ -504,9 +538,15 @@ public struct RunProperties: Equatable {
     mutating func merge(with other: RunProperties) {
         if other.isBoldSpecified { self.bold = other.bold }
         if other.isItalicSpecified { self.italic = other.italic }
-        if other.isUnderlineSpecified { self.underline = other.underline }
+        if other.isUnderlineSpecified {
+            self.underline = other.underline
+            if !other.underlineAttributes.isEmpty { self.underlineAttributes = other.underlineAttributes }
+        }
         if other.isStrikethroughSpecified { self.strikethrough = other.strikethrough }
         if let fontSize = other.fontSize { self.fontSize = fontSize }
+        if other.fontSize != nil || other.complexScriptSize != .sameAsFontSize {
+            self.complexScriptSize = other.complexScriptSize
+        }
         if let fontName = other.fontName {
             self.fontName = fontName
             // `rFonts` wins over `fontName` when the run is written, and every
@@ -851,7 +891,14 @@ extension RunProperties {
         // 24/25. sz / szCs (OOXML 使用半點 / half-points)
         if let fontSize = fontSize {
             add(24, "<w:sz w:val=\"\(fontSize)\"/>")
-            add(25, "<w:szCs w:val=\"\(fontSize)\"/>")
+        }
+        switch complexScriptSize {
+        case .sameAsFontSize:
+            if let fontSize { add(25, "<w:szCs w:val=\"\(fontSize)\"/>") }
+        case .value(let size):
+            add(25, "<w:szCs w:val=\"\(escapeXMLAttribute(size))\"/>")
+        case .absent:
+            break
         }
 
         // 26. highlight · 27. u
@@ -859,7 +906,8 @@ extension RunProperties {
             add(26, "<w:highlight w:val=\"\(highlight.rawValue)\"/>")
         }
         if let underline = specifiedUnderlineRawValue {
-            add(27, "<w:u w:val=\"\(underline)\"/>")
+            let others = underlineAttributes.map { " \($0.name)=\"\(escapeXMLAttribute($0.value))\"" }
+            add(27, "<w:u w:val=\"\(underline)\"\(others.joined())/>")
         }
 
         // 28. effect (TextEffect — TextEffect.none returns empty so guard).
@@ -899,6 +947,10 @@ extension RunProperties {
         // groups via the stable `sortKey` tie-break.
         if let rawChildren = rawChildren {
             for rawChild in rawChildren {
+                // A `w:u` or `w:sz` the typed field cannot hold stays raw until
+                // that field is set.
+                if rawChild.name == "u", isUnderlineSpecified { continue }
+                if rawChild.name == "sz", fontSize != nil { continue }
                 let pos = Self.canonicalRPrPosition[rawChild.name] ?? Self.unknownTailPosition
                 add(pos, rawChild.xml)
             }

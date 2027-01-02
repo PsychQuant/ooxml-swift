@@ -574,7 +574,11 @@ public struct WordDocument: Equatable {
                   // them, instead of losing them here. `w:cstheme` stays on
                   // the typed path for the same reason as `w:cs` above.
                   rp.themeColor == nil,
-                  rp.rFonts?.csTheme == nil
+                  rp.rFonts?.csTheme == nil,
+                  // PsychQuant/che-word-mcp#277: nor for these.
+                  rp.underlineAttributes.isEmpty,
+                  rp.complexScriptSize == .sameAsFontSize,
+                  (rp.rawChildren ?? []).isEmpty
             else { return false }
         }
         return true

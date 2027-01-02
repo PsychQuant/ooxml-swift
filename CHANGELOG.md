@@ -321,6 +321,10 @@ All notable changes to ooxml-swift will be documented in this file.
   與已搬出的 run，與檔案讀進來的刪除一致，所以呼叫端讀到的偏移就是產生器使用的偏移。
 - 三個產生器記錄的 `Revision.paragraphIndex` 是段落的扁平索引（過去一律 0；accept／reject 已改依 id 找段落，
   這個值現在用於顯示）。
+- **`<w:u>` 的顏色與 `<w:szCs>` 自己的值在存檔後保留**（PsychQuant/che-word-mcp#277）— 以前 `<w:u>` 只留 `w:val`，顏色與佈景主題色不見；`w:szCs` 一律寫成 `w:sz` 的值，只有 `w:szCs` 的 run 則整個不見。
+  - 改底線樣式時顏色照舊；拿掉底線時一起拿掉。指派 `fontSize` 仍然同時改兩者。
+  - typed 欄位放不下的值（`wavyDouble` 等底線、`12pt` 這種寫法的字級）以原來的 XML 保留，直到那個欄位被指派。
+  - **行為改變**：來源只有 `<w:sz>` 時，存檔不再補上 `<w:szCs>`。
 
 ## [3.22.0] - 2026-11-10
 
