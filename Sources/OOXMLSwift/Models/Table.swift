@@ -1796,6 +1796,14 @@ extension TableCell {
         }
     }
 
+    /// Whether another paragraph stands right after the paragraph at `index`,
+    /// with no nested table between them.
+    func isFollowedByParagraph(_ index: Int) -> Bool {
+        guard let order = usableBlockOrder() else { return index + 1 < paragraphs.count }
+        let places = order.indices.filter { order[$0] == .paragraph }
+        return index + 1 < places.count && places[index + 1] == places[index] + 1
+    }
+
     /// Replaces the cell's content, keeping the order of `blocks` when the
     /// cell has a record of it.
     mutating func setOrderedBlocks(_ blocks: [BodyChild]) {

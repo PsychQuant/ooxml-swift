@@ -4374,8 +4374,8 @@ public struct WordDocument: Equatable {
     /// paragraph MARK, that mark no longer exists. Word drops the paragraph
     /// when nothing of it is left, and otherwise joins what is left onto the
     /// following paragraph (whose mark survives). A cell keeps at least one
-    /// paragraph; a join only happens into a detached paragraph (a
-    /// tree-backed one cannot take new runs through `runs`), otherwise the
+    /// paragraph; a join only happens into the block right after it, a
+    /// paragraph whose node was not edited; otherwise the
     /// paragraph stays and only its marker is cleared. Same traversal order
     /// as `applyToFlatParagraphRecursive`. Returns true once `target` is
     /// reached.
@@ -4402,7 +4402,7 @@ public struct WordDocument: Equatable {
         keepLastParagraph: Bool = false
     ) -> MarkRejection? {
         /// Shared remove-or-join on one sibling array of paragraphs.
-        func resolve(_ paras: inout [Paragraph], at p: Int, keepAtLeastOne: Bool) -> MarkRejection {
+        func resolve(_ paras: inout [Paragraph], at p: Int, keepAtLeastOne: Bool, isNextAdjacent: Bool) -> MarkRejection {
             var para = droppingTransientMarkers(paras[p])
             para.markRevisionId = nil
             para.revisions.removeAll { $0.id == revisionId }
@@ -4413,7 +4413,7 @@ public struct WordDocument: Equatable {
                 }
                 paras[p] = para
                 return .keptEmpty
-            } else if p + 1 < paras.count, canJoin(para, into: paras[p + 1]) {
+            } else if isNextAdjacent, p + 1 < paras.count, canJoin(para, into: paras[p + 1]) {
                 join(para, into: &paras[p + 1])
                 paras.remove(at: p)
                 return .joined
@@ -4456,7 +4456,10 @@ public struct WordDocument: Equatable {
                         if counter + count > target {
                             let p = target - counter
                             guard table.rows[r].cells[c].paragraphs[p].markRevisionId == revisionId else { return .untouched }
-                            let outcome = resolve(&table.rows[r].cells[c].paragraphs, at: p, keepAtLeastOne: true)
+                            let isNextAdjacent = table.rows[r].cells[c].isFollowedByParagraph(p)
+                            let outcome = resolve(
+                                &table.rows[r].cells[c].paragraphs, at: p, keepAtLeastOne: true,
+                                isNextAdjacent: isNextAdjacent)
                             children[i] = .table(table)
                             return outcome
                         }

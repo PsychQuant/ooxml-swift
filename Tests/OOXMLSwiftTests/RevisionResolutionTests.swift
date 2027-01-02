@@ -418,6 +418,18 @@ final class RevisionResolutionTests: XCTestCase {
         XCTAssertTrue(xml.contains("edited") && xml.contains("<w:b/>"), xml)
     }
 
+    /// The paragraph after a nested table is not the one the text would join.
+    func testARejectedMarkInACellDoesNotJoinAcrossANestedTable() throws {
+        let inner = table(row("", "inner"))
+        let cell = marked("<w:ins w:id=\"50\" \(by)/>", "a") + inner + "<w:p>\(run("b"))</w:p>"
+        let body = table(row("", "", cell: cell)) + "<w:p/>"
+        let xml = try saved(body) {
+            XCTAssertThrowsError(try $0.rejectRevision(revisionId: 50))
+            XCTAssertThrowsError(try $0.tryRejectAllRevisions())
+        }
+        XCTAssertEqual(xml, body)
+    }
+
     func testAPartWithoutChangesIsNotRewritten() throws {
         var document = try open("<w:p>\(run("a"))</w:p>")
         try document.tryAcceptAllRevisions()
