@@ -868,10 +868,17 @@ public struct WordDocument: Equatable {
             )
         }
         for acIdx in 0..<para.alternateContents.count {
-            count += try TextReplacementEngine.replace(
-                runs: &para.alternateContents[acIdx].fallbackRuns,
-                find: find, with: replacement, options: options
+            // Work on a copy: passing `fallbackRuns` itself as `inout` marks it
+            // as edited even when nothing matched, and saving such a paragraph
+            // throws `RoundtripError.unserializedFallbackEdit`.
+            var fallbackRuns = para.alternateContents[acIdx].fallbackRuns
+            let replaced = try TextReplacementEngine.replace(
+                runs: &fallbackRuns, find: find, with: replacement, options: options
             )
+            if replaced > 0 {
+                para.alternateContents[acIdx].fallbackRuns = fallbackRuns
+                count += replaced
+            }
         }
         // PsychQuant/che-word-mcp#63: inline `<w:sdt>` content controls store
         // their inner runs as raw XML in `ContentControl.content`, not typed
