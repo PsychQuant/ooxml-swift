@@ -350,11 +350,20 @@ public enum FieldParser {
     /// The SEQ fields in raw XML: their names and instructions.
     static func sequences(inXML xml: String) -> [(identifier: String, instrText: String)] {
         guard xml.contains("SEQ") else { return [] }
-        return fieldsInXML(xml).compactMap { field in
-            guard case .sequence(let sequence) = dispatchParse(instrText: field.instrText) else { return nil }
-            return (sequence.identifier, field.instrText)
+        let all = NSRange(xml.startIndex..., in: xml)
+        let simple = simpleFieldPattern.matches(in: xml, options: [], range: all).compactMap { match in
+            Range(match.range(at: 1), in: xml).map { plainText(xml[$0]) }
+        }
+        let instructions: [String] = fieldsInXML(xml).map(\.instrText) + simple
+        return instructions.compactMap { instruction in
+            guard case .sequence(let sequence) = dispatchParse(instrText: instruction) else { return nil }
+            return (sequence.identifier, instruction)
         }
     }
+
+    /// Group 1: the instruction of a `<w:fldSimple>`.
+    private static let simpleFieldPattern = try! NSRegularExpression(
+        pattern: #"<w:fldSimple\s[^>]*?\bw:instr="([^"]*)""#)
 
     private static func fieldsInXML(_ xml: String) -> [XMLField] {
         // Group 1: the kind of a `<w:fldChar>`. Group 2: the text of one

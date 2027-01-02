@@ -53,6 +53,20 @@ final class Issue56StaleFieldResultTests: XCTestCase {
         XCTAssertEqual(reported.map(\.isCounted), [false])
     }
 
+    /// The same for the one-element form of a field.
+    func testASimpleFieldTheLibraryDoesNotReadIsReported() throws {
+        let caption = #"<w:p><w:fldSimple w:instr=" SEQ Figure \* ARABIC "><w:r><w:t>8</w:t></w:r></w:fldSimple></w:p>"#
+        let source = try BodyFixture.makeDocx(body:
+            "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid><w:tr><w:tc><w:sdt><w:sdtContent>"
+                + caption + "</w:sdtContent></w:sdt></w:tc></w:tr></w:tbl>" + caption)
+        defer { try? FileManager.default.removeItem(at: source) }
+        var document = try readAutoClosing(from: source)
+        var reported: [StaleFieldResult] = []
+        XCTAssertEqual(document.updateAllFields(onStaleResult: { reported.append($0) }), ["Figure": 1])
+        XCTAssertEqual(reported.map(\.instruction), [" SEQ Figure \\* ARABIC "])
+        XCTAssertEqual(reported.map(\.isCounted), [false])
+    }
+
     func testNothingIsReportedWhenEveryResultIsWritten() throws {
         var document = WordDocument()
         document.appendParagraph(Paragraph(runs: sequence()))
