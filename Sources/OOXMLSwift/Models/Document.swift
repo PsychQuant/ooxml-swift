@@ -3588,6 +3588,12 @@ public struct WordDocument: Equatable {
 
         let previousProperties = paragraph.properties
         paragraph.properties = newProperties
+        // #228: a section that ends here is not paragraph formatting, and
+        // `<w:pPrChange>` has no place to record its removal.
+        if newProperties.sectionBreak == nil {
+            paragraph.properties.sectionBreak = previousProperties.sectionBreak
+            paragraph.properties.sourceSection = previousProperties.sourceSection
+        }
         paragraph.previousProperties = previousProperties
         paragraph.paragraphFormatChangeRevisionId = revisionId
 

@@ -410,7 +410,15 @@ public struct ParagraphProperties: Equatable {
     public var keepNext: Bool = false          // 與下段同頁
     public var keepLines: Bool = false         // 段落不分頁
     public var pageBreakBefore: Bool = false   // 段落前分頁
-    public var sectionBreak: SectionBreakType? // 分節符類型
+    /// 分節符類型。讀進來的分節符沒有 `<w:type>` 時是 `.nextPage`（schema 預設）。
+    public var sectionBreak: SectionBreakType? {
+        didSet { if sectionBreak == nil { sourceSection = nil } }
+    }
+    /// PsychQuant/ooxml-swift#228: the section that ends at this paragraph, as
+    /// read from `<w:pPr><w:sectPr>` (page size, margins, header and footer
+    /// references, …). `sectionBreak` holds its type. Assigning another type
+    /// changes only the type; assigning nil removes the break with all of it.
+    internal var sourceSection: SourceSectionBox?
     /// 段落邊框。v3.13.0+ (#176)：任何指派（setter、直接指派、`border?.top?.color
     /// = …` 這類經由 optional chaining 的修改）都會清掉 `sourceBorder`——之後一律
     /// typed 輸出，即使新值剛好等於讀取時的有損投影（revooxmlc MEDIUM-1）。
@@ -495,7 +503,10 @@ public struct ParagraphProperties: Equatable {
         if other.keepNext { self.keepNext = true }
         if other.keepLines { self.keepLines = true }
         if other.pageBreakBefore { self.pageBreakBefore = true }
-        if let sectionBreak = other.sectionBreak { self.sectionBreak = sectionBreak }
+        if let sectionBreak = other.sectionBreak {
+            self.sectionBreak = sectionBreak
+            if let sourceSection = other.sourceSection { self.sourceSection = sourceSection }
+        }
         // #176：取用 `other` 的值是一次指派（`didSet` 清掉自己的來源原文），
         // 來源原文跟著值走：`other` 是讀進來、沒被指派過的，就帶著它的原文；
         // `other` 是呼叫端自組的（沒有原文），就是 typed 輸出——即使值剛好等於
@@ -530,6 +541,19 @@ internal struct RawChildSourceAnchor: Equatable {
 internal struct SourcePreservedPPrChild<Projection: Equatable>: Equatable {
     let xml: String
     let projection: Projection
+}
+
+/// PsychQuant/ooxml-swift#228: holds a section by reference. Nearly every
+/// paragraph has none, and stored inline it would enlarge every stack frame
+/// that handles paragraph properties (see `ParagraphPropertiesBox`).
+internal final class SourceSectionBox: Equatable {
+    let section: SectionProperties
+
+    init(_ section: SectionProperties) { self.section = section }
+
+    static func == (lhs: SourceSectionBox, rhs: SourceSectionBox) -> Bool {
+        lhs.section == rhs.section
+    }
 }
 
 // MARK: - Supporting Types
@@ -795,9 +819,7 @@ extension Paragraph {
         var xml = "<w:pPr>\(propsXML)"
 
         // 分節符放在段落屬性中
-        if let sectionBreak = properties.sectionBreak {
-            xml += "<w:sectPr><w:type w:val=\"\(sectionBreak.rawValue)\"/></w:sectPr>"
-        }
+        xml += properties.sectionBreakXML()
 
         // v0.18.0+ (che-word-mcp#45): pPrChange tracks paragraph format change
         if let revision = formatChangeRevision, let prev = previousProperties {
@@ -1347,6 +1369,19 @@ extension Paragraph {
 }
 
 extension ParagraphProperties {
+    /// The `<w:sectPr>` of this paragraph, or "" when no section ends here.
+    @inline(never)
+    internal func sectionBreakXML() -> String {
+        guard let sectionBreak else { return "" }
+        guard var section = sourceSection?.section else {
+            return "<w:sectPr><w:type w:val=\"\(sectionBreak.rawValue)\"/></w:sectPr>"
+        }
+        if sectionBreak != section.sectionBreakType ?? .nextPage {
+            section.sectionBreakType = sectionBreak
+        }
+        return section.toXML()
+    }
+
     /// v3.13.0+ (#175)：ECMA-376 `CT_PPr` 子元素的 schema 位置，key 是 `w:`
     /// 命名空間下的 local name。順序抄自 ISO/IEC 29500-4:2016 transitional
     /// `wml.xsd` 的 `CT_PPrBase` sequence（33 個）加上 `CT_PPr` extension 的

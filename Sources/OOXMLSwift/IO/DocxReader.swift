@@ -61,13 +61,10 @@ public struct DocxReader {
     ///   `Revision` + `previousProperties`; raw-capturing it too would
     ///   duplicate it in the writer's output (once from that revision path,
     ///   once verbatim from `rawChildren`).
-    /// - `sectPr` (mid-body section break) is not parsed by this reader at
-    ///   all today — a pre-existing, separately-tracked gap. `Paragraph`
-    ///   emits its own `<w:sectPr>` (from `sectionBreak`) after
-    ///   `ParagraphProperties.toXML()`, so a raw-captured copy would risk two
-    ///   `<w:sectPr>` in one `<w:pPr>`; a structurally significant section
-    ///   break also deserves a typed model rather than a raw blob. Left
-    ///   dropped; unchanged from pre-#168 behavior.
+    /// - `sectPr` (mid-body section break) is read into `sectionBreak` and
+    ///   `sourceSection` (#228), and `Paragraph` emits it after
+    ///   `ParagraphProperties.toXML()`; a raw-captured copy would put two
+    ///   `<w:sectPr>` in one `<w:pPr>`.
     /// - `pBdr` (border) and `shd` (shading) — v3.13.0+ (#176): typed-
     ///   extracted into `ParagraphProperties.border` / `.shading` (plus the
     ///   verbatim source element in `sourceBorder` / `sourceShading`, emitted
@@ -2520,6 +2517,15 @@ public struct DocxReader {
             props.shading = projection
             props.sourceShading = SourcePreservedPPrChild(
                 xml: shd.xmlString(options: .nodeCompactEmptyElement), projection: projection)
+        }
+
+        // PsychQuant/ooxml-swift#228: a section that ends at this paragraph.
+        // It used to be skipped, so editing the paragraph dropped the break
+        // and merged the section into the next one.
+        if let sectPr = element.elements(forName: "w:sectPr").first {
+            let section = parseSectionProperties(sectPr)
+            props.sectionBreak = section.sectionBreakType ?? .nextPage
+            props.sourceSection = SourceSectionBox(section)
         }
 
         // v0.20.2+ (#217 sub-stack D): paragraph-mark <w:rPr> direct child of
