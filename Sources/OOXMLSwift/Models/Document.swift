@@ -34,7 +34,13 @@ public struct WordDocument: Equatable {
     public var headers: [Header]
     public var footers: [Footer]
     public var images: [ImageReference]              // 圖片資源
-    public var hyperlinkReferences: [HyperlinkReference] = []  // 超連結關係（用於 .rels）
+    /// 超連結關係（用於 .rels）。
+    ///
+    /// The hyperlink relationships of `word/_rels/document.xml.rels`. For a
+    /// document read from disk, `DocxReader` fills it with the source's
+    /// hyperlink rows (PsychQuant/ooxml-swift#246); the writer treats an
+    /// entry missing from here as a deleted relationship.
+    public var hyperlinkReferences: [HyperlinkReference] = []
     public var comments: CommentsCollection = CommentsCollection()   // 註解集合
     public var revisions: RevisionsCollection = RevisionsCollection() // 修訂集合
     public var footnotes: FootnotesCollection = FootnotesCollection() // 腳註集合
@@ -210,6 +216,32 @@ public struct WordDocument: Equatable {
     /// v0.17.0+ (#51): document-level setting for `<w:evenAndOddHeaders/>` in
     /// settings.xml — when true, headers/footers of type `even` apply to even pages.
     public var evenAndOddHeaders: Bool = false
+
+    /// PsychQuant/ooxml-swift#113: `<w:documentProtection>` of
+    /// `word/settings.xml` as read by `DocxReader`; `nil` when the document
+    /// has no such element. Behind the public `documentProtection`, so the
+    /// reader can fill it without marking the settings part dirty.
+    internal var documentProtectionStorage: DocumentProtection?
+
+    /// The document's editing restrictions, `<w:documentProtection>` in
+    /// settings.xml (PsychQuant/ooxml-swift#113). `nil` means the element is
+    /// absent.
+    ///
+    /// Assigning a different value rewrites that element on the next save
+    /// (or inserts it at its `CT_Settings` position); assigning `nil` removes
+    /// it. Assigning the value already held changes nothing and leaves
+    /// settings.xml byte-preserved. A password-protected document keeps its
+    /// hash attributes through a save and through edits of the typed fields
+    /// (`documentProtection?.edit = .comments`); see `DocumentProtection`.
+    /// No password is hashed or checked here.
+    public var documentProtection: DocumentProtection? {
+        get { documentProtectionStorage }
+        set {
+            guard newValue != documentProtectionStorage else { return }
+            documentProtectionStorage = newValue
+            markTypedDirty("word/settings.xml")
+        }
+    }
 
     /// v0.19.0+ (PsychQuant/che-word-mcp#56): every attribute (including all
     /// `xmlns:*` namespace declarations and `mc:Ignorable`) found on the source
@@ -2092,25 +2124,40 @@ public struct WordDocument: Equatable {
     public func getImages() -> [(id: String, fileName: String, widthPx: Int, heightPx: Int)] {
         var result: [(id: String, fileName: String, widthPx: Int, heightPx: Int)] = []
 
-        // 從 images 和 body 中收集圖片資訊
-        for image in images {
-            // 找對應的 Drawing 來取得尺寸
-            var widthPx = 0
-            var heightPx = 0
-
-            for child in body.children {
-                if case .paragraph(let para) = child {
-                    for run in para.runs {
-                        if let drawing = run.drawing, drawing.imageId == image.id {
-                            widthPx = drawing.widthInPixels
-                            heightPx = drawing.heightInPixels
-                            break
-                        }
-                    }
-                }
+        // #136: 尺寸查找原本只看頂層 body 段落的 run，表格儲存格（含巢狀表格）、
+        // 區塊層內容控制項、超連結、簡單功能變數裡的圖片一律回 0x0，與「rels 有、body 無」的
+        // 孤兒無法區分。改成先走訪一次 body 建 imageId → Drawing 的索引。
+        //
+        // 只走 `word/document.xml`：`images` 的 id 是 document.xml.rels 的
+        // rId，header／footer／註腳各有自己的 rels，同一個 rId 在那裡指的是
+        // 別的東西。同一張圖被引用多次時沿用原本的取法：段落內取第一個，
+        // 段落之間取文件順序最後一個。
+        var drawingsByImageId: [String: Drawing] = [:]
+        DocumentWalker.walkAllParagraphs(in: self) { para, partKey in
+            guard partKey == DocumentWalker.bodyPartKey else { return }
+            var firstInParagraph: [String: Drawing] = [:]
+            // 段落直屬的 run，再加上超連結與簡單功能變數（`<w:fldSimple>`）裡
+            // 的 run。段落層內容控制項與 `<mc:AlternateContent>` 的內容仍是
+            // 原始 XML 字串，這裡看不到。
+            let runs = para.runs
+                + para.hyperlinks.flatMap { $0.runs }
+                + para.fieldSimples.flatMap { $0.runs }
+            for run in runs {
+                guard let drawing = run.drawing,
+                      firstInParagraph[drawing.imageId] == nil else { continue }
+                firstInParagraph[drawing.imageId] = drawing
             }
+            drawingsByImageId.merge(firstInParagraph) { _, later in later }
+        }
 
-            result.append((id: image.id, fileName: image.fileName, widthPx: widthPx, heightPx: heightPx))
+        for image in images {
+            let drawing = drawingsByImageId[image.id]
+            result.append((
+                id: image.id,
+                fileName: image.fileName,
+                widthPx: drawing?.widthInPixels ?? 0,
+                heightPx: drawing?.heightInPixels ?? 0
+            ))
         }
 
         return result
@@ -2119,11 +2166,21 @@ public struct WordDocument: Equatable {
     // MARK: - Hyperlink Operations
 
     /// 取得下一個可用的超連結關係 ID
+    ///
+    /// PsychQuant/ooxml-swift#246: this used to be a count
+    /// (`4 + headers + footers + images + hyperlinkReferences`), which knows
+    /// nothing about the ids a package read from disk already uses: with the
+    /// hyperlink relationships of the source now listed in
+    /// `hyperlinkReferences`, the count lands on one of them (or on an
+    /// unmanaged relationship such as theme / webSettings) as soon as the
+    /// source ids are not the dense run the count assumes. It now goes
+    /// through the same allocator as headers, footers and images, which
+    /// reserves every id of the source rels and of the typed model. For a
+    /// document built from scratch without headers, footers or images the
+    /// first hyperlink is still `rId4` (`rId5` when numbering exists) and
+    /// later ones follow on.
     private var nextHyperlinkRelationshipId: String {
-        // 基本 ID 從 rId4 開始
-        let baseId = numbering.abstractNums.isEmpty ? 4 : 5
-        let usedCount = headers.count + footers.count + images.count + hyperlinkReferences.count
-        return "rId\(baseId + usedCount)"
+        return nextRelationshipId
     }
 
     /// 插入外部超連結
@@ -2334,7 +2391,15 @@ public struct WordDocument: Equatable {
     private mutating func removeHyperlinkRelTarget(rId: String, partKey: String) {
         switch partKey {
         case "word/document.xml":
-            hyperlinkReferences.removeAll { $0.relationshipId == rId }
+            // PsychQuant/ooxml-swift#246: two `<w:hyperlink>` elements of a
+            // document read from disk may share one relationship. The
+            // hyperlink has already been removed from the body at this
+            // point; the relationship goes only when no other body hyperlink
+            // still points at it, or the survivor would be left with an
+            // `r:id` nothing declares.
+            if !bodyHyperlinkUses(relationshipId: rId) {
+                hyperlinkReferences.removeAll { $0.relationshipId == rId }
+            }
         case "word/footnotes.xml":
             footnotes.relationships.relationships.removeAll { $0.id == rId }
         case "word/endnotes.xml":
@@ -2358,9 +2423,27 @@ public struct WordDocument: Equatable {
         // never gets cleaned up. Safe because rId scoping is per-part —
         // an orphan document.hyperlinkReferences entry for an rId that
         // matches a container's deleted rel is the migration case.
-        if partKey != "word/document.xml" {
+        //
+        // PsychQuant/ooxml-swift#246: only for a document that was not read
+        // from disk. For one that was, `hyperlinkReferences` now mirrors the
+        // hyperlink rows of its own `word/_rels/document.xml.rels`, and an
+        // entry with the same id as a header's deleted relationship is the
+        // body's own relationship in another part's id space — sweeping it
+        // would drop a row `word/document.xml` still points at.
+        if partKey != "word/document.xml" && preservedArchive == nil {
             hyperlinkReferences.removeAll { $0.relationshipId == rId }
         }
+    }
+
+    /// Whether a hyperlink of the main document part (`word/document.xml`,
+    /// including table cells and content controls) points at `rId`.
+    private func bodyHyperlinkUses(relationshipId rId: String) -> Bool {
+        var used = false
+        DocumentWalker.walkAllParagraphs(in: self) { para, partKey in
+            guard !used, partKey == DocumentWalker.bodyPartKey else { return }
+            used = para.hyperlinks.contains { $0.relationshipId == rId }
+        }
+        return used
     }
 
     // MARK: - §8.3 helpers (v0.19.5+ #56 R5 P1 #3)
@@ -5365,59 +5448,54 @@ extension WordDocument {
     /// - Note: 目前未實作 per-session 快取；每次呼叫都做全文件掃描。
     ///   對小型文件（< 100 SDTs）效能可接受；大型文件可在 task 3.x 完成後加上快取。
     public func allocateSdtId() -> Int {
-        var maxId = 0
+        var ids: [Int] = []
         for child in body.children {
-            maxId = max(maxId, Self.extractMaxSdtIdFromBodyChild(child))
+            Self.collectSdtIds(fromBodyChild: child, into: &ids)
         }
-        return maxId + 1
+        // #232: ids come from the file; one at Int.max made `+ 1` trap.
+        return IdAllocation.nextId(after: ids, whenEmpty: 1, floor: 1)
     }
 
-    /// Recursive scan of a BodyChild for the maximum SDT id. Handles
+    /// Recursive scan of a BodyChild for every SDT id. Handles
     /// paragraph-level SDTs (v0.15.0+ structured + legacy rawXML) and
     /// block-level SDTs (task 3.4). Tables traversed for paragraphs inside
     /// cells.
-    private static func extractMaxSdtIdFromBodyChild(_ child: BodyChild) -> Int {
+    private static func collectSdtIds(fromBodyChild child: BodyChild, into ids: inout [Int]) {
         switch child {
         case .bookmarkMarker, .rawBlockElement:
             // Body-level markers contain no SDTs (#212).
-            return 0
+            return
         case .paragraph(let paragraph):
-            var maxId = 0
             for run in paragraph.runs {
                 guard let raw = run.rawXML, raw.contains("<w:sdt>") else { continue }
-                maxId = max(maxId, extractMaxSdtId(from: raw))
+                collectSdtIds(fromRawXML: raw, into: &ids)
             }
             for control in paragraph.contentControls {
-                maxId = max(maxId, extractMaxSdtIdFromControl(control))
+                collectSdtIds(fromControl: control, into: &ids)
             }
-            return maxId
         case .table(let table):
-            var maxId = 0
             for row in table.rows {
                 for cell in row.cells {
                     for para in cell.paragraphs {
-                        maxId = max(maxId, extractMaxSdtIdFromBodyChild(.paragraph(para)))
+                        collectSdtIds(fromBodyChild: .paragraph(para), into: &ids)
                     }
                 }
             }
-            return maxId
         case .contentControl(let control, let children):
-            var maxId = control.sdt.id ?? 0
+            if let id = control.sdt.id { ids.append(id) }
             for c in children {
-                maxId = max(maxId, extractMaxSdtIdFromBodyChild(c))
+                collectSdtIds(fromBodyChild: c, into: &ids)
             }
-            return maxId
         }
     }
 
-    /// Recursively scan a ContentControl tree for the maximum SDT id.
+    /// Recursively scan a ContentControl tree for every SDT id.
     /// Task 3.0 helper; replaces rawXML-only scan.
-    private static func extractMaxSdtIdFromControl(_ control: ContentControl) -> Int {
-        var maxId = control.sdt.id ?? 0
+    private static func collectSdtIds(fromControl control: ContentControl, into ids: inout [Int]) {
+        if let id = control.sdt.id { ids.append(id) }
         for child in control.children {
-            maxId = max(maxId, extractMaxSdtIdFromControl(child))
+            collectSdtIds(fromControl: child, into: &ids)
         }
-        return maxId
     }
 
     // MARK: - Style Mutations (#44 styles-sections-numbering-foundations Phase 3)
@@ -5643,8 +5721,15 @@ extension WordDocument {
             let stripped = fn.replacingOccurrences(of: "header", with: "").replacingOccurrences(of: ".xml", with: "")
             return Int(stripped)
         }
-        let nextIdx = (usedIndices.max() ?? 0) + 1
-        let rId = "rId\(1000 + nextIdx)"  // simple synthetic rId; conflict-checked elsewhere
+        // #232: the index comes from a file name; `header<Int.max>.xml` made
+        // `+ 1` trap.
+        let nextIdx = IdAllocation.nextId(after: usedIndices, whenEmpty: 1, floor: 1)
+        // PsychQuant/ooxml-swift#246: this used to be `rId(1000 + nextIdx)`,
+        // assigned without checking that the id is free. A new hyperlink
+        // takes the highest used id plus one, so a hyperlink added between
+        // two headers got the id the second header was then given, and the
+        // save refused the duplicate. Same allocator as `addHeader` now.
+        let rId = nextRelationshipId
         let header = Header(
             id: rId,
             paragraphs: [Paragraph(text: text)],
@@ -5684,8 +5769,10 @@ extension WordDocument {
             let stripped = h.fileName.replacingOccurrences(of: "header", with: "").replacingOccurrences(of: ".xml", with: "")
             return Int(stripped)
         }
-        let nextIdx = (usedIndices.max() ?? 0) + 1
-        let rId = "rId\(1000 + nextIdx)"
+        // #232: the index comes from a file name; `header<Int.max>.xml` made
+        // `+ 1` trap.
+        let nextIdx = IdAllocation.nextId(after: usedIndices, whenEmpty: 1, floor: 1)
+        let rId = nextRelationshipId  // #246: see `addHeaderOfType`
         let cloned = Header(
             id: rId,
             paragraphs: source.paragraphs,  // deep copy via value semantics
@@ -5994,19 +6081,51 @@ extension WordDocument {
     }
 
     /// Replace the entire `<w:sdtContent>` region of a ContentControl with
-    /// the supplied XML fragment; controls nested in it go too. Validates
-    /// the input against an element whitelist before applying.
+    /// the supplied content.
+    ///
+    /// The content is checked before it is applied, the way it will be
+    /// written: XML (`ContentControl.isXML`, which the writer uses too, or
+    /// comments only) goes into the document as it stands, with a paragraph
+    /// around what may not stand among blocks; anything else is text, which
+    /// the writer escapes. Controls nested in the old content go too.
+    ///
+    /// A fragment is parsed (namespace-aware) as the content of the
+    /// `<w:document>` open tag the writer emits for this document: the
+    /// namespace declarations of `documentRootAttributes` plus the bindings
+    /// the writer always adds (`w` and `r` when the root does not declare
+    /// them); a document built in code gets the full set the writer emits for
+    /// it. Two things are refused:
+    ///
+    /// - A structural element: an element with the local name `sdt`, `body`
+    ///   or `sectPr`, at any depth, that is in the WordprocessingML namespace
+    ///   (transitional or strict) under any prefix, or is written with the
+    ///   literal prefix `w:` whatever that prefix is bound to (the reader of
+    ///   this package tells elements apart by local name, so a `w:sdt` in a
+    ///   foreign namespace would come back as a content control). This is a
+    ///   deny list of three elements, not an allow list: every other element
+    ///   passes, including `w:sdtPr` and `w:sdtContent`.
+    /// - A fragment that does not parse in that context: unbalanced tags, a
+    ///   prefix that neither the written document root nor the fragment
+    ///   declares, or any other ill-formed XML. A fragment that uses such a
+    ///   prefix has to declare it itself.
+    ///
+    /// Text is not parsed, so `Tom & Jerry` or `a < b` are fine as they are
+    /// (the writer escapes them). Text that contains the literal `<w:sdt`,
+    /// `<w:body` or `<w:sectPr` is refused, as it always was.
     ///
     /// - Throws: `WordError.contentControlNotFound(id)` when not found.
-    ///   `WordError.disallowedElement(name)` when `contentXML` contains
-    ///   `<w:sdt>`, `<w:body>`, `<w:sectPr>`, or an XML declaration.
+    ///   `WordError.disallowedElement(name)` when `contentXML` contains a
+    ///   structural element (`name` is `w:sdt`, `w:body` or `w:sectPr`
+    ///   whatever prefix the fragment used) or starts with an XML declaration
+    ///   (`name` is `<?xml`). `WordError.parseError(message)` when
+    ///   `contentXML` is a fragment that does not parse.
     public mutating func replaceContentControlContent(id: Int, contentXML: String) throws {
-        if let bad = Self.disallowedElement(in: contentXML) {
+        if let bad = try Self.disallowedElement(in: contentXML, rootAttributes: documentRootAttributes) {
             throw WordError.disallowedElement(bad)
         }
         // Text and nothing are read as `ContentControl.toXML()` reads them;
         // a comment is one here, since the caller passes XML.
-        let block: BodyChild = ContentControl.isXML(contentXML) || SDTContentLevel.isOnlyComments(contentXML)
+        let block: BodyChild = Self.isWrittenAsXML(contentXML)
             ? .rawBlockElement(RawElement(name: "sdtContent", xml: SDTContentLevel.block(contentXML)))
             : .paragraph(Paragraph(text: contentXML))
         let result = try mutateContentControl(id: id, blocks: [block]) { control in
@@ -6223,26 +6342,116 @@ extension WordDocument {
         return false
     }
 
-    /// Detect disallowed elements in user-supplied content XML.
-    /// Returns the offending element name, or nil if input is acceptable.
-    /// Used by `replaceContentControlContent` whitelist check.
-    private static func disallowedElement(in xml: String) -> String? {
+    /// Whether content given to `replaceContentControlContent` goes into the
+    /// document unescaped. The check and the write both ask here, so they
+    /// cannot disagree (PsychQuant/ooxml-swift#254).
+    private static func isWrittenAsXML(_ content: String) -> Bool {
+        ContentControl.isXML(content) || SDTContentLevel.isOnlyComments(content)
+    }
+
+    /// Check user-supplied content for `replaceContentControlContent`
+    /// (PsychQuant/ooxml-swift#254).
+    ///
+    /// Returns the name of the first structural element (`w:sdt`, `w:body`,
+    /// `w:sectPr`, reported under the `w:` prefix whatever prefix the fragment
+    /// used) or `<?xml` for a leading XML declaration; nil when the content
+    /// is acceptable. Throws `WordError.parseError` when a fragment does not
+    /// parse in the document's namespace context.
+    ///
+    /// Only content that is written as it stands is a fragment (the same
+    /// condition as in `replaceContentControlContent`). It is parsed as the content of a synthetic element, so the parser sees it the
+    /// way it will sit in `document.xml`: elements are matched by namespace
+    /// URI and local name, and comments, CDATA, text and attribute values are
+    /// never mistaken for markup. A fragment cannot step out of that element:
+    /// closing it early leaves either a second root element or an unmatched
+    /// end tag, and both fail the parse.
+    ///
+    /// Any other content is text the writer escapes. It cannot change the
+    /// structure of `document.xml` and is not parsed; it keeps the literal
+    /// check it always had (`literalStructuralName`). One shape of it is still
+    /// refused with `parseError`: content that starts with an end tag.
+    private static func disallowedElement(in xml: String, rootAttributes: [String: String]) throws -> String? {
         let trimmed = xml.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("<?xml") {
             return "<?xml"
         }
-        // Each entry: (literal prefix to detect, name reported in the error).
-        // Element names in errors are without leading "<" so callers can match
-        // by element local name (e.g., "w:sdt" matches the SDT spec wording).
+        guard isWrittenAsXML(xml) else {
+            if let name = literalStructuralName(in: xml) {
+                return name
+            }
+            // Content that opens with an end tag can only be a fragment cut in
+            // the wrong place (the issue's own example, `</w:p><w:p>`). The
+            // writer would escape it into visible text, which no caller means,
+            // so it is refused like any other unbalanced fragment.
+            if trimmed.hasPrefix("</") {
+                throw WordError.parseError(
+                    "content XML could not be parsed as a well-formed fragment "
+                    + "(unbalanced tags or other malformed markup): the content starts with an end tag")
+            }
+            return nil
+        }
+        let wrapped = contentFragmentContextOpenTag(rootAttributes) + xml + "</w:document>"
+        let scanner = ContentFragmentScanner()
+        let parser = XMLParser(data: Data(wrapped.utf8))
+        parser.shouldProcessNamespaces = true
+        parser.shouldReportNamespacePrefixes = true
+        parser.shouldResolveExternalEntities = false
+        parser.delegate = scanner
+        let parsed = parser.parse()
+
+        if let problem = scanner.nameProblem {
+            throw WordError.parseError("content XML could not be parsed: \(problem)")
+        }
+        // `parse()` alone is not the verdict: swift-corelibs-foundation returns
+        // true for a tag mismatch and only reports the error to the delegate.
+        if !parsed || scanner.parserError != nil || scanner.sawSecondRoot {
+            let detail = (scanner.parserError ?? parser.parserError)
+                .map { ZipHelper.displayName(String(describing: $0)) } ?? "unknown parser error"
+            throw WordError.parseError(
+                "content XML could not be parsed as a well-formed fragment "
+                + "(unbalanced tags or other malformed markup): \(detail)")
+        }
+        return scanner.structuralElement
+    }
+
+    /// The check 3.22.0 applied to every content string, kept for content the
+    /// writer emits as text: the first of `w:sdt`, `w:body`, `w:sectPr` (in
+    /// that order) whose literal `<w:…` spelling occurs anywhere in the text.
+    private static func literalStructuralName(in text: String) -> String? {
         let banned: [(detect: String, name: String)] = [
             ("<w:sdt", "w:sdt"),
             ("<w:body", "w:body"),
             ("<w:sectPr", "w:sectPr"),
         ]
-        for entry in banned where xml.contains(entry.detect) {
+        for entry in banned where text.contains(entry.detect) {
             return entry.name
         }
         return nil
+    }
+
+    /// Open tag of the element a replacement fragment is parsed inside: the
+    /// `<w:document>` open tag the full writer emits for this document
+    /// (`DocxWriter.renderDocumentRootOpenTag`), reduced to its namespace
+    /// declarations. So the context binds every `xmlns` / `xmlns:*` of the
+    /// document root plus what the writer adds whatever the document holds:
+    /// `w` and `r` when the root does not declare them, and the whole
+    /// `DocxWriter.wordCanonicalRootOpenTag` for a document built in code (no
+    /// captured root attributes). `xmlns:w14`, which the writer adds only for
+    /// documents whose paragraphs carry a `w14:paraId`, is not assumed. Names
+    /// the writer would refuse are left out (the writer reports them when the
+    /// document is written).
+    private static func contentFragmentContextOpenTag(_ rootAttributes: [String: String]) -> String {
+        var declarations = rootAttributes.filter { name, _ in
+            (name == "xmlns" || name.hasPrefix("xmlns:"))
+                && (try? DocxReader.validateAttrName(name, context: "document root")) != nil
+        }
+        if !rootAttributes.isEmpty, declarations["xmlns:w"] == nil {
+            // The writer's own default for `w`. Also keeps the dictionary
+            // non-empty, which is what makes the writer render a tag from it
+            // (an empty one means "built in code").
+            declarations["xmlns:w"] = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        }
+        return (try? DocxWriter.renderDocumentRootOpenTag(declarations)) ?? DocxWriter.wordCanonicalRootOpenTag
     }
 
     private static func escapeContentControlText(_ s: String) -> String {
@@ -6252,17 +6461,130 @@ extension WordDocument {
     /// 從一段包含 SDT 的 rawXML 中抽出所有 `<w:id w:val="N"/>` 的最大值。
     /// 因為 rawXML 以 `<w:sdt>` 為界，所有 `<w:id w:val=>` 都屬於 SDT 家族
     /// （Bookmark / Comment 使用不同屬性形式，不會誤判）。
-    private static func extractMaxSdtId(from xml: String) -> Int {
-        var maxId = 0
+    private static func collectSdtIds(fromRawXML xml: String, into ids: inout [Int]) {
         let pattern = #"<w:id w:val=\"(\d+)\"\s*/>"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return 0 }
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return }
         let range = NSRange(xml.startIndex..., in: xml)
+        var found: [Int] = []
         regex.enumerateMatches(in: xml, range: range) { match, _, _ in
             guard let match = match,
                   let valueRange = Range(match.range(at: 1), in: xml),
                   let value = Int(xml[valueRange]) else { return }
-            maxId = max(maxId, value)
+            found.append(value)
         }
-        return maxId
+        ids.append(contentsOf: found)
+    }
+}
+
+/// SAX delegate behind `WordDocument.replaceContentControlContent`'s fragment
+/// check (PsychQuant/ooxml-swift#254). Namespace processing is on and prefix
+/// mappings are reported, so it sees each element's namespace URI and local
+/// name and keeps the in-scope prefix table itself. Nothing aborts the parse:
+/// the whole fragment has to be well-formed before a structural element is
+/// reported.
+private final class ContentFragmentScanner: NSObject, XMLParserDelegate {
+    private static let structuralLocalNames: Set<String> = ["sdt", "body", "sectPr"]
+
+    /// First structural element in document order, as `w:<local name>`: one
+    /// of the three local names, in a WordprocessingML namespace or written
+    /// with the literal prefix `w`.
+    private(set) var structuralElement: String?
+    /// First element or attribute name that cannot be resolved: a prefix no
+    /// declaration in scope binds, or a name that is not a qualified name.
+    /// libxml2 only records an unbound prefix and `XMLParser.parse()` can
+    /// still succeed, while the reader treats it as fatal, so it is judged
+    /// here.
+    private(set) var nameProblem: String?
+    /// First error the parser reported once the synthetic outer element had
+    /// opened. One reported before that is about the document root's own
+    /// declarations, not about the fragment.
+    private(set) var parserError: Error?
+    /// An element opened after the synthetic outer element had closed.
+    private(set) var sawSecondRoot = false
+
+    private var scopes: [String: [String]] = [:]
+    private var depth = 0
+    private var rootOpened = false
+    private var rootClosed = false
+
+    func parser(_ parser: XMLParser, didStartMappingPrefix prefix: String, toURI namespaceURI: String) {
+        scopes[prefix, default: []].append(namespaceURI)
+    }
+
+    func parser(_ parser: XMLParser, didEndMappingPrefix prefix: String) {
+        _ = scopes[prefix]?.popLast()
+    }
+
+    func parser(_ parser: XMLParser, parseErrorOccurred parseError: Error) {
+        if rootOpened, parserError == nil { parserError = parseError }
+    }
+
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+                qualifiedName: String?, attributes: [String: String]) {
+        if depth == 0, rootClosed { sawSecondRoot = true }
+        depth += 1
+        guard rootOpened else {
+            rootOpened = true                           // the synthetic outer element itself
+            return
+        }
+
+        let qualified = qualifiedName ?? elementName
+        if nameProblem == nil {
+            nameProblem = problem(in: qualified, isAttribute: false)
+        }
+        if nameProblem == nil {
+            // Sorted so the same fragment always reports the same attribute.
+            nameProblem = attributes.keys.sorted().lazy
+                .compactMap { self.problem(in: $0, isAttribute: true) }.first
+        }
+
+        guard structuralElement == nil else { return }
+        // Namespace processing on: `elementName` is the local name.
+        let local = Self.split(elementName).local
+        guard Self.structuralLocalNames.contains(local) else { return }
+        // The URI the parser reports, and the one the in-scope declarations
+        // give the element's prefix (no prefix: the default namespace).
+        let prefix = Self.split(qualified).prefix
+        let candidates = [namespaceURI, scopes[prefix ?? ""]?.last]
+        // Structural by namespace, or by the literal `w:` prefix whatever it
+        // is bound to: the reader of this package dispatches on the local
+        // name alone, so `<w:sdt xmlns:w="urn:other">` written into
+        // `<w:sdtContent>` is a nested content control on the next read.
+        if prefix == "w"
+            || candidates.contains(where: { $0.map(PackageInspector.wordprocessingNamespaces.contains) ?? false }) {
+            structuralElement = "w:\(local)"
+        }
+    }
+
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName: String?) {
+        depth -= 1
+        if depth == 0 { rootClosed = true }
+    }
+
+    private static func split(_ name: String) -> (prefix: String?, local: String) {
+        guard let colon = name.firstIndex(of: ":") else { return (nil, name) }
+        return (String(name[..<colon]), String(name[name.index(after: colon)...]))
+    }
+
+    /// What is wrong with an element or attribute name, if anything. An
+    /// unprefixed name is never a problem (an unprefixed attribute has no
+    /// namespace; an unprefixed element takes the default one, if any).
+    private func problem(in name: String, isAttribute: Bool) -> String? {
+        let (prefix, local) = Self.split(name)
+        guard let prefix else { return nil }
+        if prefix.isEmpty || local.isEmpty || local.contains(":") {
+            return "\(isAttribute ? "attribute" : "element") name '\(ZipHelper.displayName(name))' is not a valid qualified name"
+        }
+        // `xml:` is bound implicitly and never reported as a mapping. `xmlns:`
+        // declarations arrive as mapping events, not as attributes, when
+        // namespace processing is on.
+        if prefix == "xml" || (isAttribute && prefix == "xmlns") { return nil }
+        return scopes[prefix]?.last == nil ? Self.undeclared(prefix, in: name) : nil
+    }
+
+    private static func undeclared(_ prefix: String, in name: String) -> String {
+        let shownPrefix = ZipHelper.displayName(prefix)
+        return "namespace prefix '\(shownPrefix)' (used by '\(ZipHelper.displayName(name))') is declared neither "
+            + "on the document root nor in the fragment; declare it in the fragment itself (xmlns:\(shownPrefix)=\"…\")"
     }
 }

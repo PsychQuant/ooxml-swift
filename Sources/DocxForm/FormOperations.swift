@@ -242,12 +242,13 @@ enum FormOperations {
     /// Sizes contributed by the designated fields: one for each own run with
     /// text, or the paragraph mark's for a field without any. Where no `w:sz`
     /// is written the styles decide (macdoc#374); without a readable styles
-    /// part that run contributes nothing, and the field counts as unknown.
+    /// part that run contributes nothing.
     static func collectFieldSizes(_ ids: [String], styles: StyleSizes?,
-                                  in index: XMLTagIndex) throws -> (sizes: [Int], sources: FieldSizeSources) {
+                                  in index: XMLTagIndex) throws -> (sizes: [Int], evidence: FieldSizeEvidence) {
         var sizes: [Int] = []
-        var (written, inherited, unknown) = (0, 0, 0)
+        var (explicit, inherited, unknown) = (0, 0, 0)
         for id in ids {
+            let before = sizes.count
             let p = try locate(id, in: index)
             let pPr = ownPPr(of: p, in: index)
             func style(_ name: String, of properties: Int?) -> String? {
@@ -264,9 +265,14 @@ enum FormOperations {
                 size ?? styles?.size(character: style("w:rStyle", of: rPr), paragraph: style("w:pStyle", of: pPr),
                                      table: style("w:tblStyle", of: table))
             }
-            if !own.contains(nil) { written += 1 } else if styles != nil { inherited += 1 } else { unknown += 1 }
+            if own.contains(where: { $0 != nil }) { explicit += 1 }
+            if own.contains(nil) {
+                if sizes.count - before == own.count { inherited += 1 } else { unknown += 1 }
+            }
         }
-        return (sizes, FieldSizeSources(written: written, inherited: inherited, unknown: unknown))
+        return (sizes, FieldSizeEvidence(totalFields: ids.count, fieldsWithExplicitSize: explicit,
+                                         fieldsWithInheritedSize: inherited, fieldsWithUnknownSize: unknown,
+                                         sampleCount: sizes.count))
     }
 
     /// Most common value, ties to the larger value; nil when empty.

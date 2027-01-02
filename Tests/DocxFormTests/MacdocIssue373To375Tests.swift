@@ -98,12 +98,14 @@ final class MacdocIssue373To375Tests: XCTestCase {
         }
         let derived = try result(fields, ids: ids, styles: styles(docDefaults24))
         XCTAssertEqual(derived.fieldSize, FieldSize(halfPoints: 24))
-        XCTAssertEqual(derived.fieldSizeSources, FieldSizeSources(written: 1, inherited: 9, unknown: 0))
+        XCTAssertEqual(derived.fieldSizeEvidence, FieldSizeEvidence(
+            totalFields: 10, fieldsWithExplicitSize: 1, fieldsWithInheritedSize: 9, fieldsWithUnknownSize: 0, sampleCount: 10))
         // Without the styles part the one field decides, and the result says so.
         for unreadable in [nil, Array("<w:styles".utf8)] {
             let derived = try result(fields, ids: ids, styles: unreadable)
             XCTAssertEqual(derived.fieldSize, FieldSize(halfPoints: 28))
-            XCTAssertEqual(derived.fieldSizeSources, FieldSizeSources(written: 1, inherited: 0, unknown: 9))
+            XCTAssertEqual(derived.fieldSizeEvidence, FieldSizeEvidence(
+                totalFields: 10, fieldsWithExplicitSize: 1, fieldsWithInheritedSize: 0, fieldsWithUnknownSize: 9, sampleCount: 1))
         }
     }
 
@@ -138,34 +140,10 @@ final class MacdocIssue373To375Tests: XCTestCase {
         XCTAssertEqual(try size("Zero", nil, styles: normal), 22)
     }
 
-    func testAGivenSizeHasNoSources() throws {
+    func testAGivenSizeHasNoEvidence() throws {
         let given = try FormPlan(fields: ["00000001"], fieldSize: FieldSize(halfPoints: 22)).apply(
             toDocumentXML: TestXML.document(TestXML.table([TestXML.cell(TestXML.paragraph("00000001"))]) + TestXML.bodySection))
-        XCTAssertNil(given.fieldSizeSources)
+        XCTAssertNil(given.fieldSizeEvidence)
         XCTAssertFalse(given.fieldSizeWasDerived)
-    }
-
-    // MARK: - Tidied cells (macdoc#375)
-
-    func testTheCellsThatWereTidiedAreListedOnce() throws {
-        func cell(_ id: String, _ text: String) -> String { TestXML.cell(TestXML.paragraph(id, TestXML.run(text))) }
-        let two = TestXML.cell(TestXML.paragraph("00000004", TestXML.run("a")) + TestXML.table([cell("00000009", "nested")])
-            + TestXML.paragraph("00000005", TestXML.run("b")))
-        let table = "<w:tbl><w:tblPr/><w:tblGrid/><w:tr>" + cell("00000001", "Name") + cell("00000002", "Ann") + "</w:tr><w:tr>"
-            + cell("00000003", "Age") + two + "</w:tr></w:tbl>"
-        let plan = FormPlan(fieldSize: FieldSize(halfPoints: 24),
-                            tableDefaults: [try .parse("00000001=col:2"), try .parse("00000001=row:2")])
-        let result = try plan.apply(toDocumentXML: TestXML.document(TestXML.table([cell("00000008", "first")]) + table + TestXML.bodySection))
-        XCTAssertEqual(result.tidiedCells.map(\.position.description), ["t2:r1c2", "t2:r2c2", "t2:r2c1"])
-        XCTAssertEqual(result.tidiedCells.map(\.text), ["Ann", "a\nb", "Age"])
-        XCTAssertEqual(result.tableDefaultsReports.map(\.fillCells), [2, 2])
-
-        // A cell that was skipped is not among them.
-        let skipping = "<w:tbl><w:tblPr/><w:tblGrid/><w:tr>" + cell("00000001", "Name")
-            + TestXML.cell(TestXML.paragraph(nil)) + "</w:tr></w:tbl>"
-        let skipped = try FormPlan(fieldSize: FieldSize(halfPoints: 24), tableDefaults: [try .parse("00000001=row:1")])
-            .apply(toDocumentXML: TestXML.document(skipping + TestXML.bodySection))
-        XCTAssertEqual(skipped.tableDefaultsReports.map(\.skippedCells), [["r1c2"]])
-        XCTAssertEqual(skipped.tidiedCells.map(\.text), ["Name"])
     }
 }

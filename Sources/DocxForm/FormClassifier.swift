@@ -46,6 +46,15 @@ public enum CellPosition: Equatable, CustomStringConvertible {
     }
 }
 
+/// Classification and the number of paragraphs omitted before the caller
+/// checks id syntax (macdoc#373). Empty or malformed id *strings* still
+/// appear in paragraphs, as they do in classify.
+public struct ClassificationReport: Equatable {
+    public let paragraphs: [ClassifiedParagraph]
+    /// Paragraphs for which the tag index could not read a w14:paraId.
+    public let missingParaIdCount: Int
+}
+
 public enum FormClassifier {
     /// Exactly these five scalars count as box glyphs: □ ■ ☐ ☑ ☒.
     public static let boxGlyphs: Set<Unicode.Scalar> = ["\u{25A1}", "\u{25A0}", "\u{2610}", "\u{2611}", "\u{2612}"]
@@ -97,18 +106,26 @@ public enum FormClassifier {
     /// `withCells` adds each cell paragraph's grid position (macdoc#250).
     public static func classify(documentXML: [UInt8], numberingXML: [UInt8]?,
                                 withCells: Bool = false) throws -> [ClassifiedParagraph] {
+        try classificationReport(documentXML: documentXML, numberingXML: numberingXML,
+                                 withCells: withCells).paragraphs
+    }
+
+    /// Counts unaddressed paragraphs during the same pass as classification.
+    public static func classificationReport(documentXML: [UInt8], numberingXML: [UInt8]?,
+                                            withCells: Bool = false) throws -> ClassificationReport {
         let index = try XMLTagIndex(documentXML)
         let numbering = numberingLevels(numberingXML)
         var positions = CellPositions(index: index)
         var out: [ClassifiedParagraph] = []
+        var missing = 0
         for p in index.elements(named: "w:p") {
-            guard let id = index.attribute("w14:paraId", of: p) else { continue }
+            guard let id = index.attribute("w14:paraId", of: p) else { missing += 1; continue }
             out.append(ClassifiedParagraph(paraId: id,
                                            kind: kind(of: p, in: index, numbering: numbering),
                                            text: ownText(of: p, in: index),
                                            cell: withCells ? positions.position(of: p) : nil))
         }
-        return out
+        return ClassificationReport(paragraphs: out, missingParaIdCount: missing)
     }
 
     /// Kind of each requested paragraph id that is carried by exactly one `w:p`.

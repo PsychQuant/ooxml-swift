@@ -1177,9 +1177,11 @@ public enum ScriptImporter {
                             reason: "slot `\(line)` is a list; only a `\(SlotForm.raw(.list).spelling)` directive can place it")
                     }
                     if let problem = SlotValue.problem(in: value) {
+                        // The script does not say whether this is the document's own text.
                         throw TranscodeError.unsupportedSyntax(
                             line: lineNo, column: column,
-                            reason: "slot `\(line)`: \(problem)")
+                            reason: "slot `\(line)`: \(problem). If the value was not changed, "
+                                + "export the script from the original document again")
                     }
                     paragraph!.parts.append(.text(value))
                     paragraph!.slotReferences.append(

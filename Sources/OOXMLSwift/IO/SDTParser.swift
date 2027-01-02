@@ -81,7 +81,7 @@ internal enum SDTParser {
                     childPosition += 1
                     pieces.append("")
                 } else {
-                    let xml = childEl.xmlString
+                    let xml = childEl.xmlString(options: .nodeCompactEmptyElement)
                     contentXML += xml
                     pieces[pieces.count - 1] += xml
                 }

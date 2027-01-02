@@ -74,23 +74,22 @@ public struct CleanupSkip: Equatable {
     }
 }
 
-/// Where the sizes behind a derived field size came from, in fields (macdoc#374).
-public struct FieldSizeSources: Equatable {
-    /// Every run of the field with text carries its own `w:sz`.
-    public let written: Int
-    /// At least one takes its size from a style or the document defaults,
-    /// which counted.
-    public let inherited: Int
-    /// At least one has no `w:sz` and did not count, because there was no
-    /// readable `word/styles.xml`. The derived size may be that of a few
-    /// fields only.
-    public let unknown: Int
-
-    public init(written: Int, inherited: Int, unknown: Int) {
-        self.written = written
-        self.inherited = inherited
-        self.unknown = unknown
-    }
+/// Coverage of automatic field-size selection in the original document
+/// (macdoc#374). A field is one distinct paragraph after table expansion.
+public struct FieldSizeEvidence: Equatable {
+    public let totalFields: Int
+    /// Fields contributing at least one explicit size to the mode.
+    public let fieldsWithExplicitSize: Int
+    /// Fields where at least one size came from a style or the document
+    /// defaults, and every size is known.
+    public let fieldsWithInheritedSize: Int
+    /// Fields where at least one run has no size that could be found, which
+    /// did not count: there was no readable `word/styles.xml`, or it names
+    /// none. The derived size may be that of a few fields only.
+    public let fieldsWithUnknownSize: Int
+    /// Number of votes, including multiple sized text runs in a single field.
+    /// A field without text can contribute its paragraph mark instead.
+    public let sampleCount: Int
 }
 
 public struct FormResult {
@@ -98,9 +97,9 @@ public struct FormResult {
     /// The size applied to `--field` paragraphs, when any were named.
     public let fieldSize: FieldSize?
     /// True when the size was derived from the fields rather than given.
-    public let fieldSizeWasDerived: Bool
-    /// What the derived size was derived from; nil when it was given.
-    public let fieldSizeSources: FieldSizeSources?
+    public var fieldSizeWasDerived: Bool { fieldSizeEvidence != nil }
+    /// Nil for a caller-specified size or a plan with no fields.
+    public let fieldSizeEvidence: FieldSizeEvidence?
     /// Runs holding a box glyph that were left alone because they carry other content.
     public let skippedCheckboxRuns: Int
     /// Fields whose cell cleanup was skipped, in plan order.
@@ -118,10 +117,6 @@ public struct FormResult {
     public let commentsWithoutRange: [String]
     /// What each `--table-defaults` did, in plan order (macdoc#250 requirement 1).
     public let tableDefaultsReports: [TableDefaultsReport]
-    /// The cells `--table-defaults` tidied, each once, in plan order. A label
-    /// cell among them means the selection was too wide (macdoc#375). `apply`
-    /// writes no file, so this is also the preview.
-    public let tidiedCells: [TidiedCell]
 }
 
 public struct FormPlan: Equatable {
@@ -164,8 +159,16 @@ public struct FormPlan: Equatable {
 
     /// Every paragraph id the plan names, without duplicates, in plan order.
     var namedIds: [String] {
-        unique(fields + tableDefaults.map(\.anchor) + tickList + boxTicks.map(\.paragraphId)
-            + insertions.map(\.anchor) + removals + removedTables + (truncateFrom.map { [$0] } ?? []))
+        // One `+=` at a time: Swift 6.0 cannot type-check the sum.
+        var ids = fields
+        ids += tableDefaults.map(\.anchor)
+        ids += tickList
+        ids += boxTicks.map(\.paragraphId)
+        ids += insertions.map(\.anchor)
+        ids += removals
+        ids += removedTables
+        if let truncateFrom { ids.append(truncateFrom) }
+        return unique(ids)
     }
 
     /// Applies the plan to `word/document.xml`. `stylesXML` is the package's
@@ -207,23 +210,28 @@ public struct FormPlan: Equatable {
         _ = try FormOperations.checkDeletions(removals, tables: tables, truncateFrom: truncateFrom, in: editor.index)
 
         var size: FieldSize?
-        var sources: FieldSizeSources?
+        var evidence: FieldSizeEvidence?
         if !fields.isEmpty {
             if let given = fieldSize {
                 size = given
             } else {
-                let found = try FormOperations.collectFieldSizes(
+                let samples = try FormOperations.collectFieldSizes(
                     fields, styles: stylesXML.flatMap { StyleSizes(xml: $0) }, in: editor.index)
-                guard let half = FormOperations.mode(found.sizes) else { throw FormError.noFieldSize }
+                guard let half = FormOperations.mode(samples.sizes) else { throw FormError.noFieldSize }
                 size = FieldSize(halfPoints: half)
-                sources = found.sources
+                evidence = samples.evidence
             }
         }
 
         // 2. Run the operations in the fixed order. A --table-defaults anchor
         // only says which table is meant, so it is not kept from cleanup.
-        let edited = fields + ticks + boxes.map(\.paragraphId) + insertions.map(\.anchor)
-        let protected = Set(edited + removals + tables + (truncateFrom.map { [$0] } ?? []))
+        var protected = Set(fields)
+        protected.formUnion(ticks)
+        protected.formUnion(boxes.map(\.paragraphId))
+        protected.formUnion(insertions.map(\.anchor))
+        protected.formUnion(removals)
+        protected.formUnion(tables)
+        if let truncateFrom { protected.insert(truncateFrom) }
         var cleanupSkips: [CleanupSkip] = []
         if let size {
             let styles = stylesXML.flatMap { StyleNumbering(xml: $0) }
@@ -247,12 +255,11 @@ public struct FormPlan: Equatable {
 
         // 3. The result must be well-formed XML.
         try Self.checkWellFormed(editor.bytes)
-        return FormResult(documentXML: editor.bytes, fieldSize: size, fieldSizeWasDerived: sources != nil,
-                          fieldSizeSources: sources,
+        return FormResult(documentXML: editor.bytes, fieldSize: size, fieldSizeEvidence: evidence,
                           skippedCheckboxRuns: skipped, skippedCleanups: cleanupSkips,
                           addedFinalParagraph: addedFinalParagraph,
                           commentsWithoutAnchor: comments.withoutAnchor, commentsWithoutRange: comments.withoutRange,
-                          tableDefaultsReports: expansion.reports, tidiedCells: expansion.cells)
+                          tableDefaultsReports: expansion.reports)
     }
 
     /// Refuses plans whose later steps would silently undo earlier ones: a
@@ -284,8 +291,14 @@ public struct FormPlan: Equatable {
         // A paragraph another operation names inside a removed table would
         // vanish with it while the command reports success (macdoc#250).
         // A --table-defaults anchor comes first, so a conflict names the id the caller wrote.
-        let edits = fields + ticks + boxTicks.map(\.paragraphId) + insertions.map(\.anchor)
-        let others = unique(tableDefaults.map(\.anchor) + edits + removals + (truncateFrom.map { [$0] } ?? []))
+        var otherTargets = tableDefaults.map(\.anchor)
+        otherTargets += fields
+        otherTargets += ticks
+        otherTargets += boxTicks.map(\.paragraphId)
+        otherTargets += insertions.map(\.anchor)
+        otherTargets += removals
+        if let truncateFrom { otherTargets.append(truncateFrom) }
+        let others = unique(otherTargets)
         for tableId in unique(removedTables) {
             let range = index.elementRange(try FormOperations.tableToRemove(tableId, in: index))
             for id in others where range.contains(index.tags[try FormOperations.locate(id, in: index)].start) {

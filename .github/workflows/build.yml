@@ -1,14 +1,14 @@
 name: Build
 
-# Compiles the library and the whole test target on every push and PR.
+# Compiles the library and runs the whole test suite on every push and PR, on
+# macOS (the system the package is used on) and on Linux (#235, #289).
 # Until this existed only CodeQL ran, so a test file that no longer
 # type-checked (Issue175R3GraftTests.swift under Swift 6.4) reached main
 # unnoticed and blocked `swift test` for every branch rebased onto it.
 #
-# On macOS the tests are compiled, not run. On Linux they run as well (#235,
-# #289): the wait for a runner is much shorter there. A green run does not cover
-# everything: tests that need private fixtures (MACDOC_TEMPLATE_DIR), PDFKit or
-# a case-insensitive volume are skipped or left out.
+# A green run does not cover everything: tests that need private fixtures
+# (MACDOC_TEMPLATE_DIR) or Word are skipped, and on Linux also those that need
+# PDFKit or a case-insensitive volume.
 
 on:
   push:
@@ -18,28 +18,29 @@ on:
 permissions:
   contents: read
 
-# A new version of a pull request replaces the runs of the old one, which would
-# keep macOS runners busy. A push to main is a group of its own.
+# A new commit on a pull request ends the run of the one before it.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: build-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain
         run: swift --version
       - name: Build library and tests
         run: swift build --build-tests
+      - name: Test
+        run: swift test --skip-build
 
   test-linux:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     container:
-      image: swift:6.2-noble
+      image: swift:6.3-noble
       # Not root: some tests check that a file without permission is refused.
       options: --user 1001
     steps:
