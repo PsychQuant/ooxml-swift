@@ -5091,13 +5091,12 @@ extension WordDocument {
     /// per che-word-mcp#67 F2 (inline anchor semantics are ambiguous —
     /// "append OMML run into existing para containing this text" vs
     /// "insert new para before/after the matching para"); other anchors
-    /// throw `InsertLocationError.inlineModeRequiresParagraphIndex` (post-#91;
-    /// pre-#91 abused `.invalidParagraphIndex(-1)` as a sentinel which lied
-    /// about the failure shape).
+    /// throw `InsertLocationError.inlineModeRequiresParagraphIndexForAnchor`,
+    /// which names the anchor kind that was passed (#23).
     ///
     /// - Throws: `InsertLocationError` on anchor resolution failure;
-    ///   `InsertLocationError.inlineModeRequiresParagraphIndex` for inline-mode
-    ///   non-`paragraphIndex` anchors;
+    ///   `InsertLocationError.inlineModeRequiresParagraphIndexForAnchor` for
+    ///   inline-mode non-`paragraphIndex` anchors;
     ///   `InsertLocationError.invalidParagraphIndex(idx)` for inline-mode
     ///   `.paragraphIndex(idx)` with out-of-range `idx` (post-#91; pre-#91 this
     ///   silently no-op'd via the deprecated `Int?` overload).
@@ -5108,35 +5107,16 @@ extension WordDocument {
     ) throws {
         if !displayMode {
             // che-word-mcp#67 F2: inline equation rejects non-paragraphIndex
-            // anchors. che-word-mcp#91 Defect 2: explicit bounds-check before
-            // delegating to legacy `Int?` overload, which silently no-ops on
-            // out-of-range index (asymmetric vs display mode's throw).
-            //
-            // che-word-mcp#91 verify F1 (convergent finding from Codex P1 +
-            // Devil's Advocate DA-1): bounds-check MUST count only top-level
-            // `.paragraph` body children, NOT `getParagraphs().count` which
-            // recurses into block-level `.contentControl` (Document.swift:222).
-            // The legacy `Int?` overload's loop at line 4044 below ONLY
-            // enumerates direct top-level paragraphs (no SDT descent), so a
-            // narrower count is what the delegate can actually reach.
-            // Pre-corrective bug: doc shape `[.contentControl(_, [.paragraph])]`
-            // has `getParagraphs().count == 1`, so `.paragraphIndex(0)` passed
-            // the guard but the delegate found zero matches and silently
-            // no-op'd — exactly the failure class Defect 2 was meant to fix.
-            if case .paragraphIndex(let idx) = location {
-                let topLevelParagraphCount = body.children.reduce(0) { count, child in
-                    if case .paragraph = child { return count + 1 }
-                    return count
-                }
-                guard idx >= 0, idx < topLevelParagraphCount else {
-                    throw InsertLocationError.invalidParagraphIndex(idx)
-                }
-                insertEquation(at: idx, latex: latex, displayMode: false)
-                return
+            // anchors. An index that reaches no direct body paragraph throws
+            // (che-word-mcp#91): paragraphs inside a block-level content
+            // control are not counted.
+            guard case .paragraphIndex(let idx) = location else {
+                throw InsertLocationError.inlineModeRequiresParagraphIndexForAnchor(location.anchorKindName)
             }
-            // che-word-mcp#91 Defect 1: dedicated error case (was
-            // `.invalidParagraphIndex(-1)` sentinel pre-fix).
-            throw InsertLocationError.inlineModeRequiresParagraphIndex
+            guard appendInlineEquation(latex: latex, toTopLevelParagraph: idx) else {
+                throw InsertLocationError.invalidParagraphIndex(idx)
+            }
+            return
         }
 
         // Display mode: build the equation paragraph then route through
@@ -5166,19 +5146,23 @@ extension WordDocument {
     ///
     /// **Deprecated in v0.21.5** — use the `InsertLocation` overload above
     /// for anchor-aware insertion. This Int?-only signature will be removed
-    /// in ooxml-swift 1.0 (alongside other 1.0 deprecations: `MathEquation`
-    /// flat-string OMML emit, `Hyperlink.text` setter, `Paragraph.commentIds`
-    /// field).
-    @available(*, deprecated, message: "Use insertEquation(at: InsertLocation, latex:, displayMode:) for anchor-aware insertion. Will be removed in ooxml-swift 1.0.")
+    /// in a future major version (alongside the other deprecations:
+    /// `MathEquation` flat-string OMML emit, `Hyperlink.text` setter,
+    /// `Paragraph.commentIds`).
+    ///
+    /// It cannot throw, so in inline mode an index that reaches no direct body
+    /// paragraph (out of range, or only inside a content control) leaves the
+    /// document as it is (#22). The `InsertLocation` overload throws
+    /// `InsertLocationError.invalidParagraphIndex` for the same input.
+    @available(*, deprecated, message: "Use insertEquation(at: InsertLocation, latex:, displayMode:) for anchor-aware insertion. WARNING: in inline mode this overload does nothing, without an error, when the index is out of range or the paragraph is inside a content control; the new overload throws. Will be removed in a future major version.")
     public mutating func insertEquation(
         at paragraphIndex: Int? = nil,
         latex: String,
         displayMode: Bool = false
     ) {
-        let equation = MathEquation(latex: latex, displayMode: displayMode)
-
         if displayMode {
             // 獨立區塊公式，建立新段落
+            let equation = MathEquation(latex: latex, displayMode: true)
             var para = Paragraph()
             var run = Run(text: "")
             run.properties.rawXML = equation.toXML()
@@ -5192,25 +5176,38 @@ extension WordDocument {
             }
         } else {
             // 行內公式，加入到現有段落
-            if let idx = paragraphIndex, idx >= 0 && idx < getParagraphs().count {
-                var childIndex = 0
-                for (i, child) in body.children.enumerated() {
-                    if case .paragraph = child {
-                        if childIndex == idx {
-                            var run = Run(text: "")
-                            run.properties.rawXML = equation.toXML()
-                            if case .paragraph(var para) = body.children[i] {
-                                para.runs.append(run)
-                                body.children[i] = .paragraph(para)
-                            }
-                            markTypedDirty("word/document.xml")
-                            return
-                        }
-                        childIndex += 1
-                    }
-                }
+            if let idx = paragraphIndex {
+                _ = appendInlineEquation(latex: latex, toTopLevelParagraph: idx)
             }
         }
+    }
+
+    /// Append an inline equation to the Nth `.paragraph` that is a direct
+    /// child of the body, in one walk (#21). Returns `false`, with the
+    /// document unchanged, when there is no such paragraph.
+    private mutating func appendInlineEquation(
+        latex: String,
+        toTopLevelParagraph paragraphIndex: Int
+    ) -> Bool {
+        guard paragraphIndex >= 0 else { return false }
+        var remaining = paragraphIndex
+        for i in body.children.indices {
+            guard case .paragraph(var para) = body.children[i] else { continue }
+            guard remaining == 0 else {
+                remaining -= 1
+                continue
+            }
+            let omml = MathEquation(latex: latex, displayMode: false).toXML()
+            var run = Run(text: "")
+            run.properties.rawXML = omml
+            // Same as display mode: the read side looks at `run.rawXML`.
+            run.rawXML = omml
+            para.runs.append(run)
+            body.children[i] = .paragraph(para)
+            markTypedDirty("word/document.xml")
+            return true
+        }
+        return false
     }
 
     // MARK: - Advanced Paragraph Formatting

@@ -227,6 +227,7 @@ final class InsertLocationTests: XCTestCase {
             (.tableCellOutOfRange(tableIndex: 2, row: 4, col: 6), ["table 2", "row 4", "col 6"]),
             (.textNotFound(searchText: "needle", instance: 2), ["instance 2", "needle"]),
             (.inlineModeRequiresParagraphIndex, ["inline equation", "paragraph index"]),
+            (.inlineModeRequiresParagraphIndexForAnchor("afterText"), ["inline equation", "afterText"]),
         ]
         for (error, fragments) in cases {
             let description = (error as Error).localizedDescription

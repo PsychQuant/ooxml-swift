@@ -22,6 +22,18 @@ public enum InsertLocation: Equatable {
     case intoTableCell(tableIndex: Int, row: Int, col: Int)
     case afterText(String, instance: Int, options: AnchorLookupOptions = .exact)
     case beforeText(String, instance: Int, options: AnchorLookupOptions = .exact)
+
+    /// The case's name without its payload, for error messages (#23).
+    internal var anchorKindName: String {
+        switch self {
+        case .paragraphIndex: return "paragraphIndex"
+        case .afterImageId: return "afterImageId"
+        case .afterTableIndex: return "afterTableIndex"
+        case .intoTableCell: return "intoTableCell"
+        case .afterText: return "afterText"
+        case .beforeText: return "beforeText"
+        }
+    }
 }
 
 /// Options for text-anchor lookup used by `findBodyChildContainingText` and
@@ -159,8 +171,12 @@ public enum InsertLocationError: Error, Equatable {
     /// abused `.invalidParagraphIndex(-1)` as a sentinel — structurally lying
     /// because that case is documented for "out-of-range index", not "wrong
     /// anchor kind". This dedicated case lets callers distinguish the two
-    /// failures cleanly.
+    /// failures cleanly. No longer thrown since #23; kept so existing code
+    /// that names it still compiles.
     case inlineModeRequiresParagraphIndex
+    /// The inline-mode rejection above, with the kind of anchor that was
+    /// passed: the `InsertLocation` case name, e.g. `"afterText"` (#23).
+    case inlineModeRequiresParagraphIndexForAnchor(String)
 }
 
 extension InsertLocationError: LocalizedError {
@@ -178,6 +194,8 @@ extension InsertLocationError: LocalizedError {
             return "Could not find instance \(instance) of text '\(searchText)' in the document"
         case .inlineModeRequiresParagraphIndex:
             return "An inline equation can only be placed by paragraph index; use a paragraph index or a display equation"
+        case .inlineModeRequiresParagraphIndexForAnchor(let anchorKind):
+            return "An inline equation can only be placed by paragraph index, not by \(anchorKind); use a paragraph index or a display equation"
         }
     }
 }

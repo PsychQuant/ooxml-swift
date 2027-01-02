@@ -69,6 +69,10 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Changed
 
+- **行內公式的插入**（#21、#22、#23）
+  - **行為改變**：`insertEquation(at: InsertLocation, …, displayMode: false)` 收到段落索引以外的定位時，改丟 `InsertLocationError.inlineModeRequiresParagraphIndexForAnchor(_:)`，帶著定位的種類（例如 `afterText`）。舊的 `inlineModeRequiresParagraphIndex` 保留但不再丟出。這是新的 case，對這個 enum 寫窮舉 `switch` 的呼叫端要補上。
+  - 找段落與插入合併成一次走訪，不再經過已棄用的 `Int?` 版本。剛插入的行內公式不必存檔再讀，文字定位就找得到，和獨立公式一樣。
+  - 已棄用的 `Int?` 版本不能丟錯誤；它的棄用訊息現在寫明：行內模式下，索引超出範圍或段落在內容控制項裡時什麼都不做。
 - **套件自己不再用已棄用的 `Paragraph.commentIds`**（#18）— 儲存的位置改為內部屬性，`commentIds` 成為讀寫它的計算屬性。公開 API、寫出的內容與 `==` 都不變，只是編譯這個套件時不再出現它的棄用警告。
 - **DocxForm：自動推得的字級把繼承字級的欄位也算進去**（PsychQuant/macdoc#374）— 以前只算自己寫了 `w:sz` 的 run，所以十欄裡只有一欄寫了 14 pt 時，十欄都變成 14 pt。
   - `FormPlan.apply` 有給 `stylesXML` 時，沒寫字級的 run 依字元樣式、段落樣式、表格樣式、文件預設的順序取得實際字級；都沒有時是 10 pt。表格樣式只看整張表的字級，不看個別列或欄的條件格式。
