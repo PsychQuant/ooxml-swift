@@ -1,0 +1,38 @@
+name: Mac tests of #291 (temporary)
+
+# Not meant for main. The branch is deleted once the results have been read.
+# The run of 2026-12-30 stopped early on this merge and its log was not kept;
+# this one runs the same merge again and prints where a run stops.
+
+on:
+  push:
+    branches: [claude/pr291-mac-check-0102]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        attempt: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the tests
+        run: |
+          git fetch -q --depth 1 origin 320b699995f527a7aed7530709eb9bd68634d650
+          git checkout -q --force FETCH_HEAD
+          git log -1 --format=%H
+          swift test > "$RUNNER_TEMP/test.log" 2>&1; rc=$?
+          echo "EXIT $rc"
+          grep -E "error:|Fatal|unexpected signal|Executed [0-9]+ tests" "$RUNNER_TEMP/test.log" | tail -40
+          echo "--- last lines"; tail -60 "$RUNNER_TEMP/test.log"
+          sleep 20
+          for f in ~/Library/Logs/DiagnosticReports/*.ips; do
+            [ -e "$f" ] && { echo "--- $f"; head -c 60000 "$f" | grep -nE '"(symbol|type|signal|indicator|procName)"' | head -80; }
+          done
+          exit $rc
+        shell: bash {0}
