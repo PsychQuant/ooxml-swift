@@ -14,25 +14,41 @@ permissions:
 jobs:
   tests:
     runs-on: macos-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        attempt: [1, 2]
+        mode: [asan, loop]
     steps:
       - uses: actions/checkout@v4
-      - name: Run the tests
+      - name: Look for memory errors, or repeat the suites where the run stopped
         run: |
-          git fetch -q --depth 1 origin 320b699995f527a7aed7530709eb9bd68634d650
-          git checkout -q --force FETCH_HEAD
-          git log -1 --format=%H
-          swift test > "$RUNNER_TEMP/test.log" 2>&1; rc=$?
-          echo "EXIT $rc"
-          grep -E "error:|Fatal|unexpected signal|Executed [0-9]+ tests" "$RUNNER_TEMP/test.log" | tail -40
-          echo "--- last lines"; tail -60 "$RUNNER_TEMP/test.log"
-          sleep 20
-          for f in ~/Library/Logs/DiagnosticReports/*.ips; do
-            [ -e "$f" ] && { echo "--- $f"; head -c 60000 "$f" | grep -nE '"(symbol|type|signal|indicator|procName)"' | head -80; }
+          log="$RUNNER_TEMP/test.log"; bad=0
+          report() {
+            grep -E "Fatal|unexpected signal|ERROR: AddressSanitizer|SUMMARY|error: -\[" "$log" | head -20
+            tail -40 "$log"
+            sleep 15
+            for f in ~/Library/Logs/DiagnosticReports/*.ips; do
+              [ -e "$f" ] && { echo "--- $f"; head -c 40000 "$f"; }
+            done
+          }
+          for ref in 320b699995f527a7aed7530709eb9bd68634d650 1f52355; do
+            git fetch -q origin claude/ready-prs-0102
+            [ $ref = 1f52355 ] || git fetch -q --depth 1 origin $ref
+            git checkout -q --force $ref || exit 1
+            if [ "${{ matrix.mode }}" = asan ]; then
+              swift test --sanitize=address --filter 'Issue2|InlineFragment|Issue5|Issue4|ContentControl|SDT|Revision' > "$log" 2>&1; rc=$?
+              echo "RESULT $ref asan: exit $rc"; grep -E "Executed [0-9]+ tests" "$log" | tail -1
+              [ $rc = 0 ] || { bad=1; report; }
+            else
+              swift build --build-tests > "$log" 2>&1 || { tail -20 "$log"; exit 1; }
+              ok=0
+              for i in $(seq 1 40); do
+                MallocScribble=1 MallocPreScribble=1 swift test --skip-build --filter 'Issue24|Issue25|Issue26|Issue23' > "$log" 2>&1; rc=$?
+                if [ $rc = 0 ]; then ok=$((ok + 1)); else echo "round $i: exit $rc"; bad=1; report; break; fi
+              done
+              echo "RESULT $ref loop: $ok rounds without a failure"
+            fi
           done
-          exit $rc
+          exit $bad
         shell: bash {0}
