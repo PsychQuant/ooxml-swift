@@ -1893,26 +1893,21 @@ public struct DocxReader {
                     if mark.rawChildren?.isEmpty == true { mark.rawChildren = nil }
                     paragraph.properties.markRunProperties = mark
                 }
-                markInsertion = Revision(
-                    id: markId, type: .insertion,
-                    author: markIns.attribute(forName: "w:author")?.stringValue ?? "Unknown",
-                    paragraphIndex: 0, originalText: nil, newText: nil,
-                    date: markIns.attribute(forName: "w:date")?.stringValue
-                        .flatMap { isoFormatter.date(from: $0) } ?? Date())
+                markInsertion = Self.revision(readFrom: markIns, id: markId, .insertion)
             }
 
             // Part B: detect <w:pPrChange> inside <w:pPr> for paragraph property change tracking
             if let pPrChange = pPr.elements(forName: "w:pPrChange").first {
                 let revId = Self.claimRevisionId(
                     Int(pPrChange.attribute(forName: "w:id")?.stringValue ?? "0") ?? 0, .paragraphChange)
-                let author = pPrChange.attribute(forName: "w:author")?.stringValue ?? "Unknown"
-                let date = pPrChange.attribute(forName: "w:date")?.stringValue
-                    .flatMap { isoFormatter.date(from: $0) } ?? Date()
-                let description = Self.summarizeParagraphPropertiesXML(pPrChange.elements(forName: "w:pPr").first)
-                var rev = Revision(id: revId, type: .paragraphChange, author: author,
-                                   paragraphIndex: 0, date: date)
-                rev.previousFormatDescription = description
+                let prior = pPrChange.elements(forName: "w:pPr").first
+                var rev = Self.revision(readFrom: pPrChange, id: revId, .paragraphChange)
+                rev.previousFormatDescription = Self.summarizeParagraphPropertiesXML(prior)
                 paragraph.revisions.append(rev)
+                // PsychQuant/che-word-mcp#284: the writer writes the change back
+                // from these two.
+                paragraph.paragraphFormatChangeRevisionId = revId
+                paragraph.previousProperties = prior.map { parseParagraphProperties(from: $0) } ?? ParagraphProperties()
             }
         }
 
@@ -1978,18 +1973,11 @@ public struct DocxReader {
                 // hyperlinks / fldSimple / etc. correctly.
                 parsedRun.position = childPosition
                 paragraph.runs.append(parsedRun)
-                // Part B: detect <w:rPrChange> inside <w:rPr> for run formatting change tracking
-                if var rPrChangeRev = Self.detectRPrChangeRevision(in: childElement, isoFormatter: isoFormatter) {
-                    rPrChangeRev.id = Self.claimRevisionId(rPrChangeRev.id, .formatChange)
-                    paragraph.revisions.append(rPrChangeRev)
-                }
+                Self.adoptFormatChange(of: childElement, into: &paragraph)
 
             case "ins":
                 // 插入修訂：提取 w:r 並建立 Revision
                 let revId = Self.claimWrapperRevisionId(childElement, .insertion)
-                let author = childElement.attribute(forName: "w:author")?.stringValue ?? "Unknown"
-                let date = childElement.attribute(forName: "w:date")?.stringValue
-                    .flatMap { isoFormatter.date(from: $0) } ?? Date()
 
                 // v0.19.3+ (#56 round 2 P0-7): if the wrapper carries any
                 // non-`<w:r>` child (`<w:hyperlink>`, `<w:sdt>`, `<w:fldSimple>`,
@@ -2012,11 +2000,7 @@ public struct DocxReader {
                     // see the wrapper. The flag tells accept/reject to strip /
                     // unwrap the unrecognizedChildren entry rather than apply
                     // run-text replacement (which would no-op on raw XML).
-                    var rev = Revision(
-                        id: revId, type: .insertion, author: author,
-                        paragraphIndex: 0, originalText: nil,
-                        newText: nil, date: date
-                    )
+                    var rev = Self.revision(readFrom: childElement, id: revId, .insertion)
                     rev.isMixedContentWrapper = true
                     paragraph.revisions.append(rev)
                     break
@@ -2033,6 +2017,7 @@ public struct DocxReader {
                     parsedRun.position = childPosition
                     parsedRun.revisionId = revId
                     paragraph.runs.append(parsedRun)
+                    Self.adoptFormatChange(of: insRun, into: &paragraph)
                     insertedText += parsedRun.text
                 }
 
@@ -2043,18 +2028,13 @@ public struct DocxReader {
                 // `<w:fldChar>`) parsed runs with `revisionId` but produced
                 // no Revision — the sort-path grouping then fell back to a
                 // naked `<w:r>` and the wrapper silently disappeared.
-                paragraph.revisions.append(Revision(
-                    id: revId, type: .insertion, author: author,
-                    paragraphIndex: 0, originalText: nil,
-                    newText: insertedText, date: date
-                ))
+                paragraph.revisions.append(Self.revision(
+                    readFrom: childElement, id: revId, .insertion,
+                    originalText: nil, newText: insertedText))
 
             case "del":
                 // 刪除修訂：提取 w:delText 並建立 Revision
                 let revId = Self.claimWrapperRevisionId(childElement, .deletion)
-                let author = childElement.attribute(forName: "w:author")?.stringValue ?? "Unknown"
-                let date = childElement.attribute(forName: "w:date")?.stringValue
-                    .flatMap { isoFormatter.date(from: $0) } ?? Date()
 
                 if Self.hasNonRunChild(childElement) {
                     paragraph.unrecognizedChildren.append(
@@ -2063,11 +2043,7 @@ public struct DocxReader {
                     // v0.19.11+ (#59 B-CONT P0-B): see "ins" case for rationale.
                     Self.advanceWhitespaceCounter(forSkipped: childElement)
                     // v0.19.4+ (#56 R3-NEW-4): publish typed Revision (see "ins" case).
-                    var rev = Revision(
-                        id: revId, type: .deletion, author: author,
-                        paragraphIndex: 0, originalText: nil,
-                        newText: nil, date: date
-                    )
+                    var rev = Self.revision(readFrom: childElement, id: revId, .deletion)
                     rev.isMixedContentWrapper = true
                     paragraph.revisions.append(rev)
                     break
@@ -2103,20 +2079,16 @@ public struct DocxReader {
                     parsedRun.position = childPosition
                     parsedRun.revisionId = revId
                     paragraph.runs.append(parsedRun)
+                    Self.adoptFormatChange(of: delRun, into: &paragraph)
                 }
 
-                paragraph.revisions.append(Revision(
-                    id: revId, type: .deletion, author: author,
-                    paragraphIndex: 0, originalText: deletedText,
-                    newText: nil, date: date
-                ))
+                paragraph.revisions.append(Self.revision(
+                    readFrom: childElement, id: revId, .deletion,
+                    originalText: deletedText, newText: nil))
 
             case "moveFrom":
                 // 移動來源修訂（mirrors w:del）：抽取 w:r 並建立 Revision
                 let revId = Self.claimWrapperRevisionId(childElement, .moveFrom)
-                let author = childElement.attribute(forName: "w:author")?.stringValue ?? "Unknown"
-                let date = childElement.attribute(forName: "w:date")?.stringValue
-                    .flatMap { isoFormatter.date(from: $0) } ?? Date()
 
                 if Self.hasNonRunChild(childElement) {
                     paragraph.unrecognizedChildren.append(
@@ -2125,11 +2097,7 @@ public struct DocxReader {
                     // v0.19.11+ (#59 B-CONT P0-B): see "ins" case for rationale.
                     Self.advanceWhitespaceCounter(forSkipped: childElement)
                     // v0.19.4+ (#56 R3-NEW-4): publish typed Revision (see "ins" case).
-                    var rev = Revision(
-                        id: revId, type: .moveFrom, author: author,
-                        paragraphIndex: 0, originalText: nil,
-                        newText: nil, date: date
-                    )
+                    var rev = Self.revision(readFrom: childElement, id: revId, .moveFrom)
                     rev.isMixedContentWrapper = true
                     paragraph.revisions.append(rev)
                     break
@@ -2142,21 +2110,17 @@ public struct DocxReader {
                     parsedRun.position = childPosition
                     parsedRun.revisionId = revId
                     paragraph.runs.append(parsedRun)
+                    Self.adoptFormatChange(of: moveRun, into: &paragraph)
                     movedText += parsedRun.text
                 }
 
-                paragraph.revisions.append(Revision(
-                    id: revId, type: .moveFrom, author: author,
-                    paragraphIndex: 0, originalText: movedText,
-                    newText: nil, date: date
-                ))
+                paragraph.revisions.append(Self.revision(
+                    readFrom: childElement, id: revId, .moveFrom,
+                    originalText: movedText, newText: nil))
 
             case "moveTo":
                 // 移動目標修訂（mirrors w:ins）：抽取 w:r 並建立 Revision
                 let revId = Self.claimWrapperRevisionId(childElement, .moveTo)
-                let author = childElement.attribute(forName: "w:author")?.stringValue ?? "Unknown"
-                let date = childElement.attribute(forName: "w:date")?.stringValue
-                    .flatMap { isoFormatter.date(from: $0) } ?? Date()
 
                 if Self.hasNonRunChild(childElement) {
                     paragraph.unrecognizedChildren.append(
@@ -2165,11 +2129,7 @@ public struct DocxReader {
                     // v0.19.11+ (#59 B-CONT P0-B): see "ins" case for rationale.
                     Self.advanceWhitespaceCounter(forSkipped: childElement)
                     // v0.19.4+ (#56 R3-NEW-4): publish typed Revision (see "ins" case).
-                    var rev = Revision(
-                        id: revId, type: .moveTo, author: author,
-                        paragraphIndex: 0, originalText: nil,
-                        newText: nil, date: date
-                    )
+                    var rev = Self.revision(readFrom: childElement, id: revId, .moveTo)
                     rev.isMixedContentWrapper = true
                     paragraph.revisions.append(rev)
                     break
@@ -2182,14 +2142,13 @@ public struct DocxReader {
                     parsedRun.position = childPosition
                     parsedRun.revisionId = revId
                     paragraph.runs.append(parsedRun)
+                    Self.adoptFormatChange(of: moveRun, into: &paragraph)
                     movedText += parsedRun.text
                 }
 
-                paragraph.revisions.append(Revision(
-                    id: revId, type: .moveTo, author: author,
-                    paragraphIndex: 0, originalText: nil,
-                    newText: movedText, date: date
-                ))
+                paragraph.revisions.append(Self.revision(
+                    readFrom: childElement, id: revId, .moveTo,
+                    originalText: nil, newText: movedText))
 
             case "commentRangeStart":
                 if let idStr = childElement.attribute(forName: "w:id")?.stringValue,
@@ -2401,8 +2360,9 @@ public struct DocxReader {
         // Round 3: deduplicated only against an insertion with the same id,
         // and listed first so reject-all (which walks backwards) resolves the
         // paragraph's content before its mark.
-        if let markInsertion,
+        if var markInsertion,
            !paragraph.revisions.contains(where: { $0.id == markInsertion.id && $0.type == .insertion }) {
+            markInsertion.isParagraphMark = true
             paragraph.revisions.insert(markInsertion, at: 0)
         }
 
@@ -2786,26 +2746,52 @@ public struct DocxReader {
 
     // MARK: - Nested Revision Helpers (Part B of ooxml-swift#1)
 
-    /// Detect `<w:rPrChange>` inside a `<w:r>` element's `<w:rPr>` and return a `Revision`
-    /// if found. Returns `nil` if no change-tracking element is present.
-    private static func detectRPrChangeRevision(in runElement: XMLElement, isoFormatter: ISO8601DateFormatter) -> Revision? {
-        guard
-            let rPr = runElement.elements(forName: "w:rPr").first,
-            let rPrChange = rPr.elements(forName: "w:rPrChange").first
-        else { return nil }
+    /// The revision `element` records, with its attributes as read.
+    private static func revision(
+        readFrom element: XMLElement, id: Int, _ type: RevisionType,
+        originalText: String? = nil, newText: String? = nil
+    ) -> Revision {
+        let author = element.attribute(forName: "w:author")?.stringValue ?? "Unknown"
+        let date = element.attribute(forName: "w:date")?.stringValue.flatMap(revisionDate) ?? Date()
+        var revision = Revision(id: id, type: type, author: author, paragraphIndex: 0,
+                                originalText: originalText, newText: newText, date: date)
+        let attributes = (element.attributes ?? []).compactMap { attribute -> (name: String, value: String)? in
+            guard let name = attribute.name, let value = attribute.stringValue else { return nil }
+            return (name, value)
+        }
+        revision.sourceAttributes = RevisionSourceAttributes(attributes: attributes, author: author, date: date)
+        return revision
+    }
 
-        let revId = Int(rPrChange.attribute(forName: "w:id")?.stringValue ?? "0") ?? 0
-        let author = rPrChange.attribute(forName: "w:author")?.stringValue ?? "Unknown"
-        let date = rPrChange.attribute(forName: "w:date")?.stringValue
-            .flatMap { isoFormatter.date(from: $0) } ?? Date()
-        let description = summarizeRunPropertiesXML(rPrChange.elements(forName: "w:rPr").first)
-        let priorProps = rPrChange.elements(forName: "w:rPr").first.map { parseRunProperties(from: $0) }
+    /// An `xsd:dateTime`, whose seconds may have a fraction and whose time
+    /// zone may be missing (read as UTC).
+    private static func revisionDate(_ text: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        for candidate in [text, text + "Z"] {
+            formatter.formatOptions = [.withInternetDateTime]
+            if let date = formatter.date(from: candidate) { return date }
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let date = formatter.date(from: candidate) { return date }
+        }
+        return nil
+    }
 
-        var rev = Revision(id: revId, type: .formatChange, author: author,
-                           paragraphIndex: 0, date: date)
-        rev.previousFormatDescription = description
-        rev.previousFormat = priorProps
-        return rev
+    /// PsychQuant/che-word-mcp#279: types the `<w:rPrChange>` of `runElement`,
+    /// just read as the last run of `paragraph`, as a revision of that run.
+    /// Elsewhere (hyperlinks, fields, paragraph marks) it stays raw in the
+    /// run properties.
+    private static func adoptFormatChange(of runElement: XMLElement, into paragraph: inout Paragraph) {
+        guard let change = runElement.elements(forName: "w:rPr").first?
+                .elements(forName: "w:rPrChange").first,
+              let last = paragraph.runs.indices.last else { return }
+        let id = claimRevisionId(Int(change.attribute(forName: "w:id")?.stringValue ?? "0") ?? 0, .formatChange)
+        let prior = change.elements(forName: "w:rPr").first
+        var rev = revision(readFrom: change, id: id, .formatChange)
+        rev.previousFormatDescription = summarizeRunPropertiesXML(prior)
+        rev.previousFormat = prior.map { parseRunProperties(from: $0) } ?? RunProperties()
+        paragraph.revisions.append(rev)
+        paragraph.runs[last].formatChangeRevisionId = id
+        paragraph.runs[last].properties.removeRawChildren(named: ["rPrChange"])
     }
 
     /// Human-readable summary of run formatting from a `<w:rPr>` XML element.
@@ -3776,17 +3762,11 @@ public struct DocxReader {
             "rStyle", "b", "i", "u", "strike", "sz", "szCs",
             "rFonts", "color", "highlight", "vertAlign",
             "noProof", "kern", "lang",
-            // szCs is typed-EMITTED via fontSize (toXML line ~259) even though
-            // not separately extracted; KEEPING in recognized prevents writer
-            // duplicate emission. bCs/iCs/dstrike/eastAsianLayout/etc are NOT
-            // typed-emitted; EXCLUDED from set so rawChildren captures them.
-            "rPrChange"
-            // rPrChange typed-handled via parseRPrChangeFromRunInline at the
-            // run level (DocxReader.swift:1532+). Parser there reads the inner
-            // <w:rPr> via parseRunProperties recursively. Including in this set
-            // prevents rPrChange itself from being captured into rawChildren of
-            // the outer rPr (which would cause double emission via Revision +
-            // raw replay).
+            // bCs/iCs/dstrike/eastAsianLayout/etc are NOT typed-emitted;
+            // EXCLUDED from set so rawChildren captures them. So is
+            // rPrChange: `adoptFormatChange` types the one of a run that
+            // stands directly in a paragraph or a revision wrapper and drops
+            // the raw copy; any other stays raw (che-word-mcp#279).
         ]
         // v1.0 task 6.3 removed rawChildren capture here on the premise that
         // the tree-backed reducer path would keep unknown content alive

@@ -69,6 +69,7 @@ All notable changes to ooxml-swift will be documented in this file.
   - 不計算也不驗證密碼雜湊：`DocumentProtection(edit:formatting:enforcement:)` 建出來的保護沒有密碼。把這樣的值指定給有密碼的文件，會換掉整個元素，雜湊也一併拿掉。`hasPasswordHash` 可以查元素是否帶有雜湊。
 - **`Paragraph.textRevisionLength`**（PsychQuant/che-word-mcp#276）：文字修訂產生器可定址的文字長度——段落自己的
   run 在「全部接受」檢視下的文字，行內方程式算可見文字；超連結、欄位、content control 的文字不在內。
+- **`Revision.isParagraphMark`**（#231）— 修訂只在段落標記上、沒有文字時是 `true`。Word 給插入段落的標記與文字各一個 id，清單裡因此有兩筆，這是沒有文字的那一筆。
 
 ### Changed
 
@@ -327,6 +328,9 @@ All notable changes to ooxml-swift will be documented in this file.
   - **行為改變**：來源只有 `<w:sz>` 時，存檔不再補上 `<w:szCs>`。
 - **run 裡的子元素依來源順序寫回**（PsychQuant/che-word-mcp#297）— 以前一律寫成圖、文字、其他元素：`<w:lastRenderedPageBreak/>` 跑到文字後面，`a<w:br/>bc` 寫成 `abc<w:br/>`，同時有圖與文字的 run 掉了文字。只改了文字、而文字原本在同一處的 run 也維持順序。
   - 刪除或帶格式變更紀錄的 run 現在也保留 `w:rsid*`，文字只在需要時寫 `xml:space="preserve"`。
+- **檔案裡的格式變更紀錄（`<w:rPrChange>`、`<w:pPrChange>`）在編輯同一段後仍在**（PsychQuant/che-word-mcp#279、PsychQuant/che-word-mcp#284）— 以前讀得到修訂，卻沒有接回 run 與段落，那一段重寫時紀錄就消失。插入、刪除、搬移裡的 run，以及超連結、欄位、段落標記的格式變更也保留。
+  - 這個函式庫自己產生的 `<w:pPrChange>` 不再寫入段落標記的格式（`CT_PPrBase` 不允許）。
+- **修訂的屬性與日期照來源寫回**（#231）— 模型沒有的屬性（例如 `w16du:dateUtc`）保留；沒有日期的仍然沒有；秒數帶小數的日期讀得懂，不再變成現在的時間。作者或日期被改過時才用新的值寫。
 
 ## [3.22.0] - 2026-11-10
 

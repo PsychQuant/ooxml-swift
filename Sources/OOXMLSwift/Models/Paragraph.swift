@@ -866,7 +866,10 @@ extension Paragraph {
         // v0.18.0+ (che-word-mcp#45): pPrChange tracks paragraph format change
         if let revision = formatChangeRevision, let prev = previousProperties {
             xml += revision.toOpeningXML()
-            xml += "<w:pPr>\(prev.toXML())</w:pPr>"
+            // CT_PPrBase: no paragraph-mark formatting inside `w:pPrChange`.
+            var base = prev
+            base.markRunProperties = nil
+            xml += "<w:pPr>\(base.toXML())</w:pPr>"
             xml += revision.toClosingXML()
         }
 
