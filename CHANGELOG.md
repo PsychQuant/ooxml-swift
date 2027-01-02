@@ -93,6 +93,12 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
+- **raw channel 的 slot 不再把註解、處理指令與 CDATA 裡的內容當成標籤**（#258、#257）— 找段落與讀段落內容現在共用同一個由前往後的掃描。以前註解裡的 `<w:t>` 會被讀成文字，註解裡的 run 會決定新文字的格式，`w:pPr`、`w:rPr` 前面有註解時格式會遺失。
+  - `<w:t>` 裡的註解與處理指令不算文字，CDATA 的內容算，而且照原樣讀。
+  - 掃描不再以 `Character` 為單位。以前 `w:t` 的文字以組合字元（例如 U+0E34）開頭時，填值會連同後面的段落一起無聲刪掉。
+  - 段落標記的 `w:rPr` 裡什麼都沒有時，不論標籤怎麼寫，填入的 run 都不帶空的 `w:rPr`。
+  - 讀檔還原只有空白的文字時，也認得 `>` 前有空白的結束標籤（`</w:t >`）。
+  - **行為改變**：帶這類標記的文件，以前的版本匯出的腳本要重新匯出，因為預設值裡的文字會不同。
 - **段落裡的內容控制項不再寫成 `w:p` 包 `w:p`**（#301）— 純文字與 `updateContentControl` 的新文字現在寫成 run；`replaceContentControlContent` 給段落 XML 時取出其中的 run，段落之間換行，段落格式不保留。body 層的控制項收到只有 run 的片段時，補上一個段落。以 `<m:oMath>`、`<mc:AlternateContent>` 開頭的內容原樣寫出，以前被當成純文字跳脫。`ContentControl.toXML()` 仍輸出 body 層的形式；它的純文字現在帶 `xml:space="preserve"`。`replaceContentControlContent` 收到只有註解的 XML 時，註解不會變成看得見的文字。段落在 `w:customXml` 或 `mc:AlternateContent` 裡時也一樣取出。
 - **行內控制項裡巢狀的控制項留在原位**（#302）— 改同一段的文字再存檔時，原本在文字前面的巢狀控制項以前會跑到文字後面。刪掉其中一個巢狀控制項時，其餘的也留在原位。
 - **`updateContentControl` 與 `replaceContentControlContent` 換掉整個內容**（#303）— 行內控制項裡巢狀的控制項以前會留在新內容後面，現在照說明一併移除，和 body 層的控制項一致。

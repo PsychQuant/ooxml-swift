@@ -18,10 +18,10 @@
 // Location is STRUCTURE-AWARE, never bare token search (verify round 1):
 // `w14:paraId` legitimately appears on `<w:tr>` elements and inside `<w:t>`
 // text content, `<w:p>` nests through `<w:txbxContent>`, and `>` may occur
-// inside quoted attribute values. The scanner below walks the XML once —
-// quote-aware inside tags, skipping comments/CDATA/PIs, tracking `<w:p>`
-// nesting depth — and recognizes the paraId only as an attribute of a
-// `<w:p>` opening tag. Import re-applies every designation guard and
+// inside quoted attribute values. Everything here reads tags through
+// `MarkupScanner`, which walks the XML once — quote-aware inside tags,
+// skipping comments/CDATA/PIs (#258). `locate` tracks `<w:p>` nesting depth
+// and recognizes the paraId only as an attribute of a `<w:p>` opening tag. Import re-applies every designation guard and
 // verifies post-surgery well-formedness: a silently unfilled or corrupted
 // official form is worse than a loud stop.
 
@@ -68,57 +68,31 @@ enum RawChannelSlotSurgery {
         // Open `<w:p>` elements awaiting their close: (element start, content start).
         var openParagraphs: [(start: String.Index, contentStart: String.Index, isTarget: Bool)] = []
 
-        var i = xml.startIndex
-        while i < xml.endIndex, let lt = xml[i...].firstIndex(of: "<") {
-            let after = xml.index(after: lt)
-            guard after < xml.endIndex else { break }
-            if xml[lt...].hasPrefix("<!--") {
-                i = skipPast("-->", from: lt, in: xml); continue
-            }
-            if xml[lt...].hasPrefix("<![CDATA[") {
-                i = skipPast("]]>", from: lt, in: xml); continue
-            }
-            if xml[lt...].hasPrefix("<?") {
-                i = skipPast("?>", from: lt, in: xml); continue
-            }
-            if xml[lt...].hasPrefix("<!") {   // DOCTYPE etc — not in OOXML parts, skip tag
-                i = skipPast(">", from: lt, in: xml); continue
-            }
-            if xml[after] == "/" {
-                // Closing tag.
-                let nameStart = xml.index(after: after)
-                let name = tagName(in: xml, from: nameStart)
-                guard let gt = xml[nameStart...].firstIndex(of: ">") else { break }
-                let closeEnd = xml.index(after: gt)
-                if name == "w:p", let open = openParagraphs.popLast() {
-                    if open.isTarget {
-                        paragraphSpans.append(ParagraphSpan(
-                            range: open.start..<closeEnd,
-                            contentStart: open.contentStart,
-                            selfClosing: false))
-                    }
+        var scanner = MarkupScanner(xml)
+        while let tag = scanner.next() {
+            if tag.kind == .close {
+                if tag.name == "w:p", let open = openParagraphs.popLast(), open.isTarget {
+                    paragraphSpans.append(ParagraphSpan(
+                        range: open.start..<tag.end,
+                        contentStart: open.contentStart,
+                        selfClosing: false))
                 }
-                i = closeEnd
                 continue
             }
-            // Opening tag: read name, then scan attributes quote-aware.
-            let name = tagName(in: xml, from: after)
-            guard let tag = scanTag(in: xml, from: lt) else { break }
             let carries = attributeValue(named: "w14:paraId",
                                          inTag: xml[tag.attrStart..<tag.gtIndex]) == paraId
-            if name == "w:p" {
+            if tag.name == "w:p" {
                 if tag.selfClosing {
                     if carries {
                         paragraphSpans.append(ParagraphSpan(
-                            range: lt..<tag.end, contentStart: tag.end, selfClosing: true))
+                            range: tag.range, contentStart: tag.end, selfClosing: true))
                     }
                 } else {
-                    openParagraphs.append((start: lt, contentStart: tag.end, isTarget: carries))
+                    openParagraphs.append((start: tag.range.lowerBound, contentStart: tag.end, isTarget: carries))
                 }
             } else if carries, otherCarrier == nil {
-                otherCarrier = String(name)
+                otherCarrier = String(tag.name)
             }
-            i = tag.end
         }
 
         switch paragraphSpans.count {
@@ -130,8 +104,7 @@ enum RawChannelSlotSurgery {
 
     /// The paragraph's visible text: every `<w:t>` / `<w:t …>` element's
     /// content, concatenated and XML-unescaped (named entities AND numeric
-    /// character references). `<w:t` is matched strictly (next char `>` or
-    /// space) so `<w:tab/>` and friends never match.
+    /// character references).
     static func paragraphText(in span: ParagraphSpan, xml: String) -> String {
         guard !span.selfClosing else { return "" }
         return collectTextElements(in: String(xml[span.contentStart..<span.range.upperBound]))
@@ -166,7 +139,7 @@ enum RawChannelSlotSurgery {
             return (tag, "")
         }
         // The closing tag may have whitespace in it, so its length is not fixed.
-        let contentEnd = xml[span.contentStart..<span.range.upperBound].lastIndex(of: "<")
+        let contentEnd = xml.utf8[span.contentStart..<span.range.upperBound].lastIndex(of: UInt8(ascii: "<"))
             ?? span.range.upperBound
         return (String(xml[span.range.lowerBound..<span.contentStart]),
                 String(xml[span.contentStart..<contentEnd]))
@@ -309,50 +282,10 @@ enum RawChannelSlotSurgery {
 
     // MARK: - tag scanning internals
 
-    struct TagScan {
-        /// Index just past the closing `>`.
-        let end: String.Index
-        /// Index of the `>` itself.
-        let gtIndex: String.Index
-        /// Start of the attribute region (just past the tag name).
-        let attrStart: String.Index
-        let selfClosing: Bool
-    }
-
-    /// Reads an element name starting at `start` (first char after `<` or
-    /// `</`): letters/digits/`:`/`_`/`-`/`.` per XML Name (ASCII subset —
-    /// OOXML names are ASCII).
-    static func tagName(in xml: String, from start: String.Index) -> Substring {
-        let end = xml.unicodeScalars[start...].firstIndex {
-            $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" || $0 == ">" || $0 == "/"
-        }
-        return xml[start..<(end ?? xml.endIndex)]
-    }
-
-    /// Scans an opening tag starting at its `<`, quote-aware, so `>` inside a
-    /// quoted attribute value never terminates the tag.
-    static func scanTag(in xml: String, from lt: String.Index) -> TagScan? {
-        // By scalar: the closing `>` before a text that starts with a combining
-        // mark is part of a Character with it.
-        let scalars = xml.unicodeScalars
-        let attrStart = tagName(in: xml, from: xml.index(after: lt)).endIndex
-        var j = attrStart
-        var quote: Unicode.Scalar? = nil
-        var lastUnquoted: Unicode.Scalar = " "
-        while j < scalars.endIndex {
-            let c = scalars[j]
-            if let q = quote {
-                if c == q { quote = nil }
-            } else if c == "\"" || c == "'" {
-                quote = c
-            } else if c == ">" {
-                return TagScan(end: scalars.index(after: j), gtIndex: j,
-                               attrStart: attrStart, selfClosing: lastUnquoted == "/")
-            }
-            if quote == nil { lastUnquoted = c }
-            j = scalars.index(after: j)
-        }
-        return nil
+    /// The tag at `lt`, which must be the `<` of one.
+    static func scanTag(in xml: String, from lt: String.Index) -> MarkupScanner.Tag? {
+        var scanner = MarkupScanner(xml, in: lt..<xml.endIndex)
+        return scanner.next()
     }
 
     /// The value of an attribute inside an opening tag's attribute region:
@@ -360,40 +293,36 @@ enum RawChannelSlotSurgery {
     /// whitespace) `=` (optional whitespace) quoted value. Quote-aware so a
     /// VALUE containing the attribute-name text never matches.
     static func attributeValue(named attrName: String, inTag attrs: Substring) -> String? {
-        var j = attrs.startIndex
-        while j < attrs.endIndex {
-            // Skip whitespace.
-            while j < attrs.endIndex, isXMLWhitespace(attrs[j]) { j = attrs.index(after: j) }
-            guard j < attrs.endIndex, attrs[j] != "/" else { return nil }
+        // By scalar: a quote or a space before a combining mark is part of a
+        // Character with it (#258).
+        let scalars = attrs.unicodeScalars
+        var j = scalars.startIndex
+        func skipWhitespace() {
+            while j < scalars.endIndex, scalars[j].isXMLWhitespace { j = scalars.index(after: j) }
+        }
+        while j < scalars.endIndex {
+            skipWhitespace()
+            guard j < scalars.endIndex, scalars[j] != "/" else { return nil }
             // Read attribute name.
             let nameStart = j
-            while j < attrs.endIndex, !isXMLWhitespace(attrs[j]), attrs[j] != "=" {
-                j = attrs.index(after: j)
+            while j < scalars.endIndex, !scalars[j].isXMLWhitespace, scalars[j] != "=" {
+                j = scalars.index(after: j)
             }
             let name = attrs[nameStart..<j]
-            // Skip whitespace, expect '='.
-            while j < attrs.endIndex, isXMLWhitespace(attrs[j]) { j = attrs.index(after: j) }
-            guard j < attrs.endIndex, attrs[j] == "=" else { continue }
-            j = attrs.index(after: j)
-            while j < attrs.endIndex, isXMLWhitespace(attrs[j]) { j = attrs.index(after: j) }
-            guard j < attrs.endIndex, attrs[j] == "\"" || attrs[j] == "'" else { return nil }
-            let q = attrs[j]
-            let valueStart = attrs.index(after: j)
-            guard let valueEnd = attrs[valueStart...].firstIndex(of: q) else { return nil }
+            skipWhitespace()
+            guard j < scalars.endIndex, scalars[j] == "=" else { continue }
+            j = scalars.index(after: j)
+            skipWhitespace()
+            guard j < scalars.endIndex, scalars[j] == "\"" || scalars[j] == "'" else { return nil }
+            let q = scalars[j]
+            let valueStart = scalars.index(after: j)
+            guard let valueEnd = scalars[valueStart...].firstIndex(of: q) else { return nil }
             if name == attrName[...] {
                 return String(attrs[valueStart..<valueEnd])
             }
-            j = attrs.index(after: valueEnd)
+            j = scalars.index(after: valueEnd)
         }
         return nil
-    }
-
-    /// CR LF is one `Character` (#163).
-    static func isXMLWhitespace(_ c: Character) -> Bool { c.isXMLWhitespace }
-
-    static func skipPast(_ marker: String, from: String.Index, in xml: String) -> String.Index {
-        guard let r = xml.range(of: marker, range: from..<xml.endIndex) else { return xml.endIndex }
-        return r.upperBound
     }
 
     // MARK: - fragment internals (operate on a single paragraph's content)
@@ -450,15 +379,10 @@ enum RawChannelSlotSurgery {
     /// content, depth-aware: `w:pPrChange` nests another `w:pPr` inside, so
     /// the close is found by depth counting, never first-match.
     static func leadingPropertiesBlock(name: String, in content: String) -> String {
-        var i = content.startIndex
-        // Skip whitespace between the opening tag and the first child.
-        while i < content.endIndex, isXMLWhitespace(content[i]) { i = content.index(after: i) }
-        guard content[i...].hasPrefix("<\(name)") else { return "" }
-        let afterName = content.index(i, offsetBy: name.count + 1)
-        guard afterName < content.endIndex else { return "" }
-        let next = content[afterName]
-        guard next == ">" || next == "/" || isXMLWhitespace(next) else { return "" }
-        guard let span = elementSpan(name: name, openingAt: i, in: content) else { return "" }
+        // Whitespace, comments and processing instructions may come first.
+        guard let first = scanTag(in: content, from: content.startIndex), first.name == name[...],
+              let span = elementSpan(name: name, openingAt: first.range.lowerBound, in: content)
+        else { return "" }
         return String(content[span])
     }
 
@@ -467,29 +391,18 @@ enum RawChannelSlotSurgery {
     /// same-name elements.
     static func elementSpan(name: String, openingAt start: String.Index,
                                     in content: String) -> Range<String.Index>? {
-        guard let firstTag = scanTag(in: content, from: start) else { return nil }
+        var scanner = MarkupScanner(content, in: start..<content.endIndex)
+        guard let firstTag = scanner.next() else { return nil }
         if firstTag.selfClosing { return start..<firstTag.end }
         var depth = 1
-        var i = firstTag.end
-        while i < content.endIndex, let lt = content[i...].firstIndex(of: "<") {
-            if content[lt...].hasPrefix("<!--") { i = skipPast("-->", from: lt, in: content); continue }
-            let after = content.index(after: lt)
-            guard after < content.endIndex else { return nil }
-            if content[after] == "/" {
-                // XML allows whitespace between the name and the `>` (#163).
-                let closing = tagName(in: content, from: content.index(after: after))
-                guard let gt = content[after...].firstIndex(of: ">") else { return nil }
-                i = content.index(after: gt)
-                if closing == name[...] {
-                    depth -= 1
-                    if depth == 0 { return start..<i }
-                }
-                continue
+        while let tag = scanner.next() {
+            guard tag.name == name[...] else { continue }
+            switch tag.kind {
+            case .open: depth += 1
+            case .close: depth -= 1
+            case .empty: break
             }
-            let tagNameHere = tagName(in: content, from: after)
-            guard let tag = scanTag(in: content, from: lt) else { return nil }
-            if tagNameHere == name[...], !tag.selfClosing { depth += 1 }
-            i = tag.end
+            if depth == 0 { return start..<tag.end }
         }
         return nil
     }
@@ -559,29 +472,15 @@ enum RawChannelSlotSurgery {
     /// `w:rPr`).
     static func textRuns(in content: String) -> [TextRun] {
         var found: [TextRun] = []
-        var i = content.startIndex
-        while i < content.endIndex, let open = content.range(of: "<w:r", range: i..<content.endIndex) {
-            i = open.upperBound
-            guard open.upperBound < content.endIndex else { break }
-            let next = content[open.upperBound]
-            guard next == ">" || next.isXMLWhitespace else { continue }
-            guard let tag = scanTag(in: content, from: open.lowerBound) else { break }
-            if tag.selfClosing { i = tag.end; continue }
-            guard let runSpan = elementSpan(name: "w:r", openingAt: open.lowerBound, in: content) else { break }
-            var rPr = ""
-            var k = tag.end
-            while k < runSpan.upperBound, isXMLWhitespace(content[k]) {
-                k = content.index(after: k)
-            }
-            if content[k...].hasPrefix("<w:rPr"),
-               let rPrSpan = elementSpan(name: "w:rPr", openingAt: k, in: content),
-               rPrSpan.upperBound <= runSpan.upperBound {
-                rPr = String(content[rPrSpan])
-            }
-            found.append(TextRun(range: runSpan,
-                                 text: collectTextElements(in: String(content[runSpan])),
-                                 rPr: rPr))
-            i = runSpan.upperBound
+        var scanner = MarkupScanner(content)
+        while let tag = scanner.next() {
+            guard tag.name == "w:r", tag.kind == .open else { continue }
+            guard let span = elementSpan(name: "w:r", openingAt: tag.range.lowerBound, in: content) else { break }
+            let run = String(content[span])
+            // `w:rPr` counts only as the first child.
+            let rPr = childElements(of: run).first.flatMap { $0.name == "w:rPr" ? String(run[$0.range]) : nil }
+            found.append(TextRun(range: span, text: collectTextElements(in: run), rPr: rPr ?? ""))
+            scanner.move(to: span.upperBound)
         }
         return found
     }
@@ -616,15 +515,12 @@ enum RawChannelSlotSurgery {
         in fragment: String, from start: String.Index
     ) -> [(name: String, range: Range<String.Index>)] {
         var elements: [(name: String, range: Range<String.Index>)] = []
-        var i = start
-        while i < fragment.endIndex, let lt = fragment[i...].firstIndex(of: "<") {
-            if fragment[lt...].hasPrefix("<!--") { i = skipPast("-->", from: lt, in: fragment); continue }
-            let after = fragment.index(after: lt)
-            guard after < fragment.endIndex, fragment[after] != "/" else { break }
-            let name = String(tagName(in: fragment, from: after))
-            guard let span = elementSpan(name: name, openingAt: lt, in: fragment) else { break }
+        var scanner = MarkupScanner(fragment, in: start..<fragment.endIndex)
+        while let tag = scanner.next(), tag.kind != .close {
+            let name = String(tag.name)
+            guard let span = elementSpan(name: name, openingAt: tag.range.lowerBound, in: fragment) else { break }
             elements.append((name, span))
-            i = span.upperBound
+            scanner.move(to: span.upperBound)
         }
         return elements
     }
@@ -639,9 +535,8 @@ enum RawChannelSlotSurgery {
         // snapshot (e.g. inside a non-conforming `w:pPrChange`) is not.
         guard let mark = childElements(of: pPr).first(where: { $0.name == "w:rPr" }) else { return "" }
         var rPr = String(pPr[mark.range])
-        if rPr.hasSuffix("/>") { return "" }   // `<w:rPr/>`: nothing to inherit
         rPr = removingChildren(of: rPr, named: markRevisions)
-        return rPr == "<w:rPr></w:rPr>" ? "" : rPr
+        return childElements(of: rPr).isEmpty ? "" : rPr   // nothing to inherit
     }
 
     /// The children of a paragraph mark's `<w:rPr>` that record revisions of
@@ -664,41 +559,23 @@ enum RawChannelSlotSurgery {
         let content: Range<String.Index>
     }
 
-    /// Every `<w:t>` element of a fragment, at any depth. `<w:t` is matched
-    /// strictly (next char `>` or space); a self-closing one has no text and
-    /// is left out.
+    /// Every `<w:t>` element of a fragment, at any depth. A self-closing one
+    /// has no text and is left out.
     static func textElements(in fragment: String) -> [TextElement] {
         var elements: [TextElement] = []
-        let scalars = fragment.unicodeScalars
-        var search = fragment.startIndex
-        while let open = fragment.range(of: "<w:t", options: .literal,
-                                        range: search..<fragment.endIndex) {
-            search = open.upperBound
-            guard open.upperBound < fragment.endIndex else { break }
-            let next = scalars[open.upperBound]
-            guard next == ">" || next.isXMLWhitespace else { continue }
-            guard let tagEnd = scalars[open.upperBound...].firstIndex(of: ">") else { break }
-            let contentStart = scalars.index(after: tagEnd)
-            if scalars[scalars.index(before: tagEnd)] == "/" { search = contentStart; continue }
-            guard let close = textClosingTag(in: fragment, from: contentStart) else { break }
-            elements.append(TextElement(range: open.lowerBound..<close.upperBound,
-                                        content: contentStart..<close.lowerBound))
-            search = close.upperBound
+        var open: MarkupScanner.Tag?
+        var scanner = MarkupScanner(fragment)
+        while let tag = scanner.next() {
+            guard tag.name == "w:t" else { continue }
+            if let started = open, tag.kind == .close {
+                elements.append(TextElement(range: started.range.lowerBound..<tag.end,
+                                            content: started.end..<tag.range.lowerBound))
+                open = nil
+            } else if open == nil, tag.kind == .open {
+                open = tag
+            }
         }
         return elements
-    }
-
-    /// The first closing tag of `<w:t>` from `start` on. Like any tag it may
-    /// have whitespace before its `>` (#163).
-    private static func textClosingTag(in fragment: String, from start: String.Index) -> Range<String.Index>? {
-        let scalars = fragment.unicodeScalars
-        var search = start
-        while let name = fragment.range(of: "</w:t", options: .literal, range: search..<fragment.endIndex) {
-            let rest = scalars[name.upperBound...].drop { $0.isXMLWhitespace }
-            if rest.first == ">" { return name.lowerBound..<scalars.index(after: rest.startIndex) }
-            search = name.upperBound
-        }
-        return nil
     }
 
     /// Concatenated, unescaped `<w:t>` content of a fragment.
@@ -740,12 +617,24 @@ enum RawChannelSlotSurgery {
     /// Single-pass entity decoding: the five named entities plus numeric
     /// character references (`&#dd;` / `&#xhh;`). A decoded `&` is never
     /// re-scanned, so `&amp;#65;` correctly yields the literal `&#65;`. Each
-    /// scalar comes with the end of what it was written as.
+    /// scalar comes with the end of what it was written as. A CDATA section
+    /// stands for its characters as they are; a comment or processing
+    /// instruction stands for nothing (#258).
     static func decoded(_ raw: Substring) -> [(scalar: Unicode.Scalar, end: String.Index)] {
         var out: [(scalar: Unicode.Scalar, end: String.Index)] = []
         let scalars = raw.unicodeScalars
         var i = scalars.startIndex
         while i < scalars.endIndex {
+            if scalars[i] == "<",
+               let end = MarkupScanner.endOfSkipped(at: i, in: raw.base, limit: raw.endIndex) {
+                if let text = MarkupScanner.cdataText(raw.base[i..<end]) {
+                    for index in text.unicodeScalars.indices {
+                        out.append((scalars[index], scalars.index(after: index)))
+                    }
+                }
+                i = end
+                continue
+            }
             let next = scalars.index(after: i)
             if scalars[i] == "&", let semicolon = scalars[next...].firstIndex(of: ";"),
                let scalar = entity(String(scalars[next..<semicolon])) {

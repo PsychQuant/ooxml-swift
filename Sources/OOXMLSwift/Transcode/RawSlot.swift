@@ -146,16 +146,14 @@ extension RawChannelSlotSurgery {
     /// parts it holds (code, `separate`, `end`) of fields that started before
     /// it.
     private static func fields(in content: Substring) -> (unclosed: Int, unopened: Int) {
-        let content = String(content)
         var (unclosed, unopened) = (0, 0)
-        var i = content.startIndex
-        while let open = content.range(of: "<w:", options: .literal, range: i..<content.endIndex),
-              let tag = scanTag(in: content, from: open.lowerBound) {
-            i = tag.end
-            switch tagName(in: content, from: content.index(after: open.lowerBound)) {
+        var scanner = MarkupScanner(content.base, in: content.startIndex..<content.endIndex)
+        while let tag = scanner.next() {
+            guard tag.kind != .close else { continue }
+            switch tag.name {
             case "w:instrText", "w:delInstrText": if unclosed == 0 { unopened += 1 }
             case "w:fldChar":
-                switch attributeValue(named: "w:fldCharType", inTag: content[tag.attrStart..<tag.gtIndex]) {
+                switch attributeValue(named: "w:fldCharType", inTag: content.base[tag.attrStart..<tag.gtIndex]) {
                 case "begin": unclosed += 1
                 case "separate": if unclosed == 0 { unopened += 1 }
                 case "end": if unclosed > 0 { unclosed -= 1 } else { unopened += 1 }
@@ -177,7 +175,11 @@ extension RawChannelSlotSurgery {
 
     /// Whether a run holds a comment reference and no text.
     private static func isCommentReference(_ run: Substring) -> Bool {
-        run.contains("<w:commentReference") && textElements(in: String(run)).isEmpty
+        var scanner = MarkupScanner(run.base, in: run.startIndex..<run.endIndex)
+        while let tag = scanner.next() {
+            if tag.name == "w:commentReference" { return textElements(in: String(run)).isEmpty }
+        }
+        return false
     }
 
     /// The range markers in `content`, at any depth, and its comment
@@ -185,20 +187,15 @@ extension RawChannelSlotSurgery {
     /// plain one when it shares its run with text that is replaced.
     private static func markers(in content: String) -> String {
         var out = ""
-        var i = content.startIndex
-        while i < content.endIndex, let lt = content[i...].firstIndex(of: "<") {
-            if content[lt...].hasPrefix("<!--") {
-                i = skipPast("-->", from: lt, in: content)
-                continue
-            }
-            guard let tag = scanTag(in: content, from: lt) else { break }
-            i = tag.end
-            let name = tagName(in: content, from: content.index(after: lt))
-            guard ["w:r", "w:commentReference"].contains(name) || isRangeMarker(name),
-                  let span = elementSpan(name: String(name), openingAt: lt, in: content) else { continue }
-            if name == "w:r", !isCommentReference(content[span]) { continue }
-            out += name == "w:commentReference" ? "<w:r>\(content[span])</w:r>" : String(content[span])
-            i = span.upperBound
+        var scanner = MarkupScanner(content)
+        while let tag = scanner.next() {
+            guard tag.kind != .close,
+                  ["w:r", "w:commentReference"].contains(tag.name) || isRangeMarker(tag.name),
+                  let span = elementSpan(name: String(tag.name), openingAt: tag.range.lowerBound, in: content)
+            else { continue }
+            if tag.name == "w:r", !isCommentReference(content[span]) { continue }
+            out += tag.name == "w:commentReference" ? "<w:r>\(content[span])</w:r>" : String(content[span])
+            scanner.move(to: span.upperBound)
         }
         return out
     }

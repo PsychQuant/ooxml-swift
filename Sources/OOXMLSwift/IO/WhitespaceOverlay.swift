@@ -103,7 +103,7 @@ internal struct WhitespaceOverlay {
             }
 
             // Find closing `</w:t>`.
-            guard let closeRange = xml.range(of: "</w:t>", range: tagClose.upperBound..<xml.endIndex) else {
+            guard let closeRange = Self.closingTag("w:t", in: xml, from: tagClose.upperBound) else {
                 searchStart = tagClose.upperBound
                 continue
             }
@@ -157,7 +157,7 @@ internal struct WhitespaceOverlay {
                 delSearchStart = tagClose.upperBound
                 continue
             }
-            guard let closeRange = xml.range(of: "</w:delText>", range: tagClose.upperBound..<xml.endIndex) else {
+            guard let closeRange = Self.closingTag("w:delText", in: xml, from: tagClose.upperBound) else {
                 delSearchStart = tagClose.upperBound
                 continue
             }
@@ -254,6 +254,22 @@ internal struct WhitespaceOverlay {
     /// later sequence index in the part is off by one (#257).
     static func isTagNameBoundary(_ c: Character) -> Bool {
         c == ">" || c == "/" || c.isXMLWhitespace
+    }
+
+    /// The first closing tag of `name` from `start` on. XML allows whitespace
+    /// before its `>`; missing `</w:t >` would take the elements up to the next
+    /// `</w:t>` for one (#257).
+    private static func closingTag(
+        _ name: String, in xml: String, from start: String.Index
+    ) -> Range<String.Index>? {
+        let scalars = xml.unicodeScalars
+        var search = start
+        while let found = xml.range(of: "</" + name, options: .literal, range: search..<xml.endIndex) {
+            let rest = scalars[found.upperBound...].drop { $0.isXMLWhitespace }
+            if rest.first == ">" { return found.lowerBound..<scalars.index(after: rest.startIndex) }
+            search = found.upperBound
+        }
+        return nil
     }
 
     static func countWtElements(in xml: String) -> Int {
