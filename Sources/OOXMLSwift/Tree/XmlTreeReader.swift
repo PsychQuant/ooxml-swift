@@ -653,7 +653,7 @@ private func splitQualifiedName(_ qname: String) -> (prefix: String?, localName:
     return (nil, qname)
 }
 
-private func decodeXmlEntities(_ s: String, position: Int) throws -> String {
+func decodeXmlEntities(_ s: String, position: Int) throws -> String {
     guard s.utf8.contains(UInt8(ascii: "&")) else { return s }
     // By scalar: a combining mark after `;` is one Character with it.
     let scalars = s.unicodeScalars

@@ -195,9 +195,12 @@ public enum OMMLParser {
     }
 
     private static func parseMathAccent(_ block: String) -> MathAccent {
-        var accentChar = ""
-        if let chrRange = block.range(of: #"<m:chr m:val=""#, options: .literal) {
-            let afterVal = block[chrRange.upperBound...]
+        // Only this accent's own properties: the base may hold another one.
+        // Without `m:chr` Word shows a circumflex.
+        let propertiesXML = extractInner(block, childTag: "m:accPr") ?? ""
+        var accentChar = "\u{0302}"
+        if let chrRange = propertiesXML.range(of: #"<m:chr m:val=""#, options: .literal) {
+            let afterVal = propertiesXML[chrRange.upperBound...]
             if let quoteEnd = afterVal.firstIndex(of: "\"") {
                 accentChar = decodeXMLEntities(String(afterVal[..<quoteEnd]))
             }
@@ -210,9 +213,11 @@ public enum OMMLParser {
     }
 
     private static func parseMathNary(_ block: String) -> MathNary {
-        var op: MathNary.NaryOperator = .sum
-        if let chrRange = block.range(of: #"<m:chr m:val=""#, options: .literal) {
-            let afterVal = block[chrRange.upperBound...]
+        // As for an accent; without `m:chr` Word shows an integral.
+        let propertiesXML = extractInner(block, childTag: "m:naryPr") ?? ""
+        var op: MathNary.NaryOperator = .integral
+        if let chrRange = propertiesXML.range(of: #"<m:chr m:val=""#, options: .literal) {
+            let afterVal = propertiesXML[chrRange.upperBound...]
             if let quoteEnd = afterVal.firstIndex(of: "\"") {
                 let chrVal = String(afterVal[..<quoteEnd])
                 op = MathNary.NaryOperator(rawValue: chrVal) ?? .sum
@@ -276,9 +281,6 @@ public enum OMMLParser {
     }
 
     private static func decodeXMLEntities(_ s: String) -> String {
-        return s
-            .replacingOccurrences(of: "&lt;", with: "<", options: .literal)
-            .replacingOccurrences(of: "&gt;", with: ">", options: .literal)
-            .replacingOccurrences(of: "&amp;", with: "&", options: .literal)
+        return (try? decodeXmlEntities(s, position: 0)) ?? s
     }
 }
