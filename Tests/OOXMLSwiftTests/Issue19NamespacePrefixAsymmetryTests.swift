@@ -7,9 +7,8 @@ import XCTest
 /// matches by `localName` only. This pins the documented malformed-input
 /// policy: a foreign-namespace `<x:rPr>` lookalike is silently dropped, not
 /// parsed as WordprocessingML run properties and not preserved as raw XML.
-/// Another prefix bound to the WordprocessingML namespace is not a lookalike;
-/// `RunPropertyOnOffTests` covers that case for the on/off properties, the only
-/// typed ones read under another prefix (see the #19 note in `parseRun`).
+/// Another prefix bound to the WordprocessingML namespace is not a lookalike:
+/// the part reads like one with the prefix `w`.
 final class Issue19NamespacePrefixAsymmetryTests: XCTestCase {
 
     func testForeignNamespaceRPrLookalikeIsDocumentedSilentDrop() throws {
@@ -41,5 +40,64 @@ final class Issue19NamespacePrefixAsymmetryTests: XCTestCase {
         XCTAssertFalse(rawNames.contains("rPr"), "foreign-namespace rPr is intentionally skipped by localName allowlist")
         XCTAssertEqual(rawNames, ["custom"], "unrelated foreign children should still be preserved as rawElements")
         XCTAssertEqual(rawElements.first?.xml.contains("<x:custom>keep me</x:custom>"), true)
+    }
+
+    private let content = """
+    <w:p><w:pPr><w:jc w:val="center"/><w:spacing w:after="120"/></w:pPr>\
+    <w:r><w:rPr><w:b/><w:color w:val="FF0000"/><w:sz w:val="36"/></w:rPr><w:t>甲</w:t></w:r>\
+    <w:r><w:tab/><w:t xml:space="preserve"> </w:t></w:r></w:p>\
+    <w:tbl><w:tblPr><w:tblW w:w="4000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>\
+    <w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>格</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/>
+    """
+
+    /// The same document with `w` bound to another prefix.
+    private func read(prefix: String) throws -> WordDocument {
+        let url = try BodyFixture.makeDocx(body: content)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        if prefix != "w" {
+            let xml = String(decoding: try CorpusFixtureBuilder.readPart("word/document.xml", from: url), as: UTF8.self)
+                .replacingOccurrences(of: "<w:", with: "<\(prefix):")
+                .replacingOccurrences(of: "</w:", with: "</\(prefix):")
+                .replacingOccurrences(of: " w:", with: " \(prefix):")
+                .replacingOccurrences(of: "xmlns:w=", with: "xmlns:\(prefix)=")
+            try replacePart("word/document.xml", with: xml, in: url)
+        }
+        return try readAutoClosing(from: url)
+    }
+
+    func testAnotherPrefixForWordprocessingMLReadsTheSame() throws {
+        let expected = try read(prefix: "w")
+        let actual = try read(prefix: "ns0")
+        XCTAssertEqual(actual.body.children, expected.body.children)
+        guard case .paragraph(let paragraph)? = actual.body.children.first else { return XCTFail("no paragraph") }
+        XCTAssertEqual(paragraph.properties.alignment, .center)
+        XCTAssertEqual(paragraph.runs.first?.properties.fontSize, 36)
+    }
+
+    /// A rewritten paragraph keeps its formatting, and the part its own prefix.
+    func testEditingAPartWithAnotherPrefix() throws {
+        var document = try read(prefix: "ns0")
+        try document.applyStyle(at: 0, style: "Title")
+        let xml = try BodyFixture.savedDocumentXML(document)
+        XCTAssertTrue(xml.contains("<ns0:tbl>"), "an untouched block keeps its bytes: \(xml)")
+        for kept in ["w:val=\"center\"", "w:val=\"FF0000\"", "<w:sz w:val=\"36\"/>", "<w:pStyle w:val=\"Title\"/>"] {
+            XCTAssertTrue(xml.contains(kept), "\(kept) in \(xml)")
+        }
+        let root = try XCTUnwrap(XMLDocument(xmlString: xml, options: []).rootElement())
+        let paragraphs = try root.nodes(forXPath: "//*[local-name()='p']").compactMap { $0 as? XMLElement }
+        XCTAssertEqual(paragraphs.count, 3)
+        XCTAssertEqual(Set(paragraphs.map(\.uri)), ["http://schemas.openxmlformats.org/wordprocessingml/2006/main"])
+    }
+
+    /// `w` bound to something else: nothing is renamed.
+    func testAPartThatBindsWToSomethingElseStillReads() throws {
+        let url = try BodyFixture.makeDocx(body: "")
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        try replacePart("word/document.xml", with: """
+        <?xml version="1.0" encoding="UTF-8"?><x:document xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main" \
+        xmlns:w="urn:w"><x:body><x:p><x:r><x:t>甲</x:t></x:r><w:a/></x:p></x:body></x:document>
+        """, in: url)
+        let document = try readAutoClosing(from: url)
+        XCTAssertEqual(document.body.children.count, 1)
     }
 }

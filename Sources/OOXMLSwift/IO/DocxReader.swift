@@ -1444,7 +1444,54 @@ public struct DocxReader {
     /// itself does not depend on that vocabulary, so it works unmodified
     /// on an arbitrary, uncleaned tree.
     internal static func typedModelInputXML(from tree: XmlTree) throws -> String {
-        try ProfileXML.string(tree.root)
+        try ProfileXML.string(wordPrefixed(tree.root))
+    }
+
+    /// `root`, or a copy in which every WordprocessingML name has the prefix
+    /// `w`, when the part binds that namespace to another one or to none
+    /// (#19). The typed model finds most elements and attributes by their
+    /// `w:` name and writes that prefix, so under any other prefix it read a
+    /// paragraph without its properties. A part that binds `w` to something
+    /// else is left as it is.
+    private static func wordPrefixed(_ root: XmlNode) -> XmlNode {
+        guard hasOtherWordPrefix(root) else { return root }
+        let copy = root.deepClone()
+        guard useWordPrefix(in: copy, boundTo: []) else { return root }
+        if copy.attributeValue(prefix: "xmlns", localName: "w") == nil {
+            copy.attributes.append(XmlAttribute(prefix: "xmlns", localName: "w", value: wordprocessingMLNamespace))
+        }
+        return copy
+    }
+
+    private static func hasOtherWordPrefix(_ node: XmlNode) -> Bool {
+        guard node.kind == .element else { return false }
+        if node.prefix != "w", node.namespaceURI == wordprocessingMLNamespace { return true }
+        return node.children.contains(where: hasOtherWordPrefix)
+    }
+
+    /// Renames the prefixes at and below `node`. `prefixes` are those bound to
+    /// WordprocessingML around it. False when `w` is bound to something else.
+    private static func useWordPrefix(in node: XmlNode, boundTo prefixes: Set<String>) -> Bool {
+        guard node.kind == .element else { return true }
+        var prefixes = prefixes
+        for attribute in node.attributes where attribute.prefix == "xmlns" {
+            let isWord = attribute.value == wordprocessingMLNamespace
+            if attribute.localName == "w" {
+                guard isWord else { return false }
+            } else if isWord {
+                prefixes.insert(attribute.localName)
+            } else {
+                prefixes.remove(attribute.localName)
+            }
+        }
+        if node.namespaceURI == wordprocessingMLNamespace, node.prefix != "w" { node.prefix = "w" }
+        if node.attributes.contains(where: { $0.prefix.map(prefixes.contains) == true }) {
+            node.attributes = node.attributes.map { attribute in
+                guard let prefix = attribute.prefix, prefixes.contains(prefix) else { return attribute }
+                return XmlAttribute(prefix: "w", localName: attribute.localName, value: attribute.value)
+            }
+        }
+        return node.children.allSatisfy { useWordPrefix(in: $0, boundTo: prefixes) }
     }
 
     // MARK: - Relationships Parsing
@@ -3233,14 +3280,8 @@ public struct DocxReader {
         // document ever carries a foreign `rPr` that matters, make this
         // allowlist check the namespace too; the lookup already does.
         //
-        // One other loss is not part of that policy: the input is valid OOXML
-        // and the typed lookups fall short. With another prefix for the
-        // WordprocessingML URI, `parseRunProperties` reads only `b`, `i`,
-        // `strike` and `noProof` by namespace URI inside `rPr`. Its other typed
-        // properties (`rStyle`, `rFonts`, `sz`, `color`, `u`, ...) are looked
-        // up by the literal `w:` name but skipped by local name, so they are
-        // neither parsed nor kept. `drawing` is lost the same way in this
-        // function.
+        // Another prefix for the WordprocessingML URI is no lookalike, and does
+        // not get this far: `typedModelInputXML` renames it to `w`.
         let recognizedRunChildren: Set<String> = ["rPr", "t", "oMath", "oMathPara"]
         var collectedRawElements: [RawElement] = []
         for child in element.children ?? [] {
