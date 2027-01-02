@@ -101,7 +101,8 @@ All notable changes to ooxml-swift will be documented in this file.
 - **`<`、`&` 後面緊接組合字元或 ZWJ 時，寫出的 XML 不再不合法，合法的檔案也讀得進來**（#296）— 跳脫與解參照以前以 `Character` 比對，`<` 加組合字元是另一個 `Character`，所以沒有跳脫，整份文件打不開；讀入 `&lt;` 後面接組合字元的檔案則報 `invalidEntityReference`。現在都逐 Unicode scalar 進行。tree 寫出屬性值裡的 CR LF 時也會跳脫，讀回不再變成空白。
 - **同一個 paraId 在多個 part 時，操作固定改同一份**（#297）— `word/document.xml` 優先，其餘依路徑排序；以前每次執行可能不同。
 - **tree 模式的段落與表格對到自己的節點**（#242 的這一部分）— body 層有書籤、範圍標記或內容控制項時，`wireTreeBackedViews: true` 以前會重複一段、漏一段，`ReverseExtractor.paragraphsOnly` 也因此讀錯。
-- **填 `// @slot-raw` 時認得標籤旁的 CRLF**（#163 的一部分）— `w:pPr` 前面是 CRLF 時以前會丟掉段落格式；`<w:r`、`<w:t` 後面接換行或 tab 時，以前讀不到文字與格式。
+- **填 `// @slot-raw` 時認得標籤裡外的空白與換行**（#163）— `w:pPr` 前面是 CRLF 時以前會丟掉段落格式；`<w:r`、`<w:t` 後面接換行或 tab 時，以前讀不到文字與格式；結束標籤的 `>` 前有空白時（`</w:pPr >`），以前會丟掉段落與文字格式，或把標籤讀成文字。
+  - **行為改變**：這類文件以 3.22.0 以前的版本匯出的腳本要重新匯出。舊腳本裡的預設值少了當時讀不到的文字，現在會被當成新的值，段落因此改成那個不完整的文字，而且不報錯。
 - **slot 的幾個邊界情形**：清單第一項與原文相同、後面還有項目時，也檢查跨段落的欄位（#295）；標籤後有 XML 註解時，後面的書籤與註解標記不再遺失；標籤尾端有空格而 `<w:t>` 帶 `xml:space="default"` 時，空格保留（PsychQuant/macdoc#326）。
 - **換行是 CRLF 的 JSONL 檔可以有空白行**，和 LF 的檔一樣略過；`XmlTreeWriterError` 的 `localizedDescription` 寫出原因；讀不懂的公式的 `visibleText` 不再把 `&amp;lt;` 解兩次。
 - **`paragraphsOnly` 不再無聲漏掉文字**（#284）— 段落文字以前只取直屬 run 的 `<w:t>`，定位字元、換行，以及超連結、行內內容控制項、追蹤插入裡的文字都不見，回傳值也沒有提到。

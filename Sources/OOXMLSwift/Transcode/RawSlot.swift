@@ -250,11 +250,10 @@ extension RawChannelSlotSurgery {
         for (offset, text) in texts.enumerated().dropFirst() {
             try requireWritable(text, slotName: slot.name)
             var properties = copied
-            if offset == texts.count - 1, let sectPr {
+            if offset == texts.count - 1, let sectPr, let close = properties.lastIndex(of: "<") {
                 // After the mark's rPr, and before the pPrChange that a copy
                 // does not have.
-                properties.insert(contentsOf: sectPr, at: properties.index(
-                    properties.endIndex, offsetBy: -"</w:pPr>".count))
+                properties.insert(contentsOf: sectPr, at: close)
             }
             paragraph += "<w:p w14:paraId=\"\(paraIds.next(after: slot.paraId, offset: offset))\">"
                 + properties + (text.isEmpty ? "" : runs(for: text, format: format)) + "</w:p>"

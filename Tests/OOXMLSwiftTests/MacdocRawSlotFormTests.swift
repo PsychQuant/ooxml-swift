@@ -278,6 +278,38 @@ final class MacdocRawSlotFormTests: XCTestCase {
         }
     }
 
+    /// A closing tag may have whitespace before its `>` (#163): its element
+    /// used to have no end, which dropped the paragraph's and the runs'
+    /// properties and read the markup up to the next `</w:t>` as text.
+    func testWhitespaceInClosingTags() throws {
+        for space in [" ", "\n", "\r\n"] {
+            let sectPr = "<w:sectPr\(space)><w:pgSz w:w=\"1\"/></w:sectPr\(space)>"
+            let center = #"<w:jc w:val="center"/>"#
+            func run(_ text: String, _ rPr: String = "") -> String {
+                "<w:r\(space)>\(rPr)<w:t>\(text)</w:t\(space)></w:r\(space)>"
+            }
+            func document(_ content: String) -> String {
+                Self.document("<w:p w14:paraId=\"AAAA1111\">\(content)</w:p\(space)>")
+            }
+            let whole = [SlotDesignation(name: "s", paraId: "AAAA1111")]
+            let pPr = "<w:pPr\(space)>\(center)</w:pPr\(space)>"
+            let xml = document(pPr + run("甲", Self.bold) + run("乙"))
+            XCTAssertTrue(try ScriptExporter.exportSwift(log: log(xml), slots: whole).contains("s: \"甲乙\""))
+            XCTAssertEqual(try fill(xml, whole), xml)
+            XCTAssertEqual(try fill(xml, whole, ["s": "新"]),
+                           Self.document(Self.paragraph(pPr + Self.run("新", Self.bold))))
+
+            XCTAssertEqual(try fill(document(run("甲：") + run("乙", Self.bold)), after("："), ["field": "新"]),
+                           Self.document(Self.paragraph(run("甲：") + Self.run("新", Self.bold))))
+
+            let grown = try fill(document("<w:pPr>\(center)\(sectPr)</w:pPr\(space)>"),
+                                 [SlotDesignation(name: "s", paraId: "AAAA1111", isList: true)], ["s": ["一", "二"]])
+            XCTAssertTrue(XMLParser(data: Data(grown.utf8)).parse(), grown)
+            XCTAssertEqual(grown.components(separatedBy: center).count, 3, grown)
+            XCTAssertTrue(grown.contains("\(center)\(sectPr)</w:pPr\(space)>\(Self.run("二"))</w:p>"), grown)
+        }
+    }
+
     /// The label is looked for again on import: the script may be older than
     /// the part it carries.
     func testImportChecksTheLabelAgain() throws {
