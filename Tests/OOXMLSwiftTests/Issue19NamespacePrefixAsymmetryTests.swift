@@ -83,8 +83,10 @@ final class Issue19NamespacePrefixAsymmetryTests: XCTestCase {
         for kept in ["w:val=\"center\"", "w:val=\"FF0000\"", "<w:sz w:val=\"36\"/>", "<w:pStyle w:val=\"Title\"/>"] {
             XCTAssertTrue(xml.contains(kept), "\(kept) in \(xml)")
         }
-        let root = try XCTUnwrap(XMLDocument(xmlString: xml, options: []).rootElement())
-        let paragraphs = try root.nodes(forXPath: "//*[local-name()='p']").compactMap { $0 as? XMLElement }
+        // Asked of the document: on macOS a `//` path fails on an element whose
+        // document is gone.
+        let saved = try XMLDocument(xmlString: xml, options: [])
+        let paragraphs = try saved.nodes(forXPath: "//*[local-name()='p']").compactMap { $0 as? XMLElement }
         XCTAssertEqual(paragraphs.count, 3)
         XCTAssertEqual(Set(paragraphs.map(\.uri)), ["http://schemas.openxmlformats.org/wordprocessingml/2006/main"])
     }
