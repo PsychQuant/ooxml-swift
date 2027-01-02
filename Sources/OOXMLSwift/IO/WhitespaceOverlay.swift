@@ -323,45 +323,49 @@ internal struct WhitespaceOverlay {
         return delTextWhitespaceByIndex[index]
     }
 
-    private static let textElementPattern = try! NSRegularExpression(
-        pattern: #"<w:(t|delText)(?=[\s/>])[^>]*>"#)
-
-    /// `xml` with its lost whitespace-only texts put back, or nil when none
-    /// was lost (PsychQuant/ooxml-swift#290). `xml` is a raw fragment captured
-    /// from the scanned part; the indices are those of its first `<w:t>` and
-    /// `<w:delText>`.
-    func restoringWhitespace(in xml: String, textIndex: Int, deletedTextIndex: Int) -> String? {
-        guard !whitespaceByIndex.isEmpty || !delTextWhitespaceByIndex.isEmpty else { return nil }
-        let source = xml as NSString
-        var textIndex = textIndex
-        var deletedTextIndex = deletedTextIndex
-        var result = ""
-        var copied = 0
-        for match in Self.textElementPattern.matches(
-            in: xml, range: NSRange(location: 0, length: source.length)) {
-            let name = source.substring(with: match.range(at: 1))
-            let recovered: String?
-            if name == "t" {
-                recovered = text(forElementSequenceIndex: textIndex)
-                textIndex += 1
-            } else {
-                recovered = delText(forElementSequenceIndex: deletedTextIndex)
-                deletedTextIndex += 1
+    /// Puts back into `element`, parsed by Foundation from the same XML as
+    /// `source`, every whitespace-only text it dropped from an element with
+    /// `xml:space="preserve"`, whatever the element's name (#249). The two are
+    /// walked side by side; where their children do not match, nothing below is
+    /// touched.
+    static func restorePreservedText(in element: XMLElement, from source: XmlNode) {
+        var holders = Set<ObjectIdentifier>()
+        guard collectPreservedWhitespace(source, into: &holders) else { return }
+        var pending = [(source, element)]
+        while let (source, element) = pending.popLast() {
+            let sources = source.children.filter { $0.kind == .element }
+            if sources.isEmpty {
+                if (element.stringValue ?? "").isEmpty {
+                    element.stringValue = source.children.map(\.textContent).joined()
+                }
+                continue
             }
-            guard let recovered else { continue }
-            let end = match.range.location + match.range.length
-            var opening = source.substring(with: NSRange(location: copied, length: end - copied))
-            // The dropped text leaves `<w:t …></w:t>` or `<w:t …/>`.
-            let isSelfClosing = opening.hasSuffix("/>")
-            if isSelfClosing { opening = opening.dropLast(2) + ">" }
-            guard isSelfClosing || source.range(
-                of: "</w:\(name)>", options: .anchored,
-                range: NSRange(location: end, length: source.length - end)).location != NSNotFound else { continue }
-            result += opening + escapeXMLAttribute(recovered)
-            if isSelfClosing { result += "</w:\(name)>" }
-            copied = end
+            let children = (element.children ?? []).compactMap { $0 as? XMLElement }
+            guard children.count == sources.count else { continue }
+            for (source, child) in zip(sources, children) where holders.contains(ObjectIdentifier(source)) {
+                pending.append((source, child))
+            }
         }
-        return copied == 0 ? nil : result + source.substring(from: copied)
+    }
+
+    /// Adds to `holders` every element at or below `node` that is, or leads to,
+    /// an element with `xml:space="preserve"` and only whitespace in it.
+    /// Returns whether `node` is one.
+    @discardableResult
+    private static func collectPreservedWhitespace(_ node: XmlNode, into holders: inout Set<ObjectIdentifier>) -> Bool {
+        var holds = false
+        var hasElement = false
+        for child in node.children where child.kind == .element {
+            hasElement = true
+            if collectPreservedWhitespace(child, into: &holders) { holds = true }
+        }
+        if !hasElement, node.attributeValue(prefix: "xml", localName: "space") == "preserve" {
+            let onlyText = node.children.allSatisfy { $0.kind == .text }
+            let text = node.children.map(\.textContent).joined()
+            holds = onlyText && !text.isEmpty && text.allSatisfy(\.isWhitespace)
+        }
+        if holds { holders.insert(ObjectIdentifier(node)) }
+        return holds
     }
 
     /// Diagnostic — returns the count of recovered `<w:t>` whitespace entries.

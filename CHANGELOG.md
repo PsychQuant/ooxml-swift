@@ -60,7 +60,7 @@ All notable changes to ooxml-swift will be documented in this file.
   - `RevisionView`：`.accepted`（全部接受）、`.original`（全部拒絕）、`.all`。追蹤的格式變更不套用。
   - `Paragraph.markRevisions` 與 `isMarkVisible(in:)`：段落標記本身的修訂。段落標記被刪除時，內容接到下一段。
   - `[BodyChild].blocks(showing:)`：依指定的修訂檢視列出段落與表格，標記不在該檢視裡的段落接到下一段（`BodyBlock`），中間夾著書籤或註解範圍的標記時也一樣。表格列的插入與刪除不套用。
-  - raw XML 裡只有空白的 `w:t`，讀取介面會還原；寫出的 raw XML 不變，仍是 #249。行內 `w:sdt` 之後的空白仍受 #249 的形態 2a 影響。
+  - raw XML 裡只有空白的 `w:t` 會還原（#249）。
   - 讀檔時多記下 run、`w:fldSimple`、巢狀內容控制項的子元素順序。這些紀錄不參與 `==`，也不寫出；對應的內容被改過之後就不再使用。寫檔與接受／拒絕修訂的行為不變。
 - **`DocxForm`：回報缺少的段落 ID、字級推定的依據，並可預覽表格選取**（macdoc#373、#374、#375）。`classify` 的順序與回傳型別不變。
   - `FormClassifier.classificationReport(documentXML:numberingXML:withCells:)` 回傳 `ClassificationReport`：分類結果，加上讀不到 `w14:paraId` 的段落數。
@@ -110,6 +110,10 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
+- **改寫一個段落或表格時，原樣保留的 XML 不再遺失空白與文字方塊**（#249 的形態 1、2a、4）— 改表格的一格會重寫整張表格，其他儲存格裡的這些內容以前因此遺失：
+  - 帶 `xml:space="preserve"`、只有空白的文字，在文字方塊、混有非 run 子元素的修訂、內容控制項、公式裡存檔後變成空字串。Foundation 剖析時會丟掉它們；現在剖析後先放回去，再取原樣的 XML。
+  - 文字方塊裡有公式時，整個 run 會被換成那個公式。現在 run 完整保留。**行為改變**：這種 run 的 `rawXML` 不再是公式，`semantic` 也不再是 `ommlFormula`；公式直接在 run 底下時照舊。
+  - 沒有 `xml:space="preserve"` 的純空白 `<w:t>`（形態 5）不變。
 - **非 ASCII 的命名空間前綴可以宣告在 part 的根元素上**（#126）— `<w:document xmlns:é.math="…">` 以前以 `XMLHardeningError.invalidAttributeName` 拒絕，因為根元素的屬性名稱另有一道只收 ASCII 的檢查。現在它和 `XmlTreeReader` 用同一條 XML 1.0 `Name` 規則；不合法的名稱照樣拒絕。
 - **宣告超出 `Int64` 的大小時拒絕解壓，不再當掉**（PR #154 剩下的部分，#130）— ZIP64 記錄把壓縮後大小寫成 `UInt64` 上限的小檔案，在預設上限下會讓程序中止；壓縮前大小同樣偽造時，呼叫端把上限設為 `.max` 也會。現在兩者都在解壓前以 `WordError.invalidDocx` 拒絕。
 - **刪除圖片、註解、腳註、尾註時，正文裡的引用一起移除**（#245）— `deleteImage`、`deleteComment`、`deleteFootnote`、`deleteEndnote` 以前只刪資源，讀進來的引用留在正文，存檔後指向不存在的關係、註解或註腳；編號重用時還會接到新的內容上。現在段落、表格（含巢狀）、內容控制項、超連結、欄位、修訂，以及以原始 XML 保存的內容都會處理，註解的範圍標記也一樣。沒有引用的區塊沿用原 bytes。

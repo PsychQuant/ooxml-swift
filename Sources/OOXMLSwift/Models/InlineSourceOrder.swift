@@ -144,15 +144,10 @@ final class ContentControlOrder {
 
 /// What the raw XML parts of a paragraph do not say themselves.
 final class RawInlineNotes {
-    /// Raw fragment → the same fragment with its whitespace-only texts, which
-    /// Foundation dropped when the fragment was captured. Fragments that
-    /// differ only in that whitespace share the first entry.
-    let restoredXML: [String: String]
     /// Relationship id → target, for hyperlinks inside raw fragments.
     let hyperlinkTargets: [String: String]
 
-    init(restoredXML: [String: String], hyperlinkTargets: [String: String]) {
-        self.restoredXML = restoredXML
+    init(hyperlinkTargets: [String: String]) {
         self.hyperlinkTargets = hyperlinkTargets
     }
 }

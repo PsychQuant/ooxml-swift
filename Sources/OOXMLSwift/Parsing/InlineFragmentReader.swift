@@ -274,7 +274,7 @@ struct InlineFragmentReader {
     }
 
     private func nodes(in xml: String) -> [InlineSourceNode]? {
-        InlineSourceNode.parse(notes?.restoredXML[xml] ?? xml)
+        InlineSourceNode.parse(xml)
     }
 
     private mutating func read(_ nodes: [InlineSourceNode], _ formatting: RunProperties?) {

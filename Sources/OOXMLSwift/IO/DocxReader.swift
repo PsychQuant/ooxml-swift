@@ -99,11 +99,18 @@ public struct DocxReader {
         /// `<w:delText>` elements (DOM walks them via separate `forName: "w:delText"`
         /// query, not interleaved with `<w:t>`).
         var delTextCounter: Int = 0
-        /// PsychQuant/ooxml-swift#290: raw fragments of the paragraph being
-        /// parsed that lost whitespace-only text when they were captured, with
-        /// that text put back. See `RawInlineNotes.restoredXML`.
-        var restoredXML: [String: String] = [:]
         init(overlay: WhitespaceOverlay) { self.overlay = overlay }
+    }
+
+    /// The whitespace context of a part, whose `document` was parsed from
+    /// `tree`. Also puts the whitespace-only texts Foundation dropped back into
+    /// `document`, so the raw copies the reader takes of its elements have them
+    /// (#249). The counters stay in use for what was not put back.
+    private static func whitespaceContext(for document: XMLDocument, readFrom tree: XmlTree) -> WhitespaceParseContext {
+        if let root = document.rootElement() {
+            WhitespaceOverlay.restorePreservedText(in: root, from: tree.root)
+        }
+        return WhitespaceParseContext(overlay: WhitespaceOverlay(scanning: tree.sourceBytes))
     }
 
     /// Active whitespace context for the part being parsed. Set by
@@ -163,7 +170,6 @@ public struct DocxReader {
     ///   - `parseParagraph` unrecognized-child catch-all (line ~1200)
     internal static func advanceWhitespaceCounter(forSkippedXML xml: String, includeDelText: Bool = true) {
         guard let ctx = currentWhitespaceContext else { return }
-        if includeDelText { noteLostWhitespace(in: xml) }
         ctx.counter += WhitespaceOverlay.countWtElements(in: xml)
         // v0.19.11+ (#59 B-CONT P1): also advance delText counter — raw-captured
         // wrappers can contain `<w:delText>` elements (e.g., `<w:del>` with
@@ -178,10 +184,7 @@ public struct DocxReader {
         }
     }
 
-    /// The same for an element, serialized as the raw-capture sites serialize
-    /// it. `restoredXML` is looked up by the captured text, and Foundation
-    /// writes an element without content as `<w:t></w:t>` unless it is asked
-    /// for the compact form, so the two have to ask for the same form.
+    /// The same for an element.
     private static func advanceWhitespaceCounter(forSkipped element: XMLElement, includeDelText: Bool = true) {
         advanceWhitespaceCounter(
             forSkippedXML: element.xmlString(options: .nodeCompactEmptyElement), includeDelText: includeDelText)
@@ -195,17 +198,6 @@ public struct DocxReader {
             advanceWhitespaceCounter(forSkippedXML: piece)
             if index < control.children.count { advanceWhitespaceCounter(forSkipped: control.children[index]) }
         }
-    }
-
-    /// Records `xml`, a raw fragment starting at the current counters, in
-    /// `restoredXML` if it lost whitespace. The raw copy itself stays as
-    /// captured, because the writer emits it (PsychQuant/ooxml-swift#249).
-    private static func noteLostWhitespace(in xml: String) {
-        guard let ctx = currentWhitespaceContext,
-              let restored = ctx.overlay.restoringWhitespace(
-                in: xml, textIndex: ctx.counter, deletedTextIndex: ctx.delTextCounter),
-              ctx.restoredXML[xml] == nil else { return }
-        ctx.restoredXML[xml] = restored
     }
 
     private static let relationshipIdPattern = try! NSRegularExpression(
@@ -238,9 +230,8 @@ public struct DocxReader {
                     .first { $0.id == id && $0.type == .hyperlink }?.target
             }
         }
-        let restored = currentWhitespaceContext?.restoredXML ?? [:]
-        guard !targets.isEmpty || !restored.isEmpty else { return nil }
-        return RawInlineNotes(restoredXML: restored, hyperlinkTargets: targets)
+        guard !targets.isEmpty else { return nil }
+        return RawInlineNotes(hyperlinkTargets: targets)
     }
 
     /// 讀取 .docx 檔案並解析為 WordDocument
@@ -613,7 +604,7 @@ public struct DocxReader {
         // `utf8TreeInputData` transcoded a genuinely UTF-16 document.xml,
         // where scanning the original (still-UTF-16) bytes for ASCII `<w:t>`
         // byte patterns would not find them.
-        let bodyWhitespaceContext = WhitespaceParseContext(overlay: WhitespaceOverlay(scanning: documentTree.sourceBytes))
+        let bodyWhitespaceContext = Self.whitespaceContext(for: documentXML, readFrom: documentTree)
         document.body = try Self.withWhitespaceContext(bodyWhitespaceContext) {
             try parseBody(
                 from: documentXML,
@@ -724,7 +715,7 @@ public struct DocxReader {
             // <w:p> and <w:tbl> direct children in source order. Pre-R5
             // parseContainerParagraphs silently dropped tables.
             // v0.19.10+ (#59 sub-stack B): per-header whitespace context.
-            let headerWsContext = WhitespaceParseContext(overlay: WhitespaceOverlay(scanning: headerTree.sourceBytes))
+            let headerWsContext = Self.whitespaceContext(for: headerXML, readFrom: headerTree)
             let bodyChildren = try Self.withWhitespaceContext(headerWsContext) {
                 try parseContainerBody(
                     from: headerXML,
@@ -787,7 +778,7 @@ public struct DocxReader {
             mergedRels.relationships = footerRels.relationships + relationships.relationships
             // v0.19.5+ (#56 R5 P0 #6): see header parse comment.
             // v0.19.10+ (#59 sub-stack B): per-footer whitespace context.
-            let footerWsContext = WhitespaceParseContext(overlay: WhitespaceOverlay(scanning: footerTree.sourceBytes))
+            let footerWsContext = Self.whitespaceContext(for: footerXML, readFrom: footerTree)
             let bodyChildren = try Self.withWhitespaceContext(footerWsContext) {
                 try parseContainerBody(
                     from: footerXML,
@@ -836,7 +827,7 @@ public struct DocxReader {
             // the same XML part — the byte-stream scan covers all `<w:t>` tags
             // in footnotes.xml, and the per-`<w:t>` sequence counter advances
             // monotonically across all `<w:footnote>` children.
-            let footnotesWsContext = WhitespaceParseContext(overlay: WhitespaceOverlay(scanning: footnotesTree.sourceBytes))
+            let footnotesWsContext = Self.whitespaceContext(for: footnotesXML, readFrom: footnotesTree)
             try Self.withWhitespaceContext(footnotesWsContext) {
             if let root = footnotesXML.rootElement() {
                 for child in root.children ?? [] {
@@ -894,7 +885,7 @@ public struct DocxReader {
             // PsychQuant/ooxml-swift#171 (Codex R1 MEDIUM-4): see header parse.
             document.endnotes.rootAttributes = try Self.parseContainerRootAttributes(from: Data(Self.typedModelInputXML(from: endnotesTree).utf8))
             // v0.19.10+ (#59 sub-stack B): endnotes-part-wide whitespace context.
-            let endnotesWsContext = WhitespaceParseContext(overlay: WhitespaceOverlay(scanning: endnotesTree.sourceBytes))
+            let endnotesWsContext = Self.whitespaceContext(for: endnotesXML, readFrom: endnotesTree)
             try Self.withWhitespaceContext(endnotesWsContext) {
             if let root = endnotesXML.rootElement() {
                 for child in root.children ?? [] {
@@ -957,7 +948,7 @@ public struct DocxReader {
             let commentsTree = try XmlTreeReader.parse(Self.utf8TreeInputData(commentsData, part: "word/comments.xml"))
             document.xmlTrees["word/comments.xml"] = commentsTree
             let commentsXML = try XMLDocument(xmlString: Self.typedModelInputXML(from: commentsTree), options: [])
-            let commentsWsContext = WhitespaceParseContext(overlay: WhitespaceOverlay(scanning: commentsTree.sourceBytes))
+            let commentsWsContext = Self.whitespaceContext(for: commentsXML, readFrom: commentsTree)
             document.comments = try Self.withWhitespaceContext(commentsWsContext) {
                 try parseComments(from: commentsXML)
             }
@@ -1825,7 +1816,6 @@ public struct DocxReader {
     ) throws -> Paragraph {
         var paragraph = Paragraph()
         let isoFormatter = ISO8601DateFormatter()
-        currentWhitespaceContext?.restoredXML = [:]
 
         // v0.20.3+ (#218 sub-stack E): extract w14:paraId / w14:textId on the
         // <w:p> opening tag — Word's revision-tracking GUIDs (8-char hex,
@@ -3045,8 +3035,6 @@ public struct DocxReader {
         // strict byte equality, callers can mark the part dirty and the original
         // ZIP entry stays preserved-by-default via overlay mode.
         let rawXML = element.xmlString(options: .nodeCompactEmptyElement)
-        // The whole element is what `inlineFragments` reads back.
-        noteLostWhitespace(in: rawXML)
 
         // Walk children to find <mc:Fallback> and extract its <w:r> children.
         // v0.19.11+ (#59 B-CONT P0-B): also count `<w:t>` in <mc:Choice> branches
@@ -3151,8 +3139,12 @@ public struct DocxReader {
         }
 
         // 🆕 檢查是否為 OMML 公式 (m:oMath 或 m:oMathPara)
-        // 使用 children 遍歷取代 XPath，避免 O(n²) 效能問題
-        if let oMathElement = findFirstDescendant(of: element, localNames: ["oMath", "oMathPara"]) {
+        // Only as a child of the run. `rawXML` replaces the whole run when it is
+        // written, so for an equation further down (in a text box) the text box
+        // would go; such a child is kept whole as raw XML below (#249).
+        if let oMathElement = (element.children ?? []).lazy.compactMap({ $0 as? XMLElement }).first(where: {
+            $0.localName == "oMath" || $0.localName == "oMathPara"
+        }) {
             run.rawXML = oMathElement.xmlString(options: .nodeCompactEmptyElement)
             run.semantic = SemanticAnnotation.ommlFormula
         }
