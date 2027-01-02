@@ -254,6 +254,43 @@ final class Issue203NewPartRegistrationTests: XCTestCase {
         XCTAssertEqual(saved.danglingReferences, [])
     }
 
+    func testReopeningTheLastResolvedCommentReachesTheFile() throws {
+        var document = try readAutoClosing(from: package())
+        _ = try document.insertComment(text: "check", author: "Reviewer", paragraphIndex: 0)
+        document.comments.comments[0].paraId = "0A0B0C0D"
+        document.comments.comments[0].done = true
+        let resolved = try save(document)
+        XCTAssertTrue(try XCTUnwrap(resolved.parts["word/commentsExtended.xml"]).contains(#"w15:done="1""#))
+
+        for part in ["word/comments.xml", "word/commentsExtended.xml"] {
+            var reopened = try readAutoClosing(from: resolved.url)
+            let id = try XCTUnwrap(reopened.comments.comments.first?.id)
+            reopened.comments.markAsDone(id, done: false)
+            reopened.markPartDirty(part)
+            let saved = try save(reopened)
+            XCTAssertFalse(try XCTUnwrap(saved.parts["word/commentsExtended.xml"]).contains(#"w15:done="1""#), part)
+            XCTAssertEqual(try readAutoClosing(from: saved.url).comments.comments.map(\.done), [false], part)
+            XCTAssertEqual(saved.danglingReferences, [], part)
+        }
+
+        var emptied = try readAutoClosing(from: resolved.url)
+        try emptied.deleteComment(commentId: try XCTUnwrap(emptied.comments.comments.first?.id))
+        XCTAssertFalse(try XCTUnwrap(save(emptied).parts["word/commentsExtended.xml"]).contains("0A0B0C0D"))
+    }
+
+    /// Entries without a state are the source's own and stay as they are.
+    func testAPlainExtendedPartIsKeptAsItIs() throws {
+        let extended = #"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w15:commentsEx xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"><w15:commentEx w15:paraId="0A0B0C0D" w15:done="0"/></w15:commentsEx>"#
+        let comments = #"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:comments xmlns:w="\#(w)" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:comment w:id="0" w:author="Reviewer"><w:p w14:paraId="0A0B0C0D"><w:r><w:t>old</w:t></w:r></w:p></w:comment></w:comments>"#
+        var document = try readAutoClosing(from: package(
+            parts: ["word/comments.xml": comments, "word/commentsExtended.xml": extended],
+            overrides: [("/word/comments.xml", typeBase + "comments+xml"), ("/word/commentsExtended.xml", typeBase + "commentsExtended+xml")],
+            rels: [#"<Relationship Id="rId5" Type="\#(relBase)comments" Target="comments.xml"/>"#,
+                   #"<Relationship Id="rId6" Type="http://schemas.microsoft.com/office/2011/relationships/commentsExtended" Target="commentsExtended.xml"/>"#]))
+        try document.updateComment(commentId: 0, text: "new")
+        XCTAssertEqual(try save(document).parts["word/commentsExtended.xml"], extended)
+    }
+
     func testARemovedHeaderLosesItsRegistration() throws {
         var document = try readAutoClosing(from: package())
         let header = document.addHeader(text: "top")

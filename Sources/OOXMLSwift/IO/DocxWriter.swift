@@ -393,7 +393,8 @@ public struct DocxWriter {
             }
             try finalizePartFromTree("word/comments.xml", document: &document, tempDir: tempDir)
         }
-        if let extXML = document.comments.toExtendedXML(),
+        let replacesExtended = overlayMode && archivedExtendedCommentsAreStale(in: document)
+        if let extXML = document.comments.toExtendedXML(evenWithoutState: replacesExtended),
            !overlayMode || overlayWrites("word/commentsExtended.xml", document) {
             try writeCommentsExtended(extXML, to: tempDir)
             typedWrittenParts.append(contentsOf: ["word/commentsExtended.xml"])
@@ -546,6 +547,28 @@ public struct DocxWriter {
             guard node.kind == .element, node.localName == entry else { return false }
             let type = node.attributes.first { $0.localName == "type" }?.value
             return type == nil || type == "normal"
+        }
+    }
+
+    /// Whether the source's `commentsExtended.xml` still marks a comment as
+    /// resolved or as a reply when the model has no such comment any more: the
+    /// last one was reopened or deleted. Keeping the part as it is would bring
+    /// the old state back.
+    private static func archivedExtendedCommentsAreStale(in document: WordDocument) -> Bool {
+        guard !document.comments.hasExtendedComments,
+              overlayWrites("word/commentsExtended.xml", document),
+              let archive = document.archiveTempDir,
+              let data = try? Data(contentsOf: archive.appendingPathComponent("word/commentsExtended.xml")),
+              let root = try? XmlTreeReader.parse(data).root else { return false }
+        // While comments.xml stays as it is, an entry the model matched with no
+        // comment says something the model never read.
+        let rewritesComments = document.modifiedParts.contains("word/comments.xml")
+        let known = Set(document.comments.comments.compactMap(\.paraId))
+        return root.children.contains { node in
+            guard node.kind == .element, node.localName == "commentEx" else { return false }
+            func value(_ name: String) -> String? { node.attributes.first { $0.localName == name }?.value }
+            let hasState = value("paraIdParent") != nil || ["1", "true", "on"].contains(value("done") ?? "")
+            return hasState && (rewritesComments || known.contains(value("paraId") ?? ""))
         }
     }
 

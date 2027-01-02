@@ -161,10 +161,12 @@ public struct CommentsCollection: Equatable {
     }
 
     /// 產生 commentsExtended.xml 內容（Word 2012+ 回覆支援）
-    func toExtendedXML() -> String? {
+    /// `evenWithoutState` writes one plain entry per comment when none is a
+    /// reply or resolved, to replace a part that still says otherwise.
+    func toExtendedXML(evenWithoutState: Bool = false) -> String? {
         // 只有當有回覆或已解決狀態時才需要 commentsExtended.xml
         let hasExtendedInfo = comments.contains { $0.isReply || $0.done }
-        guard hasExtendedInfo else { return nil }
+        guard hasExtendedInfo || evenWithoutState else { return nil }
 
         var xml = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
