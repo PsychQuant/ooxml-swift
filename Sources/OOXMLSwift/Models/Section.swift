@@ -516,6 +516,9 @@ internal struct SectionChild: Equatable {
 internal struct SectionSource: Equatable {
     let children: [SectionChild]
     let typedAtRead: [SectionChild]
+    /// `xmlns:*` attributes the children had in scope from `<w:sectPr>` or an
+    /// ancestor below the root element, which the children's text lacks.
+    var namespaceAttributes: String = ""
 
     /// The children no typed field holds.
     var unmodelled: [SectionChild] {
@@ -618,7 +621,7 @@ extension SectionProperties {
     func toXML() -> String {
         let typed = typedChildren()
         let children = source?.merged(with: typed) ?? typed.map(\.xml)
-        return "<w:sectPr\(rsidAttributesXML())>" + children.joined() + "</w:sectPr>"
+        return "<w:sectPr\(source?.namespaceAttributes ?? "")\(rsidAttributesXML())>" + children.joined() + "</w:sectPr>"
     }
 
     /// The children the typed fields describe, in schema order.

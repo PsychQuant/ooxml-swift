@@ -150,4 +150,19 @@ final class Issue200_307SectPrRewriteTests: XCTestCase {
         XCTAssertTrue(out.contains(
             #"<w:sectPr><w:headerReference w:type="default" r:id="\#(header.id)"/>\#(settings)</w:sectPr>"#), out)
     }
+
+    /// A prefix declared on `<w:sectPr>` or above it, not on the root, goes
+    /// with the children that are kept as they were.
+    func testAKeptChildKeepsTheNamespaceItUses() throws {
+        let local = #"<w:sectPr xmlns:q="urn:example:q" xmlns:unused="urn:example:u"><w:pgSz w:w="111" w:h="222" q:a="1"/></w:sectPr>"#
+        let inherited = #"<w:p xmlns:v2="urn:example:v2"><w:pPr><w:sectPr><w:pgSz w:w="333" w:h="444" v2:a="1"/></w:sectPr></w:pPr><w:r><w:t>x</w:t></w:r></w:p>"#
+        let url = try DocumentXmlFixture.write(inherited + local)
+        var document = try readAutoClosing(from: url)
+        try document.updateParagraph(at: 0, text: "y")
+        try document.setTitlePageDistinct(sectionIndex: 0, enabled: true)
+        let out = try DocumentXmlFixture.documentXML(of: document)
+        XCTAssertTrue(out.contains(#"<w:sectPr xmlns:q="urn:example:q"><w:pgSz w:w="111" w:h="222" q:a="1"/><w:titlePg/></w:sectPr>"#), out)
+        XCTAssertTrue(out.contains(#"<w:sectPr xmlns:v2="urn:example:v2"><w:pgSz w:w="333" w:h="444" v2:a="1"/></w:sectPr>"#), out)
+        XCTAssertEqual(BodySurgery.unboundPrefixes(try XmlTreeReader.parse(Data(out.utf8)).root, scope: []), [])
+    }
 }

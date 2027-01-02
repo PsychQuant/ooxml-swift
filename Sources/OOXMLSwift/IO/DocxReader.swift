@@ -4808,7 +4808,24 @@ public struct DocxReader {
                 name: name, referenceType: referenceType,
                 xml: child.xmlString(options: .nodeCompactEmptyElement)))
         }
-        props.source = SectionSource(children: children, typedAtRead: props.typedChildren())
+        // The root's declarations are written back with the root. One further
+        // down would be lost with its element, and a kept child that uses the
+        // prefix would no longer be well-formed.
+        var bindings: [String: String] = [:]
+        var ancestor: XMLNode? = element
+        while let current = ancestor as? XMLElement, current.parent is XMLElement {
+            for namespace in current.namespaces ?? [] {
+                guard let prefix = namespace.name, !prefix.isEmpty, bindings[prefix] == nil,
+                      children.contains(where: { $0.xml.contains(prefix + ":") }) else { continue }
+                bindings[prefix] = namespace.stringValue ?? ""
+            }
+            ancestor = current.parent
+        }
+        let namespaceAttributes = bindings.keys.sorted().map { prefix in
+            " xmlns:\(prefix)=\"\(escapeXMLAttribute(bindings[prefix] ?? ""))\""
+        }.joined()
+        props.source = SectionSource(
+            children: children, typedAtRead: props.typedChildren(), namespaceAttributes: namespaceAttributes)
 
         return props
     }

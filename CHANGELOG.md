@@ -113,7 +113,7 @@ All notable changes to ooxml-swift will be documented in this file.
 - **同一種 relationship 宣告兩次時，第二個不再無聲消失**（#201）— settings、numbering、註解、註腳、尾註的第二個關係原樣保留。styles 與 fontTable 指到兩個不同的 part 時，以既有的 `DocumentFormattingProfileError.duplicateRelationship` 拒絕寫出（PsychQuant/macdoc#196 的規則），以前第二個先被丟掉，這個檢查看不到。
 - **執行腳本時，檔案系統的錯誤改用 `ScriptPipelineError`**（#108）— 輸出資料夾不存在、沒有寫入權限、檔名太長、寫出失敗，以及腳本、範本或比對用的檔案讀不出來，以前丟出 Foundation 的原始錯誤，還指著呼叫端沒聽過的暫存檔。現在新增五個 case：`outputDirectoryMissing`、`outputDirectoryNotWritable`、`outputNameTooLong`、`outputWriteFailed`、`inputUnreadable`，訊息只寫呼叫端給的路徑。對 `ScriptPipelineError` 寫窮舉 `switch` 的呼叫端要補上。
   - 暫存檔名不再包含輸出檔名，所以檔案系統接受的檔名都能用，以前要再短 52 個字元。
-- **改一項版面設定時，`<w:sectPr>` 的其他設定原樣保留**（#307）— 以前 `addHeader`、改邊界或欄數會把整段 `sectPr` 依 typed 欄位重寫，直排（`textDirection`）、紙匣（`paperSrc`）、註腳與尾註編號（`footnotePr`、`endnotePr`）、`bidi`、`rtlGutter` 等模型沒有欄位的設定，以及 `pgSz` 的 `w:code` 這類屬性，都無聲消失。現在只重寫改過的那一項，其餘沿用來源的原文。
+- **改一項版面設定時，`<w:sectPr>` 的其他設定原樣保留**（#307）— 以前 `addHeader`、改邊界或欄數會把整段 `sectPr` 依 typed 欄位重寫，直排（`textDirection`）、紙匣（`paperSrc`）、註腳與尾註編號（`footnotePr`、`endnotePr`）、`bidi`、`rtlGutter` 等模型沒有欄位的設定，以及 `pgSz` 的 `w:code` 這類屬性，都無聲消失。現在只重寫改過的那一項，其餘沿用來源的原文，來源在 `sectPr` 或外層宣告的命名空間也一起保留。
   - `pageNumberStartValue` 單獨設定時也寫出 `<w:pgNumType w:start="…"/>`，以前要同時有 `pageNumberFormat`。
   - **行為改變**：來源沒有 `<w:cols>`、`<w:docGrid>`、`<w:pgSz>` 或 `<w:pgMar>`，而且沒有改過時，不再補上預設值。
   - **行為改變**：`<w:titlePg w:val="0"/>` 讀成關閉，以前讀成開啟。`<w:lnNumType>` 沒有 `w:restart` 時讀成 `.newPage`（schema 的預設），以前讀成 `.continuous`，重寫後行號就不再每頁重新起算。
