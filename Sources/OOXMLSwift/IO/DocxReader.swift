@@ -181,6 +181,25 @@ public struct DocxReader {
         }
     }
 
+    /// The same for an element, serialized as the raw-capture sites serialize
+    /// it. `restoredXML` is looked up by the captured text, and Foundation
+    /// writes an element without content as `<w:t></w:t>` unless it is asked
+    /// for the compact form, so the two have to ask for the same form.
+    private static func advanceWhitespaceCounter(forSkipped element: XMLElement, includeDelText: Bool = true) {
+        advanceWhitespaceCounter(
+            forSkippedXML: element.xmlString(options: .nodeCompactEmptyElement), includeDelText: includeDelText)
+    }
+
+    /// The same for an inline content control, whose raw text is kept in
+    /// pieces around its nested controls.
+    private static func advanceWhitespaceCounter(forSkipped control: ContentControl) {
+        let pieces = control.contentOrder?.pieces ?? [control.content]
+        for (index, piece) in pieces.enumerated() {
+            advanceWhitespaceCounter(forSkippedXML: piece)
+            if index < control.children.count { advanceWhitespaceCounter(forSkipped: control.children[index]) }
+        }
+    }
+
     /// Records `xml`, a raw fragment starting at the current counters, in
     /// `restoredXML` if it lost whitespace. The raw copy itself stays as
     /// captured, because the writer emits it (PsychQuant/ooxml-swift#249).
@@ -1786,7 +1805,7 @@ public struct DocxReader {
                 // inside this raw-captured body-level element during pre-scan,
                 // but parseRun won't visit them (we never descend into raw
                 // block elements). Advance counter to keep parser+scanner in sync.
-                Self.advanceWhitespaceCounter(forSkippedXML: el.xmlString)
+                Self.advanceWhitespaceCounter(forSkipped: el)
             }
         }
         return children
@@ -1990,7 +2009,7 @@ public struct DocxReader {
                     // inside this raw-captured wrapper during pre-scan, but
                     // parseRun won't visit them. Advance counter so the next
                     // real `parseRun` query stays in sync with scanner index.
-                    Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                    Self.advanceWhitespaceCounter(forSkipped: childElement)
                     // v0.19.4+ (#56 R3-NEW-4): also publish a typed Revision so
                     // MCP get_revisions / accept_revision / reject_revision tools
                     // see the wrapper. The flag tells accept/reject to strip /
@@ -2045,7 +2064,7 @@ public struct DocxReader {
                         UnrecognizedChild(name: "del", rawXML: childElement.xmlString(options: .nodeCompactEmptyElement), position: childPosition)
                     )
                     // v0.19.11+ (#59 B-CONT P0-B): see "ins" case for rationale.
-                    Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                    Self.advanceWhitespaceCounter(forSkipped: childElement)
                     // v0.19.4+ (#56 R3-NEW-4): publish typed Revision (see "ins" case).
                     var rev = Revision(
                         id: revId, type: .deletion, author: author,
@@ -2107,7 +2126,7 @@ public struct DocxReader {
                         UnrecognizedChild(name: "moveFrom", rawXML: childElement.xmlString(options: .nodeCompactEmptyElement), position: childPosition)
                     )
                     // v0.19.11+ (#59 B-CONT P0-B): see "ins" case for rationale.
-                    Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                    Self.advanceWhitespaceCounter(forSkipped: childElement)
                     // v0.19.4+ (#56 R3-NEW-4): publish typed Revision (see "ins" case).
                     var rev = Revision(
                         id: revId, type: .moveFrom, author: author,
@@ -2147,7 +2166,7 @@ public struct DocxReader {
                         UnrecognizedChild(name: "moveTo", rawXML: childElement.xmlString(options: .nodeCompactEmptyElement), position: childPosition)
                     )
                     // v0.19.11+ (#59 B-CONT P0-B): see "ins" case for rationale.
-                    Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                    Self.advanceWhitespaceCounter(forSkipped: childElement)
                     // v0.19.4+ (#56 R3-NEW-4): publish typed Revision (see "ins" case).
                     var rev = Revision(
                         id: revId, type: .moveTo, author: author,
@@ -2236,7 +2255,7 @@ public struct DocxReader {
                 // v0.19.12+ (#59 B-CONT-2 P0, R2 finding): scanner counts inner
                 // `<w:t>` elements during pre-scan; parser doesn't descend into
                 // raw-carrier. Advance counter to keep alignment.
-                Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                Self.advanceWhitespaceCounter(forSkipped: childElement)
 
             case "customXml":
                 // v0.19.0+ (#56) Phase 4: custom XML wrapper raw-carrier.
@@ -2244,7 +2263,7 @@ public struct DocxReader {
                     CustomXmlBlock(rawXML: childElement.xmlString(options: .nodeCompactEmptyElement), position: childPosition)
                 )
                 // v0.19.12+ (#59 B-CONT-2 P0): see smartTag case.
-                Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                Self.advanceWhitespaceCounter(forSkipped: childElement)
 
             case "dir":
                 // v0.19.0+ (#56) Phase 4: directional override (RTL / LTR) wrapper.
@@ -2252,7 +2271,7 @@ public struct DocxReader {
                     BidiOverrideBlock(element: .dir, rawXML: childElement.xmlString(options: .nodeCompactEmptyElement), position: childPosition)
                 )
                 // v0.19.12+ (#59 B-CONT-2 P0): see smartTag case.
-                Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                Self.advanceWhitespaceCounter(forSkipped: childElement)
 
             case "bdo":
                 // v0.19.0+ (#56) Phase 4: bidirectional override wrapper.
@@ -2260,7 +2279,7 @@ public struct DocxReader {
                     BidiOverrideBlock(element: .bdo, rawXML: childElement.xmlString(options: .nodeCompactEmptyElement), position: childPosition)
                 )
                 // v0.19.12+ (#59 B-CONT-2 P0): see smartTag case.
-                Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                Self.advanceWhitespaceCounter(forSkipped: childElement)
 
             case "bookmarkStart":
                 // v0.19.0+ (PsychQuant/che-word-mcp#56) Phase 2: source-side
@@ -2297,7 +2316,9 @@ public struct DocxReader {
                 // `Paragraph.toXMLSortedByPosition` (otherwise the post-content
                 // legacy emit forces it to end-of-paragraph).
                 let control = try SDTParser.parseSDT(from: childElement, position: childPosition)
-                if control.children.isEmpty { Self.noteLostWhitespace(in: control.content) }
+                // Its `w:t` elements are in the scanner's count and no run
+                // is parsed for them.
+                Self.advanceWhitespaceCounter(forSkipped: control)
                 paragraph.contentControls.append(control)
 
             case "hyperlink":
@@ -2368,7 +2389,7 @@ public struct DocxReader {
                 // v0.19.11+ (#59 B-CONT P0-B): scanner counted any `<w:t>`
                 // inside this raw-captured paragraph child during pre-scan,
                 // but parseRun won't visit them. Advance counter accordingly.
-                Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                Self.advanceWhitespaceCounter(forSkipped: childElement)
                 if DocxReader.debugLoggingEnabled {
                     let line = "DocxReader.parseParagraph: captured unmodeled element \(name) at position \(childPosition)\n"
                     if let data = line.data(using: .utf8) {
@@ -2751,7 +2772,7 @@ public struct DocxReader {
                 // raw fallback fix — scanner counts inner `<w:t>` during pre-scan
                 // for container parts (header/footer/footnote/endnote), but
                 // parser doesn't descend into raw block elements. Advance counter.
-                Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                Self.advanceWhitespaceCounter(forSkipped: childElement)
             }
         }
         return children
@@ -2989,13 +3010,13 @@ public struct DocxReader {
                 runs.append(run)
                 children.append(.run(run))
             } else {
-                children.append(.rawXML(childElement.xmlString))
+                children.append(.rawXML(childElement.xmlString(options: .nodeCompactEmptyElement)))
                 // v0.19.12+ (#59 B-CONT-2 P0, R2 finding): non-`<w:r>` children
                 // (e.g., nested `<mc:AlternateContent>`, `<w:fldSimple>`) are
                 // silently skipped here. This is an independent content-loss
                 // bug, but at minimum advance the whitespace counter so any
                 // inner `<w:t>` doesn't desync subsequent overlay lookups.
-                Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                Self.advanceWhitespaceCounter(forSkipped: childElement)
             }
         }
 
@@ -3027,6 +3048,8 @@ public struct DocxReader {
         // strict byte equality, callers can mark the part dirty and the original
         // ZIP entry stays preserved-by-default via overlay mode.
         let rawXML = element.xmlString(options: .nodeCompactEmptyElement)
+        // The whole element is what `inlineFragments` reads back.
+        noteLostWhitespace(in: rawXML)
 
         // Walk children to find <mc:Fallback> and extract its <w:r> children.
         // v0.19.11+ (#59 B-CONT P0-B): also count `<w:t>` in <mc:Choice> branches
@@ -3052,7 +3075,7 @@ public struct DocxReader {
             } else if childElement.localName == "Choice" {
                 // Skip Choice subtree but compensate the counter for any
                 // `<w:t>` elements scanner pre-scanned inside it.
-                Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                Self.advanceWhitespaceCounter(forSkipped: childElement)
             }
         }
 
@@ -3172,7 +3195,7 @@ public struct DocxReader {
         //
         // Foreign-namespace note (#19): the typed `rPr` lookup above matches by
         // namespace URI (`wordChild`), so the `rPr` container is found under any
-        // prefix bound to the transitional WordprocessingML URI. This allowlist
+        // prefix bound to the WordprocessingML URI. This allowlist
         // matches by local name only. A lookalike such as
         // `<x:rPr xmlns:x="other-ns">` is therefore neither parsed as run
         // properties nor kept in `rawElements`; foreign children whose local
@@ -3182,16 +3205,14 @@ public struct DocxReader {
         // document ever carries a foreign `rPr` that matters, make this
         // allowlist check the namespace too; the lookup already does.
         //
-        // Two other losses are not part of that policy: the input is valid
-        // OOXML and the typed lookups fall short.
-        //   - Another prefix for the transitional URI: inside `rPr`,
-        //     `parseRunProperties` reads only `b`, `i`, `strike` and `noProof`
-        //     by namespace URI. Its other typed properties (`rStyle`, `rFonts`,
-        //     `sz`, `color`, `u`, ...) are looked up by the literal `w:` name
-        //     but skipped by local name, so they are neither parsed nor kept.
-        //     `drawing` is lost the same way in this function.
-        //   - Strict OOXML binds `w` to another URI, so `t` is dropped here
-        //     along with `rPr`: the run loses its text, not only its formatting.
+        // One other loss is not part of that policy: the input is valid OOXML
+        // and the typed lookups fall short. With another prefix for the
+        // WordprocessingML URI, `parseRunProperties` reads only `b`, `i`,
+        // `strike` and `noProof` by namespace URI inside `rPr`. Its other typed
+        // properties (`rStyle`, `rFonts`, `sz`, `color`, `u`, ...) are looked
+        // up by the literal `w:` name but skipped by local name, so they are
+        // neither parsed nor kept. `drawing` is lost the same way in this
+        // function.
         let recognizedRunChildren: Set<String> = ["rPr", "t", "drawing", "oMath", "oMathPara"]
         var collectedRawElements: [RawElement] = []
         for child in element.children ?? [] {
@@ -3222,7 +3243,7 @@ public struct DocxReader {
             // synthetic emission would produce empty `<w:delText></w:delText>`
             // because run.text is "" (parseRun's `<w:t>` loop never sees delText).
             let isDelText = (localName == "delText")
-            Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString, includeDelText: !isDelText)
+            Self.advanceWhitespaceCounter(forSkipped: childElement, includeDelText: !isDelText)
         }
         if !collectedRawElements.isEmpty {
             run.rawElements = collectedRawElements
@@ -4393,7 +4414,7 @@ public struct DocxReader {
                 // Not covered here: a `w:sdt` wrapping a whole `w:tr` or
                 // `w:tc` is skipped by `parseTable` / `parseTableRow`
                 // without being counted (#249).
-                Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                Self.advanceWhitespaceCounter(forSkipped: childElement)
             }
         }
 

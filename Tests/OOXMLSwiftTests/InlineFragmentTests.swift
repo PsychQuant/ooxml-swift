@@ -304,6 +304,26 @@ final class InlineFragmentTests: XCTestCase {
             ["a", " ", "<tab>", "  "])
     }
 
+    /// Foundation on macOS drops whitespace-only text, and the reader looks it
+    /// up by counting `<w:t>`; text kept as raw XML has to be counted too.
+    func testWhitespaceOnlyTextAfterRawParts() throws {
+        let space = #"<w:r><w:t xml:space="preserve"> </w:t></w:r>"#
+        func run(_ text: String) -> String { "<w:r><w:t>\(text)</w:t></w:r>" }
+        func control(_ content: String) -> String { "<w:sdt><w:sdtContent>\(content)</w:sdtContent></w:sdt>" }
+        XCTAssertEqual(
+            try outline(control(run("a")) + space + run("b") + space + run("c")),
+            ["a", " ", "b", " ", "c"])
+        XCTAssertEqual(
+            try outline(control(run("a") + space + control(run("b") + space + run("c")) + run("d")) + space + run("e")),
+            ["a", " ", "b", " ", "c", "d", " ", "e"])
+        XCTAssertEqual(
+            try outline(#"<mc:AlternateContent><mc:Choice Requires="wps">\#(run("a"))\#(space)\#(run("b"))</mc:Choice><mc:Fallback>\#(run("z"))</mc:Fallback></mc:AlternateContent>\#(space)\#(run("c"))"#),
+            ["a", " ", "b", " ", "c"])
+        XCTAssertEqual(
+            try outline(#"<w:fldSimple w:instr="X"><w:hyperlink w:anchor="x">\#(run("a"))\#(space)</w:hyperlink></w:fldSimple>\#(run("b"))\#(space)\#(run("c"))"#),
+            ["a", " ", "b", " ", "c"])
+    }
+
     // MARK: - Blocks
 
     func testParagraphWithoutAVisibleMarkIsJoinedWithTheNext() throws {
