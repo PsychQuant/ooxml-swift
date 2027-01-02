@@ -103,6 +103,7 @@ All notable changes to ooxml-swift will be documented in this file.
 ### Fixed
 
 - **第一次新增註解、註腳、尾註、清單定義或設定時，存檔會登記這個 part**（#203、PsychQuant/che-word-mcp#301）— 從檔案讀入的文件以前只在新增頁首、頁尾、圖片、超連結，或呼叫端自己標記時，才重寫 `[Content_Types].xml` 與 `word/_rels/document.xml.rels`。所以第一個註解會寫出 `word/comments.xml`，卻沒有 Override 與 relationship，Word 顯示空白的註解。現在比對的是這次實際寫出的 part。
+  - 來源沒有 `docProps/core.xml` 或 `docProps/app.xml` 時，第一次寫出它們的存檔也在 `_rels/.rels` 加上關係。以前檔案寫了，標題與作者等屬性卻讀不到。
   - 重寫這兩個檔時不再當成刪除：只有分隔線的註腳與尾註、沒有回覆或已解決註解的 `commentsExtended.xml`、以絕對路徑指到的頁首頁尾、外部連結的圖片。它們以前會失去登記，檔案卻還在。
   - 來源沒有的 `fontTable.xml`、`settings.xml`、`docProps/*` 不再被登記成不存在的 part；範本與含巨集文件的主 part 保留原本的 content type；圖片的 `Target` 與註解、註腳、尾註的 relationship id 保留來源的寫法；用單引號寫的 `[Content_Types].xml` 不再遺失原有的宣告。
   - 刪掉最後一個註解、註腳或尾註後存檔，舊內容不再留在檔案裡。

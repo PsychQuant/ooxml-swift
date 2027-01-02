@@ -181,6 +181,36 @@ final class Issue203NewPartRegistrationTests: XCTestCase {
         XCTAssertEqual(saved.rows("hyperlink"), ["rId77 https://example.com/"])
     }
 
+    /// The package finds its properties through `_rels/.rels`.
+    func testFirstDocumentPropertiesAreRegisteredInThePackage() throws {
+        let type = "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties"
+        let source = try package()
+        for operationFirst in [false, true] {
+            var document = try readAutoClosing(from: source)
+            if operationFirst {
+                try document.apply(operations: [.addRelationship(
+                    part: "_rels/.rels", id: "rId9", type: "urn:example:other", target: "word/styles.xml", targetMode: nil)])
+            }
+            document.properties.title = "Title"
+            document.markPartDirty("docProps/core.xml")
+            let saved = try save(document)
+            let rels = try XCTUnwrap(saved.parts["_rels/.rels"])
+            let rows = PackageInspector.scanRelsDescriptors(Data(rels.utf8), part: "_rels/.rels").descriptors
+            XCTAssertEqual(rows.filter { $0.type == type }.map(\.target), ["docProps/core.xml"], rels)
+            XCTAssertEqual(Set(rows.map(\.id)).count, rows.count, rels)
+            XCTAssertTrue(saved.declares("docProps/core.xml"))
+            // The source's own rows are kept. (An operation on a part that was
+            // not loaded starts from an empty one, which is not this test's.)
+            if operationFirst { continue }
+            XCTAssertEqual(rows.map(\.target), ["word/document.xml", "docProps/core.xml"], rels)
+
+            var again = try readAutoClosing(from: saved.url)
+            again.properties.title = "Other"
+            again.markPartDirty("docProps/core.xml")
+            XCTAssertEqual(try save(again).parts["_rels/.rels"], rels, "a registered part is not registered twice")
+        }
+    }
+
     // MARK: - A part the typed model does not list is not a deleted part
 
     private func notes(_ kind: String, extra: String = "") -> String {

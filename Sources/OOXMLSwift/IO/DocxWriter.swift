@@ -293,10 +293,13 @@ public struct DocxWriter {
             typedWrittenParts.append(contentsOf: ["[Content_Types].xml"])
         }
         if !overlayMode {
-            // Top-level _rels/.rels is read-only in overlay mode (preserved
-            // verbatim from the source archive). Scratch mode emits a fresh one.
+            // Scratch mode emits a fresh _rels/.rels. Overlay mode keeps the
+            // source's and adds a row only for a properties part this save
+            // adds to the package.
             try writeRelationships(to: tempDir)
             typedWrittenParts.append(contentsOf: ["_rels/.rels"])
+        } else {
+            try registerNewPropertiesParts(of: &document, in: tempDir)
         }
         if needsDocumentRels {
             try writeDocumentRelationships(to: tempDir, document: document)
@@ -616,18 +619,51 @@ public struct DocxWriter {
         let missing = singletonParts(of: document).filter {
             $0.isPresent && overlayWrites($0.path, document) && !types.contains($0.type) && !targets.contains("/" + $0.path)
         }
-        guard !missing.isEmpty else { return tree }
+        return adding(missing.map { ($0.type, $0.target) }, to: tree)
+    }
+
+    /// `tree` (a relationships part) with a row for each of `relationships`.
+    private static func adding(_ relationships: [(type: String, target: String)], to tree: XmlTree) -> XmlTree {
+        guard !relationships.isEmpty else { return tree }
+        let rows = tree.root.children.filter { $0.kind == .element && $0.localName == "Relationship" }
         let allocator = RelationshipIdAllocator(
-            originalRelsXML: "", additionalReservedIds: rows.compactMap { value($0, "Id") })
+            originalRelsXML: "", additionalReservedIds: rows.compactMap { $0.attributeValue(prefix: nil, localName: "Id") })
         let result = tree.deepCopy()
-        for part in missing {
+        for relationship in relationships {
             result.root.children.append(.element(
                 prefix: tree.root.prefix, localName: "Relationship", namespaceURI: ProfileXML.relationshipsNS,
                 attributes: [XmlAttribute(localName: "Id", value: allocator.allocate()),
-                             XmlAttribute(localName: "Type", value: part.type),
-                             XmlAttribute(localName: "Target", value: part.target)]))
+                             XmlAttribute(localName: "Type", value: relationship.type),
+                             XmlAttribute(localName: "Target", value: relationship.target)]))
         }
         return result
+    }
+
+    /// The package finds `docProps/core.xml` and `docProps/app.xml` through
+    /// `_rels/.rels`. A source without them has no row, so the first save that
+    /// writes one adds it. A source whose row names another part keeps it.
+    private static func registerNewPropertiesParts(of document: inout WordDocument, in tempDir: URL) throws {
+        let part = "_rels/.rels"
+        let written = [("docProps/core.xml", corePropertiesRelationshipType), ("docProps/app.xml", appPropertiesRelationshipType)]
+            .filter { document.modifiedParts.contains($0.0) }
+        guard !written.isEmpty else { return }
+        let url = tempDir.appendingPathComponent(part)
+        let isFresh = document.treeFreshParts.contains(part) && document.modifiedParts.contains(part)
+        let source: XmlTree
+        if isFresh, let tree = document.xmlTrees[part] {
+            source = tree
+        } else {
+            guard let data = try? Data(contentsOf: url) else { return }
+            source = try XmlTreeReader.parse(data)
+        }
+        let rows = source.root.children.filter { $0.kind == .element && $0.localName == "Relationship" }
+        func kind(_ type: String) -> String { type.components(separatedBy: "/").last ?? type }
+        let kinds = Set(rows.compactMap { $0.attributeValue(prefix: nil, localName: "Type") }.map(kind))
+        let missing = written.filter { !kinds.contains(kind($0.1)) }
+        guard !missing.isEmpty else { return }
+        let tree = adding(missing.map { ($0.1, $0.0) }, to: source)
+        // A tree an operation left is published at the end of the save.
+        if isFresh { document.xmlTrees[part] = tree } else { try XmlTreeWriter.serialize(tree).write(to: url) }
     }
 
     /// Whether a source header or footer relationship is one `DocxReader`
@@ -929,13 +965,18 @@ public struct DocxWriter {
 
     // MARK: - Relationships
 
+    private static let corePropertiesRelationshipType =
+        "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties"
+    private static let appPropertiesRelationshipType =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties"
+
     private static func writeRelationships(to baseURL: URL) throws {
         let xml = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
         <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
             <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
-            <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>
-            <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>
+            <Relationship Id="rId2" Type="\(corePropertiesRelationshipType)" Target="docProps/core.xml"/>
+            <Relationship Id="rId3" Type="\(appPropertiesRelationshipType)" Target="docProps/app.xml"/>
         </Relationships>
         """
 
