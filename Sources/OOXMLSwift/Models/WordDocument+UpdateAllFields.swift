@@ -541,6 +541,15 @@ extension WordDocument {
                     runs[idx].text = newText
                     rewrote = true
                 }
+                // Word can split a result over several runs: the number is in
+                // the first one now, so the rest of the old one has to go.
+                for index in runs.indices where index > idx && index < field.endRunIdx {
+                    if let rawXML = runs[index].rawXML {
+                        let emptied = rewriteCanonicalCachedText(rawXML, newValue: "").0
+                        if emptied != rawXML { runs[index].rawXML = emptied; rewrote = true }
+                    }
+                    if !runs[index].text.isEmpty { runs[index].text = ""; rewrote = true }
+                }
                 return rewrote
             }
         }

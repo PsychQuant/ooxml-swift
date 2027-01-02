@@ -180,4 +180,23 @@ final class Issue26UpdateFieldsInContainersTests: XCTestCase {
         XCTAssertEqual(doc.updateAllFields(), ["Figure": 1, "Table": 1])
         XCTAssertEqual(doc.modifiedParts, before)
     }
+
+    /// A result split over several runs became the new number followed by the
+    /// rest of the old one ("1" and "0" gave "20" for the second field).
+    func testResultSplitOverSeveralRunsIsReplacedWhole() throws {
+        var runs = fieldRuns(result: "1")
+        runs.insert(Run(text: "0"), at: 4)
+        var raw = Run(text: "")
+        raw.rawXML = "<w:t>0</w:t>"
+        runs.insert(raw, at: 5)
+        var para = Paragraph(runs: runs + [Run(text: " after")])
+        para.hyperlinks = [Hyperlink(id: "h", runs: runs, anchor: "x", children: runs.map { .run($0) })]
+        var doc = document(para)
+        XCTAssertEqual(doc.updateAllFields(), ["Figure": 2])
+        let result = try paragraph(0, of: doc)
+        XCTAssertEqual(result.runs.map(\.text).joined(), "1 after")
+        XCTAssertEqual(result.runs[5].rawXML, "<w:t></w:t>")
+        XCTAssertEqual(result.hyperlinks[0].text, "2")
+        XCTAssertEqual(result.hyperlinks[0].children, result.hyperlinks[0].runs.map { .run($0) })
+    }
 }

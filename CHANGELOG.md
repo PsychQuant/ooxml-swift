@@ -125,6 +125,7 @@ All notable changes to ooxml-swift will be documented in this file.
 - **欄位指令被拆成多個 run 時整段讀出**（#26）— 改過欄位代碼後，Word 常把一個指令拆到好幾個 `w:instrText`。`FieldParser` 以前只留最後一段，這種 SEQ 認不出來，`updateAllFields` 也就不計數。**行為改變**：現在接成完整的指令。
 - **把公式放到段落最後時，也在 `insertFootnote`、`insertEndnote` 加的註標後面**（#205）— **行為改變**：`spliceOMath(…, position: .atEnd)` 以前把公式寫在這些註標前面。註標只在有東西要放到它後面時才記下位置，其餘情況照舊寫在最後，讀入再存檔的內容不變。`inlineFragments` 的順序相同。
 - **`updateAllFields` 也更新超連結、`w:fldSimple`、`mc:AlternateContent` 與行內內容控制項裡的 SEQ**（#26）— **行為改變**：這些容器裡的 SEQ 以前不計數也不改寫，現在依文件順序一起編號，所以同一份文件後面的編號可能比以前大。`mc:AlternateContent` 只算一次；兩個分支的欄位相同時都寫入同一個號碼。`w:fldSimple` 沒有結果文字時補上一個 run，有 `\h` 的除外。超連結裡不是 run 的內容留在原位。還沒有涵蓋：超連結或內容控制項裡面的 `w:fldSimple`。
+- **`updateAllFields` 換掉整個結果**（#26）— 一個 SEQ 的結果被拆成多個 run 時，以前只換掉第一個，後面的舊數字留著，例如 `1`、`0` 更新成 1 會變成 `10`。段落直屬的 run 與超連結都一樣。
 - **取代文字後，同一段有 `mc:AlternateContent` 的文件存得了檔** — 段落裡有 `mc:AlternateContent` 時，就算它的 fallback 沒有比對到任何文字，`replaceText` 也會把它記成改過，存檔時丟出 `RoundtripError.unserializedFallbackEdit`。現在只有真的改到 fallback 才會。
 - **跨 run 的文字取代保留後面 run 的格式**（#193）— **行為改變**：比對到的文字跨越多個 run、而取代文字的字數相同時，取代文字依原本的 run 邊界切開，每個字沿用原位置那個字的格式；以前全部併進第一個 run，後面 run 的字型等格式會遺失。字數不同時仍整段沿用比對起點那個 run 的格式，規則寫在 `TextReplacementEngine` 的說明裡。正規表示式以展開後的文字計算字數。超連結、`w:fldSimple`、頁首頁尾、註腳與行內內容控制項都適用。行內內容控制項裡被改動的 `w:t` 若開頭或結尾是空白，會補上 `xml:space="preserve"`，否則 Word 會丟掉那個空白。
 - **run 以組合字元開頭時，文字取代改到正確的位置**（#193）— Word 可能把一個字和它的附加符號（例如聲調、泰文母音）拆到兩個 run。以前同一段後面的比對都會往前偏一個字，改掉不相干的文字。正規表示式的比對若只含一個字的一部分，那個字不改，現在也不再算進取代次數。
