@@ -40,7 +40,19 @@ public enum ReplaceError: Error, Equatable {
 ///
 /// Core algorithm: flatten runs into a single string + offset map, find matches
 /// on the flat string, splice replacements back preserving run boundaries.
-/// The replacement text inherits the *starting run's* formatting.
+///
+/// Formatting of the replacement (PsychQuant/ooxml-swift#193), counted in
+/// characters as Swift's `String` counts them:
+/// - A match inside one run: the replacement keeps that run's formatting.
+/// - A match across runs, replacement of the **same length**: the replacement
+///   is cut at the old run boundaries, so every character keeps the formatting
+///   of the character in its place.
+/// - A match across runs, replacement of **another length**: there is no
+///   position to keep, so the whole replacement takes the formatting of the
+///   run the match *starts* in.
+///
+/// The same holds for a regular expression (the expanded replacement is what
+/// is measured) and for `<w:t>` elements in `replaceInContentXML`.
 ///
 /// Runs whose `rawXML` or `drawing` is non-nil (field runs, images) are
 /// excluded from flattening — matches will not span across them.
@@ -145,8 +157,8 @@ public enum TextReplacementEngine {
     /// 5. Re-serialize the wrapper's children, omitting the wrapper tag.
     ///
     /// Round-trip discipline: only `<w:t>` element string content is mutated.
-    /// `xml:space="preserve"` and any other attributes survive verbatim because
-    /// we never touch the elements' attribute set.
+    /// Existing attributes survive verbatim; `xml:space="preserve"` is added
+    /// only to a changed element whose new text starts or ends with a space.
     public static func replaceInContentXML(
         _ contentXML: String,
         find: String,
@@ -330,14 +342,20 @@ public enum TextReplacementEngine {
             let text = textElements[sIdx].stringValue ?? ""
             let before = String(text.prefix(sOffset))
             let after = String(text.suffix(text.count - eOffsetExclusive))
-            textElements[sIdx].stringValue = before + replacement + after
+            setText(before + replacement + after, of: textElements[sIdx])
+        } else if replacement.count == endCharIdx - startCharIdx {
+            // Same length: cut at the element boundaries (see the type's doc).
+            for piece in pieces(of: replacement, over: map[startCharIdx..<endCharIdx].map { ($0.elemIdx, $0.offset) }) {
+                let element = textElements[piece.holder]
+                setText(splice(piece.text, into: element.stringValue ?? "", at: piece.offset), of: element)
+            }
         } else {
             let startText = textElements[sIdx].stringValue ?? ""
             let beforePrefix = String(startText.prefix(sOffset))
-            textElements[sIdx].stringValue = beforePrefix + replacement
+            setText(beforePrefix + replacement, of: textElements[sIdx])
             let endText = textElements[eIdx].stringValue ?? ""
             let afterSuffix = String(endText.suffix(endText.count - eOffsetExclusive))
-            textElements[eIdx].stringValue = afterSuffix
+            setText(afterSuffix, of: textElements[eIdx])
             // Empty out wholly-consumed `<w:t>` elements between start and end.
             // We don't remove the element — its `<w:r>` parent (and any
             // intervening structural wrappers) survives so source-order is
@@ -351,6 +369,43 @@ public enum TextReplacementEngine {
     }
 
     // MARK: Private
+
+    /// The part of a same-length replacement that goes into one run or `<w:t>`.
+    private struct Piece {
+        var holder: Int
+        var offset: Int
+        var text: String
+    }
+
+    /// Cut `replacement` at the run (or element) boundaries of the characters
+    /// it replaces. `places` has one (holder, offset) per character.
+    private static func pieces(of replacement: String, over places: [(Int, Int)]) -> [Piece] {
+        var result: [Piece] = []
+        for (character, place) in zip(replacement, places) {
+            if let last = result.indices.last, result[last].holder == place.0 {
+                result[last].text.append(character)
+            } else {
+                result.append(Piece(holder: place.0, offset: place.1, text: String(character)))
+            }
+        }
+        return result
+    }
+
+    /// `text` with the characters from `offset` on overwritten by `piece`.
+    private static func splice(_ piece: String, into text: String, at offset: Int) -> String {
+        String(text.prefix(offset)) + piece + String(text.dropFirst(offset + piece.count))
+    }
+
+    /// Set a `<w:t>`'s text. Word drops a leading or trailing space from a
+    /// `<w:t>` without `xml:space="preserve"`, and a cut can leave one there.
+    private static func setText(_ text: String, of element: XMLElement) {
+        element.stringValue = text
+        guard text.first?.isWhitespace == true || text.last?.isWhitespace == true,
+              element.attribute(forName: "xml:space") == nil,
+              let preserve = XMLNode.attribute(withName: "xml:space", stringValue: "preserve") as? XMLNode
+        else { return }
+        element.addAttribute(preserve)
+    }
 
     private static func isTextRun(_ run: Run) -> Bool {
         return run.rawXML == nil && run.drawing == nil
@@ -389,6 +444,13 @@ public enum TextReplacementEngine {
             let before = String(text.prefix(sOffset))
             let after = String(text.suffix(text.count - eOffsetExclusive))
             runs[sRunIdx].text = before + replacement + after
+        } else if replacement.count == endCharIdx - startCharIdx {
+            // Multi-run match, same length: character by character, each in
+            // the run it replaces. Runs between keep their text length, so
+            // none of them has to go.
+            for piece in pieces(of: replacement, over: map[startCharIdx..<endCharIdx].map { ($0.runIdx, $0.offset) }) {
+                runs[piece.holder].text = splice(piece.text, into: runs[piece.holder].text, at: piece.offset)
+            }
         } else {
             // Multi-run match.
             // 1. Trim start run down to prefix + replacement (inheriting its props).
