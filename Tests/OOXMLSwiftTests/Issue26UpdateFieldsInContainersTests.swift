@@ -217,4 +217,20 @@ final class Issue26UpdateFieldsInContainersTests: XCTestCase {
         XCTAssertEqual(texts[84 + 2], "c")
         XCTAssertEqual(try paragraph(0, of: doc).contentControls[0].content, fieldXML(" SEQ Other \\* ROMAN ", results: ["I"]))
     }
+
+    /// A hidden number has no result; the one beside it is still written.
+    func testAHiddenNumberDoesNotHoldBackItsNeighbour() throws {
+        let hidden = begin + "<w:r><w:instrText xml:space=\"preserve\"> SEQ Hidden \\h </w:instrText></w:r>" + end
+        func raw(_ result: String) -> String {
+            "<mc:AlternateContent><mc:Fallback>" + hidden + fieldXML(results: [result])
+                + "</mc:Fallback></mc:AlternateContent>"
+        }
+        var hiddenRuns = fieldRuns(" SEQ Hidden \\h ", result: "")
+        hiddenRuns.removeSubrange(2...3)
+        var para = Paragraph(runs: [])
+        para.alternateContents = [AlternateContent(rawXML: raw("9"), fallbackRuns: hiddenRuns + fieldRuns(result: "9"))]
+        var doc = document(para)
+        XCTAssertEqual(doc.updateAllFields(), ["Hidden": 1, "Figure": 1])
+        XCTAssertEqual(try paragraph(0, of: doc).alternateContents[0].rawXML, raw("1"))
+    }
 }

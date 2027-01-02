@@ -409,7 +409,9 @@ extension WordDocument {
         for (index, results) in controlResults {
             var control = para.contentControls[index]
             var ordinal = 0
+            let reported = fields.filter { $0.location == .contentControl(index: index) }
             let failed = FieldParser.setResults(results, in: &control, ordinal: &ordinal)
+                .filter { !hidesResult(reported[$0]) }
             if !failed.isEmpty { warnStaleResult("a content control") }
             if control != para.contentControls[index] {
                 para.contentControls[index] = control
@@ -419,9 +421,11 @@ extension WordDocument {
         for (index, results) in alternateResults {
             let old = para.alternateContents[index]
             let reported = fields.filter { $0.location == .alternateContentFallbackRun(alternateContentIndex: index) }
-            guard let rawXML = FieldParser.alternateContentXML(
-                old.rawXML, instructions: reported.map(\.instrText), settingResults: results
-            ) else {
+            let rewritten = FieldParser.alternateContentXML(
+                old.rawXML, instructions: reported.map(\.instrText), settingResults: results)
+            // A hidden number has no result to write; the others still do.
+            let failed = (rewritten?.failed ?? []).filter { !hidesResult(reported[$0]) }
+            guard let rawXML = rewritten?.xml, failed.isEmpty else {
                 // The raw XML is what gets written; runs that disagree with it
                 // would make the document impossible to save.
                 warnStaleResult("an AlternateContent")
@@ -437,6 +441,11 @@ extension WordDocument {
             rewroteSomething = true
         }
         return rewroteSomething
+    }
+
+    private func hidesResult(_ field: ParsedField) -> Bool {
+        if case .sequence(let sequence) = field.field { return sequence.hideResult }
+        return false
     }
 
     private func warnStaleResult(_ place: String) {
