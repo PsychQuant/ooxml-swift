@@ -111,6 +111,21 @@ final class Issue45UntypedTableContentTests: XCTestCase {
         XCTAssertTrue(xml.contains("<w:tblGrid><w:gridCol w:w=\"2000\"/><w:gridCol w:w=\"2000\"/></w:tblGrid>"), xml)
     }
 
+    /// A cell ends with a paragraph. One in a table in the last content control
+    /// does not count.
+    func testACellThatEndsWithATableInAContentControlGetsAParagraph() throws {
+        let nested = "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid><w:tr>\(cell(paragraph("內")))</w:tr></w:tbl>"
+        let row = "<w:tr>\(cell(control(1, nested) + paragraph("末")))\(cell(paragraph("丙")))</w:tr>"
+        let xml = try BodyFixture.edited(body: table(row)) { document in
+            guard case .table(var table)? = document.body.children.first else { return XCTFail("no table") }
+            table.rows[1].cells[0].paragraphs = []
+            document.body.children[0] = .table(table)
+            document.markPartDirty("word/document.xml")
+        }
+        XCTAssertFalse(xml.contains("末"), xml)
+        XCTAssertTrue(xml.contains(control(1, nested) + "<w:p>"), xml)
+    }
+
     /// What reaches raw elements in the body reaches them in a table too.
     func testAcceptAllReachesThem() throws {
         let ins = "<w:p><w:ins w:id=\"7\" w:author=\"T\" w:date=\"2026-01-01T00:00:00Z\"><w:r><w:t>插入</w:t></w:r></w:ins>"

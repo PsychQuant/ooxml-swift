@@ -370,6 +370,17 @@ extension RawElement {
     var holdsAParagraph: Bool {
         ["<w:p>", "<w:p ", "<w:p/>"].contains { xml.contains($0) }
     }
+
+    /// Whether a cell may end with the element: it holds a paragraph, and the
+    /// last block in it is not a table, whose cells have paragraphs of their own.
+    var canEndACell: Bool {
+        guard holdsAParagraph else { return false }
+        var rest = Substring(xml)
+        while let end = ["</w:sdtContent>", "</w:sdt>", "</w:customXml>"].first(where: { rest.hasSuffix($0) }) {
+            rest = rest.dropLast(end.count)
+        }
+        return !rest.hasSuffix("</w:tbl>")
+    }
 }
 
 extension Table {
@@ -2050,9 +2061,9 @@ extension TableCell {
             switch kind {
             case .raw(let element):
                 xml += element.xml
-                // A content control that holds a paragraph ends the cell like
-                // the paragraph itself; a marker changes nothing.
-                if element.holdsAParagraph { endsWithParagraph = true }
+                // A content control that ends with a paragraph ends the cell
+                // like the paragraph itself; a marker changes nothing.
+                if element.holdsAParagraph { endsWithParagraph = element.canEndACell }
             case .addedParagraph:
                 let paragraph = paragraphXML[nextParagraph]
                 nextParagraph += 1
