@@ -532,6 +532,10 @@ public struct TableCellProperties: Equatable {
     /// same four-twips shape already backing the table-level `<w:tblCellMar>`.
     public var margins: TableCellMargins?      // 儲存格邊距
 
+    /// The cell's tracked changes as read: `w:cellIns`, `w:cellDel`,
+    /// `w:cellMerge` and `w:tcPrChange` (PsychQuant/che-word-mcp#323).
+    internal var revisionMarkup: [RawElement] = []
+
     public init() {}
 }
 
@@ -1727,6 +1731,45 @@ extension TableCell {
         return order
     }
 
+    /// This cell's paragraphs and nested tables in the order they are written.
+    var orderedBlocks: [BodyChild] {
+        guard let order = usableBlockOrder() else {
+            return paragraphs.map { .paragraph($0) } + nestedTables.map { .table($0) }
+        }
+        var paragraphsLeft = paragraphs[...]
+        var tablesLeft = nestedTables[...]
+        return order.compactMap { kind in
+            switch kind {
+            case .paragraph: return paragraphsLeft.popFirst().map { .paragraph($0) }
+            case .table: return tablesLeft.popFirst().map { .table($0) }
+            }
+        }
+    }
+
+    /// Replaces the cell's content, keeping the order of `blocks` when the
+    /// cell has a record of it.
+    mutating func setOrderedBlocks(_ blocks: [BodyChild]) {
+        var order: [CellBlockKind] = []
+        var newParagraphs: [Paragraph] = []
+        var newTables: [Table] = []
+        for block in blocks {
+            switch block {
+            case .paragraph(let paragraph):
+                newParagraphs.append(paragraph)
+                order.append(.paragraph)
+            case .table(let table):
+                newTables.append(table)
+                order.append(.table)
+            case .contentControl, .bookmarkMarker, .rawBlockElement:
+                break
+            }
+        }
+        let hasRecord = usableBlockOrder() != nil
+        paragraphs = newParagraphs
+        nestedTables = newTables
+        _blockOrder = hasRecord ? order : nil
+    }
+
     /// PsychQuant/ooxml-swift#248: this cell's paragraphs and nested tables
     /// interleaved as `order` says, ending with a paragraph.
     ///
@@ -1934,6 +1977,10 @@ extension TableCellProperties {
         if let vAlign = verticalAlignment {
             parts.append("<w:vAlign w:val=\"\(vAlign.rawValue)\"/>")
         }
+
+        // The last children of CT_TcPr.
+        for raw in revisionMarkup where raw.name != "tcPrChange" { parts.append(raw.xml) }
+        for raw in revisionMarkup where raw.name == "tcPrChange" { parts.append(raw.xml) }
 
         parts.append("</w:tcPr>")
         return parts.joined()

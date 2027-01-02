@@ -70,6 +70,7 @@ All notable changes to ooxml-swift will be documented in this file.
 - **`Paragraph.textRevisionLength`**（PsychQuant/che-word-mcp#276）：文字修訂產生器可定址的文字長度——段落自己的
   run 在「全部接受」檢視下的文字，行內方程式算可見文字；超連結、欄位、content control 的文字不在內。
 - **`Revision.isParagraphMark`**（#231）— 修訂只在段落標記上、沒有文字時是 `true`。Word 給插入段落的標記與文字各一個 id，清單裡因此有兩筆，這是沒有文字的那一筆。
+- **`WordDocument.revisionMarkupCounts()`**（PsychQuant/che-word-mcp#323）— 依元素名稱回報存檔後還有幾個修訂標記，包含 `getRevisionsFull()` 不列的段落標記、表格列與儲存格。全部接受前後各呼叫一次，就知道處理了幾個、剩下什麼。
 
 ### Changed
 
@@ -102,6 +103,7 @@ All notable changes to ooxml-swift will be documented in this file.
   - 其餘 walker 還沒有改用：取代文字、文字搜尋、修訂傳遞、欄位更新各需要能擲出錯誤的 visit、提早結束、列欄位置或是否在 body 頂層的資訊，目前的 protocol 沒有提供。
 - **`Endnote` 與 `EndnotesCollection` 搬到自己的檔案**（#46）：`Models/Footnote.swift` 原本同時放了註腳與章節附註兩組型別，現在拆成 `Footnote.swift`（`Footnote`、`FootnotesCollection`、`FootnoteError`）與 `Endnote.swift`（`Endnote`、`EndnotesCollection`、`EndnoteError`）。純搬移，宣告內容與行為都沒有改變。
 - **`updateAllFields(isolatePerContainer:)` 的語意寫成文件，並整理標題計數的宣告位置**（#47、#49、#50）：新增 `references/updateAllFields-isolation.md`，說明兩種模式下計數器的範圍、回傳值、標題重設在容器裡的行為，以及哪些 part 會被標成已修改；函式的 doc comment 連到這份文件，並新增 `UpdateAllFieldsIsolationSemanticsTests` 逐列對應。程式行為沒有改變：註腳與章節附註的標題計數基準改為整組宣告一次（和它們的計數器一致），並在四個容器迴圈與走訪函式上註明這個 `inout` 參數在容器端不會被寫入。
+- **全部接受／全部拒絕的時間和修訂數成正比**（#233）— 每個 part 只走一次；以前每筆修訂都走好幾次。debug build 上，2400 段、每段一筆插入約 0.4 秒。
 
 ### Fixed
 
@@ -331,6 +333,17 @@ All notable changes to ooxml-swift will be documented in this file.
 - **檔案裡的格式變更紀錄（`<w:rPrChange>`、`<w:pPrChange>`）在編輯同一段後仍在**（PsychQuant/che-word-mcp#279、PsychQuant/che-word-mcp#284）— 以前讀得到修訂，卻沒有接回 run 與段落，那一段重寫時紀錄就消失。插入、刪除、搬移裡的 run，以及超連結、欄位、段落標記的格式變更也保留。
   - 這個函式庫自己產生的 `<w:pPrChange>` 不再寫入段落標記的格式（`CT_PPrBase` 不允許）。
 - **修訂的屬性與日期照來源寫回**（#231）— 模型沒有的屬性（例如 `w16du:dateUtc`）保留；沒有日期的仍然沒有；秒數帶小數的日期讀得懂，不再變成現在的時間。作者或日期被改過時才用新的值寫。
+- **拒絕從檔案讀進來的刪除時，文字恢復成一般文字**（PsychQuant/che-word-mcp#291）— 以前留下 `<w:del>` 外面的 `<w:delText>`，不合 schema，Word 也不顯示。刪掉的欄位代碼與包在超連結外的刪除也一樣處理。
+- **拒絕格式變更時恢復原來的格式**（PsychQuant/che-word-mcp#288）— run 與段落都是；以前只拿掉紀錄，等於接受。段落標記的格式與分節符不在 `<w:pPrChange>` 裡，維持不變。
+  - **行為改變**：同一個 run 或段落再做一次追蹤的格式變更時，新的紀錄取代舊的，並沿用最早的格式；被取代的修訂不再列出。
+- **接受或拒絕搬移時兩半一起處理**（PsychQuant/che-word-mcp#289）— 文字只留在一處，範圍標記與被搬移的段落標記也一起處理。以前兩處都留下文字。Word 的兩半以範圍名稱配對；沒有範圍標記的，以相同作者、日期與文字配對，配不到時只處理指定的那一半。
+  - **行為改變**：處理其中一半之後，另一半的 id 也不在清單裡了。
+- **全部接受／全部拒絕處理段落標記、表格列與各種格式變更紀錄，並回報沒有處理的**（PsychQuant/che-word-mcp#323）— 以前略過這些卻不報錯。內容控制項、文字方塊等以 raw XML 保存的修訂也處理。
+  - 接受：刪掉整列；被刪除的段落標記把內容接到下一段；`rPrChange`、`pPrChange`、`trPrChange`、`tblPrChange`、`tcPrChange`、`sectPrChange`、`tblGridChange` 拿掉。拒絕：刪掉插入的列，拿掉刪除的標記；表格與分節的舊格式還不能恢復，會回報。
+  - 標準沒有規定、也還沒量過 Word 的情形不動它並回報：格式不同的兩段要合併、被刪的段落標記後面沒有段落、被刪的列是垂直合併的開頭、儲存格的插入與刪除。
+  - **行為改變**：有剩下的修訂時，`tryAcceptAllRevisions()`／`tryRejectAllRevisions()` 以 `RevisionError.partialFailure` 列出它們的 id。
+  - 儲存格的 `cellIns`、`cellDel`、`cellMerge`、`tcPrChange` 在表格重寫後仍在；以前會不見。
+- **拒絕插入的段落標記時，帶同一個 id 的每一段都處理**（#231）。
 
 ## [3.22.0] - 2026-11-10
 

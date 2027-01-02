@@ -4477,6 +4477,16 @@ public struct DocxReader {
     static func parseTableCellProperties(from element: XMLElement) -> TableCellProperties {
         var props = TableCellProperties()
 
+        // PsychQuant/che-word-mcp#323: these record tracked changes; without
+        // them a typed rewrite of the table would accept the changes silently.
+        for child in element.children ?? [] {
+            guard let childElement = child as? XMLElement, let name = childElement.localName,
+                  ["cellIns", "cellDel", "cellMerge", "tcPrChange"].contains(name),
+                  isWordprocessingMLElement(childElement) else { continue }
+            props.revisionMarkup.append(
+                RawElement(name: name, xml: childElement.xmlString(options: .nodeCompactEmptyElement)))
+        }
+
         // 寬度
         if let tcW = element.elements(forName: "w:tcW").first {
             if let w = tcW.attribute(forName: "w:w")?.stringValue {
