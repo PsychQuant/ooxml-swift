@@ -116,12 +116,12 @@ All notable changes to ooxml-swift will be documented in this file.
 - **整批套用很多 `insertTab`、`insertBreak`、`insertNoBreakHyphen` 時，時間不再隨段落數平方成長**（#288）。
 - **CRLF 的腳本匯入得到空文件**（#292）— 換行是 CRLF 的腳本以前整份被當成一行註解，匯入得到空文件而且不報錯；現在與 LF 的腳本結果相同，錯誤的行號也相同。單獨的 CR 以 `TranscodeError.unsupportedSyntax` 拒絕並指出行號。
 - **`.unknown` op 的 payload 鍵沒有跳脫**（#293）— 鍵含引號、反斜線或控制字元時，op log 與腳本的 `// @op` 行以前寫出不合法的 JSON，鍵含換行時後面的內容還會變成腳本程式碼。現在鍵與值用同一套跳脫；只含英數字與底線的鍵寫出的位元組不變。
-- **slot 不再把跨段落的欄位切掉一半**（#295）— 指定的段落只有欄位的一部分（開頭、分隔或結尾在別段）時，整段與清單的 slot 在匯出時以 `slotDesignationFailure` 拒絕；舊腳本匯入時，填的值與原文相同就照舊不動，不同則以 `rawSlotExecutionFailure` 拒絕。以前會留下沒有結尾或沒有開頭的欄位。
+- **slot 不再把跨段落的欄位切掉一半**（#295）— 指定的段落只有欄位的一部分（開頭、分隔或結尾在別段，包括只有指令文字的中間段）時，整段與清單的 slot 在匯出時以 `slotDesignationFailure` 拒絕；舊腳本匯入時，填的值與原文相同就照舊不動，不同則以 `rawSlotExecutionFailure` 拒絕。以前會留下沒有結尾或沒有開頭的欄位。
 - **對已有字型的 run 設 `fontName` 沒有作用**（#294）— `RunProperties.merge(with:)`（`formatParagraph`、`updateStyle` 用它）只收到 `fontName` 時，現在會取代從檔案讀進來的 `rFonts`，結果與新建的 run 相同。同時給 `rFonts` 時仍以 `rFonts` 為準。
 - **`EditError` 的 `localizedDescription` 寫出原因**（#286）— 以前只有「EditError error 4」，看不到是哪個操作、為什麼失敗。case 與 `Equatable` 不變。
 - **對從磁碟開啟的文件呼叫 `appendParagraph` 時，只設 `fontName` 的 run 也會寫出 `w:cs`**（#287）— 以前少了這個屬性，阿拉伯文、希伯來文等複雜文字不會套用該字型。屬性順序是 `ascii eastAsia hAnsi cs`。
 - **填 `// @slot-raw` 時，標籤不再套上待填空格的底線**（PsychQuant/macdoc#343）。官方表單常用一長串帶底線的空格標出填寫處，它往往是段落裡最長的 run，以前整段（含標籤）都套上它的格式。
-  - 主格式改從含可見字元的 run 裡選；只有空白或底線字元 `_` 的 run 不參與。整段都是這種 run 時照舊取最長的。
+  - 主格式改從含可見字元的 run 裡選；只有空白或底線字元（`_`、全形 `＿`）的 run 不參與。整段都是這種 run 時照舊取最長的。
   - 值裡連續 3 個以上的半形空格、而且不在值的開頭時，另成一個 run，格式取範本裡最長的帶底線空白 run；範本沒有這種 run 時不拆。
   - 值和原文相同時照舊一個位元組都不動。op-level slot 的規則不變。
 - **腳本裡的跳脫字元緊鄰組合字元或 ZWJ 時，讀回的文字不再改變**（#285）。例如換行後接組合符號，以前讀回時換行會消失；文字以組合字元開頭時，匯出的腳本會匯不回來。

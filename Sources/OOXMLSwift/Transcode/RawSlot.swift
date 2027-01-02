@@ -143,20 +143,26 @@ extension RawChannelSlotSurgery {
     }
 
     /// How many complex fields `content` starts without ending, and how many
-    /// marks it holds (`separate`, `end`) of fields that started before it.
+    /// parts it holds (code, `separate`, `end`) of fields that started before
+    /// it.
     private static func fields(in content: Substring) -> (unclosed: Int, unopened: Int) {
         let content = String(content)
         var (unclosed, unopened) = (0, 0)
         var i = content.startIndex
-        while let open = content.range(of: "<w:fldChar", options: .literal, range: i..<content.endIndex),
+        while let open = content.range(of: "<w:", options: .literal, range: i..<content.endIndex),
               let tag = scanTag(in: content, from: open.lowerBound) {
-            switch attributeValue(named: "w:fldCharType", inTag: content[tag.attrStart..<tag.gtIndex]) {
-            case "begin": unclosed += 1
-            case "separate": if unclosed == 0 { unopened += 1 }
-            case "end": if unclosed > 0 { unclosed -= 1 } else { unopened += 1 }
+            i = tag.end
+            switch tagName(in: content, from: content.index(after: open.lowerBound)) {
+            case "w:instrText", "w:delInstrText": if unclosed == 0 { unopened += 1 }
+            case "w:fldChar":
+                switch attributeValue(named: "w:fldCharType", inTag: content[tag.attrStart..<tag.gtIndex]) {
+                case "begin": unclosed += 1
+                case "separate": if unclosed == 0 { unopened += 1 }
+                case "end": if unclosed > 0 { unclosed -= 1 } else { unopened += 1 }
+                default: break
+                }
             default: break
             }
-            i = tag.end
         }
         return (unclosed, unopened)
     }

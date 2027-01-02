@@ -200,7 +200,8 @@ final class MacdocRawSlotFormTests: XCTestCase {
         let forms = [SlotDesignation(name: "s", paraId: "AAAA1111"),
                      SlotDesignation(name: "s", paraId: "AAAA1111", isList: true)]
         for content in [mark("begin") + text, mark("begin") + mark("separate") + text, mark("separate") + text,
-                        text + mark("end"), mark("end") + mark("begin") + text] {
+                        text + mark("end"), mark("end") + mark("begin") + text,
+                        "<w:r><w:instrText>PAGE</w:instrText></w:r>" + text] {
             for slot in forms {
                 let message = reason {
                     _ = try ScriptExporter.exportSwift(log: log(Self.document(Self.paragraph(content))), slots: [slot])

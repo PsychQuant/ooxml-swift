@@ -521,7 +521,7 @@ enum RawChannelSlotSurgery {
         /// The text takes the format of the run with the longest text (ties:
         /// first) among the runs with something visible in them. An official
         /// form marks the place to fill in with a long run of underlined
-        /// spaces, or of `_`: its underline is the look of the blank, not of
+        /// spaces, or of `_` or `＿`: its underline is the look of the blank, not of
         /// the label beside it (macdoc#343). When every run is such a blank
         /// the longest one is used, and nothing is set apart from it.
         init?(_ runs: [TextRun]) {
@@ -548,7 +548,7 @@ enum RawChannelSlotSurgery {
         }
 
         private static func isBlank(_ text: String) -> Bool {
-            text.allSatisfy { $0.isWhitespace || $0 == "_" }
+            text.allSatisfy { $0.isWhitespace || $0 == "_" || $0 == "＿" }
         }
     }
 
