@@ -1606,25 +1606,49 @@ enum SDTContentLevel {
 
     /// `fragment` without its paragraphs: their content, a line break between
     /// one and the next. A fragment that holds none, or does not parse, comes
-    /// back as it is.
+    /// back as it is. So do the paragraphs of a table, which stay in it.
     static func inline(_ fragment: String) -> String {
-        guard let (elements, bytes) = topLevel(of: fragment), elements.contains(where: { isWord($0, "p") }) else {
+        guard let (elements, bytes) = topLevel(of: fragment), elements.contains(where: holdsParagraph) else {
             return fragment
         }
         var out = Data()
+        appendInline(elements, in: bytes, to: &out)
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    private static func appendInline(_ elements: [XmlNode], in bytes: Data, to out: inout Data) {
         var afterParagraph = false
         for element in elements {
-            guard isWord(element, "p") else {
-                if let range = element.sourceRange { out += bytes[range] }
+            guard let range = element.sourceRange else { continue }
+            guard holdsParagraph(element) else {
+                out += bytes[range]
                 continue
             }
-            if afterParagraph { out += Data("<w:r><w:br/></w:r>".utf8) }
-            afterParagraph = true
-            for node in element.children where !isWord(node, "pPr") {
-                append(node, of: element, in: bytes, to: &out)
+            // No run may stand between the branches of `mc:AlternateContent`.
+            if !["Choice", "Fallback"].contains(element.localName) {
+                if afterParagraph { out += Data("<w:r><w:br/></w:r>".utf8) }
+                afterParagraph = true
+            }
+            if isWord(element, "p") {
+                for node in element.children where !isWord(node, "pPr") {
+                    append(node, of: element, in: bytes, to: &out)
+                }
+            } else {
+                let inner = element.children.compactMap(\.sourceRange)
+                guard let first = inner.first, let last = inner.last else { continue }
+                out += bytes[range.lowerBound..<first.lowerBound]
+                appendInline(element.children.filter { $0.kind == .element }, in: bytes, to: &out)
+                out += bytes[last.upperBound..<range.upperBound]
             }
         }
-        return String(decoding: out, as: UTF8.self)
+    }
+
+    /// A paragraph, or one of the wrappers that may hold runs as well as
+    /// blocks (closed list) with a paragraph in it.
+    private static func holdsParagraph(_ node: XmlNode) -> Bool {
+        if isWord(node, "p") { return true }
+        let wrappers = node.prefix == "w" ? ["sdt", "sdtContent", "customXml"] : ["AlternateContent", "Choice", "Fallback"]
+        return wrappers.contains(node.localName) && node.children.contains { $0.kind == .element && holdsParagraph($0) }
     }
 
     /// Writes `node` with the namespaces that `parent`, which is left out,

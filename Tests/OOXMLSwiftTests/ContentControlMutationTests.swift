@@ -445,6 +445,17 @@ final class ContentControlMutationTests: XCTestCase {
         }
     }
 
+    /// #301: wrappers that may stand in a paragraph as well as around one.
+    func testParagraphsInWrappersLeaveTheirContent() {
+        func run(_ text: String) -> String { "<w:r><w:t>\(text)</w:t></w:r>" }
+        XCTAssertEqual(SDTContentLevel.inline("<w:customXml w:element=\"a\"><w:customXmlPr/><w:p><w:pPr/>\(run("1"))</w:p></w:customXml><w:p>\(run("2"))</w:p>"),
+                       "<w:customXml w:element=\"a\"><w:customXmlPr/>\(run("1"))</w:customXml><w:r><w:br/></w:r>\(run("2"))")
+        XCTAssertEqual(SDTContentLevel.inline("<mc:AlternateContent><mc:Choice Requires=\"w14\"><w:p>\(run("1"))</w:p><w:p>\(run("2"))</w:p></mc:Choice><mc:Fallback><w:p>\(run("3"))</w:p></mc:Fallback></mc:AlternateContent>"),
+                       "<mc:AlternateContent><mc:Choice Requires=\"w14\">\(run("1"))<w:r><w:br/></w:r>\(run("2"))</mc:Choice><mc:Fallback>\(run("3"))</mc:Fallback></mc:AlternateContent>")
+        let table = "<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>"
+        XCTAssertEqual(SDTContentLevel.inline(table), table)
+    }
+
     func testAControlInsideAnotherHoldsNoParagraphEither() {
         let inner = ContentControl(sdt: StructuredDocumentTag(id: 2, type: .plainText), content: "in")
         var paragraph = Paragraph()
