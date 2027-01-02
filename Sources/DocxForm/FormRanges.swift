@@ -325,7 +325,7 @@ enum FormRanges {
 extension RandomAccessCollection {
     /// First position whose element satisfies `predicate`, where every element
     /// before some position fails it and every one from there on satisfies it.
-    fileprivate func partitioningIndex(where predicate: (Element) -> Bool) -> Index {
+    func partitioningIndex(where predicate: (Element) -> Bool) -> Index {
         var low = startIndex
         var count = self.count
         while count > 0 {

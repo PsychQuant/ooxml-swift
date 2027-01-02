@@ -131,4 +131,14 @@ final class MacdocIssue265CostTests: XCTestCase {
             }
         }
     }
+
+    /// Took 26 s when every removed paragraph was compared with every other.
+    func testManyRemovalsAreCheckedInLinearTime() throws {
+        let ids = (0..<8_000).map { id("AA", $0) }
+        let body = ids.map { TestXML.paragraph($0, TestXML.run("x")) }.joined() + "<w:p/>"
+        let start = Date()
+        let result = try FormPlan(removals: ids).apply(toDocumentXML: TestXML.document(body))
+        XCTAssertLessThan(Date().timeIntervalSince(start), 8)
+        XCTAssertTrue(TestXML.string(result.documentXML).contains("<w:body><w:p/></w:body>"))
+    }
 }

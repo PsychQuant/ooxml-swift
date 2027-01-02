@@ -279,13 +279,15 @@ public struct FormPlan: Equatable {
         }
         // A named paragraph nested inside a removed one (for example in a
         // text box) would disappear with it while the command reports success.
+        let starts = removals.isEmpty ? [] : try named.enumerated().map {
+            (start: index.tags[try FormOperations.locate($0.element, in: index)].start, order: $0.offset)
+        }.sorted { $0.start < $1.start }
         for removed in removals {
             let range = index.elementRange(try FormOperations.locate(removed, in: index))
-            for id in named where id != removed {
-                let start = index.tags[try FormOperations.locate(id, in: index)].start
-                if range.contains(start) {
-                    throw FormError.conflictingOperations(id, detail: "位在 --remove \(removed) 會刪掉的段落裡（例如文字方塊）")
-                }
+            // The first one in the range is the removed paragraph itself.
+            let first = starts.partitioningIndex { $0.start > range.lowerBound }
+            if let inside = starts[first...].prefix(while: { $0.start < range.upperBound }).min(by: { $0.order < $1.order }) {
+                throw FormError.conflictingOperations(named[inside.order], detail: "位在 --remove \(removed) 會刪掉的段落裡（例如文字方塊）")
             }
         }
         // A paragraph another operation names inside a removed table would
