@@ -296,13 +296,6 @@ extension FormOperations {
         return TableDefaultsExpansion(fields: fields, reports: reports)
     }
 
-    /// A cell's paragraphs without those of a nested table or a text box.
-    private static func ownParagraphs(of tc: Int, in index: XMLTagIndex) -> [Int] {
-        index.descendants(of: tc).filter {
-            index.tags[$0].name == "w:p" && FormClassifier.enclosingCell(of: $0, in: index) == tc
-        }
-    }
-
     enum FieldParagraphs: Equatable {
         case paragraphs([String])
         /// Nothing of the cell can be named: no paragraph of its own, or only
@@ -310,6 +303,7 @@ extension FormOperations {
         case unaddressable
     }
 
+    /// A cell's paragraphs without those of a nested table or a text box.
     static func ownParagraphs(of cell: TableGrid.Cell, in index: XMLTagIndex) -> [Int] {
         index.descendants(of: cell.tc).filter {
             index.tags[$0].name == "w:p" && FormClassifier.enclosingCell(of: $0, in: index) == cell.tc
