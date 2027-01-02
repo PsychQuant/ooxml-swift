@@ -110,6 +110,7 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
+- **非 ASCII 的命名空間前綴可以宣告在 part 的根元素上**（#126）— `<w:document xmlns:é.math="…">` 以前以 `XMLHardeningError.invalidAttributeName` 拒絕，因為根元素的屬性名稱另有一道只收 ASCII 的檢查。現在它和 `XmlTreeReader` 用同一條 XML 1.0 `Name` 規則；不合法的名稱照樣拒絕。
 - **宣告超出 `Int64` 的大小時拒絕解壓，不再當掉**（PR #154 剩下的部分，#130）— ZIP64 記錄把壓縮後大小寫成 `UInt64` 上限的小檔案，在預設上限下會讓程序中止；壓縮前大小同樣偽造時，呼叫端把上限設為 `.max` 也會。現在兩者都在解壓前以 `WordError.invalidDocx` 拒絕。
 - **刪除圖片、註解、腳註、尾註時，正文裡的引用一起移除**（#245）— `deleteImage`、`deleteComment`、`deleteFootnote`、`deleteEndnote` 以前只刪資源，讀進來的引用留在正文，存檔後指向不存在的關係、註解或註腳；編號重用時還會接到新的內容上。現在段落、表格（含巢狀）、內容控制項、超連結、欄位、修訂，以及以原始 XML 保存的內容都會處理，註解的範圍標記也一樣。沒有引用的區塊沿用原 bytes。
   - 只有引用的 run 整個移除；同一個 run 裡的文字保留。**行為改變**：`deleteImage` 以前把圖所在的 run 連同文字一起刪掉。

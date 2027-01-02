@@ -639,6 +639,19 @@ private func isNameScalar(_ value: UInt32, isFirst: Bool) -> Bool {
     }
 }
 
+/// Whether `name` is an XML 1.0 `Name` (production [5]).
+func isXMLName(_ name: String) -> Bool {
+    var isFirst = true
+    for scalar in name.unicodeScalars {
+        let accepted = scalar.isASCII
+            ? isNameCharacter(UInt8(scalar.value), isFirst: isFirst)
+            : isNameScalar(scalar.value, isFirst: isFirst)
+        guard accepted else { return false }
+        isFirst = false
+    }
+    return !isFirst
+}
+
 private func splitQualifiedName(_ qname: String) -> (prefix: String?, localName: String) {
     // Split on the `:` code point, not on a `Character`: a name character
     // that extends a grapheme cluster (U+200C, U+200D, a combining mark) may

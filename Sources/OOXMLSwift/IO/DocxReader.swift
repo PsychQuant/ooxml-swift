@@ -5500,26 +5500,19 @@ public struct DocxReader {
 
     // MARK: - XML hardening (PsychQuant/ooxml-swift#7)
 
-    /// XML 1.0 NameChar whitelist for root-level attribute names. Conservative
-    /// subset: leading must be letter / `_` / `:`, body may add digits / `.` / `-`.
-    /// Throws `XMLHardeningError.invalidAttributeName` (D4 / F12).
-    internal static let attrNameRegex: NSRegularExpression = {
-        // swiftlint:disable:next force_try
-        try! NSRegularExpression(pattern: #"^[A-Za-z_:][A-Za-z0-9._:-]*$"#)
-    }()
-
     /// Per-attribute-value byte cap (D5 / F14). 64 KiB — ~1000× the largest
     /// legitimate `mc:Ignorable` / `xmlns:*` value observed in real docs.
     /// Truncation is unsafe (would break namespace declarations), so the
     /// helper throws instead of silently shortening.
     internal static let attrValueByteCap: Int = 65_536
 
-    /// Validate a root-level attribute name. Throws on violation; returns
-    /// silently otherwise. Shared between reader-side (`splitAttributes`) and
-    /// writer-side (`DocxWriter.renderDocumentRootOpenTag`).
+    /// Validate a root-level attribute name against the XML 1.0 `Name`
+    /// production, by the rule `XmlTreeReader` reads names with (#126). Throws
+    /// `XMLHardeningError.invalidAttributeName` on violation (D4 / F12).
+    /// Shared between reader-side (`splitAttributes`) and writer-side
+    /// (`DocxWriter.renderDocumentRootOpenTag`).
     internal static func validateAttrName(_ name: String, context: String) throws {
-        let range = NSRange(name.startIndex..., in: name)
-        if attrNameRegex.firstMatch(in: name, range: range) == nil {
+        guard isXMLName(name) else {
             throw XMLHardeningError.invalidAttributeName(name: name, context: context)
         }
     }
@@ -5585,7 +5578,7 @@ public struct DocxReader {
             let value = String(s[valueStart..<i])
             i = s.index(after: i)
             if !name.isEmpty {
-                // F12 — reject names that fail the XML 1.0 NameChar regex
+                // F12 — reject names that fail the XML 1.0 Name rule
                 // before they can transit into `documentRootAttributes` /
                 // `headerN.xml` root attrs etc.
                 try validateAttrName(name, context: "split-attributes")

@@ -596,4 +596,36 @@ final class Issue126XmlTreeReaderUnicodeNamesTests: XCTestCase {
         let second = try save(reloaded)
         XCTAssertEqual(Array(second.documentXML), Array(saved.documentXML))
     }
+
+    /// The prefix declared on the part's root element. The root attribute
+    /// names have a check of their own, which accepted ASCII only.
+    func testUnicodePrefixDeclaredOnTheRootElementReadsAndSaves() throws {
+        let source = documentWithUnicodePrefixedMath
+            .replacingOccurrences(of: " xmlns:é.math=\"\(mathNS)\"", with: "")
+            .replacingOccurrences(of: "<w:document ", with: "<w:document xmlns:é.math=\"\(mathNS)\" ")
+        var document = try DocxReader.read(from: makeDocx(source))
+        defer { document.close() }
+        XCTAssertEqual(document.documentRootAttributes["xmlns:é.math"], mathNS)
+        XCTAssertEqual(String(decoding: try save(document).documentXML, as: UTF8.self), source)
+
+        try document.updateParagraph(at: 0, text: "新甲")
+        // A new root attribute makes the writer build the root tag itself.
+        document.documentRootAttributes["xmlns:x"] = "urn:x"
+        let saved = try save(document)
+        let tree = try XmlTreeReader.parse(saved.documentXML)
+        let math = elements(in: tree.root, prefix: "é.math", localName: "oMath")
+        XCTAssertEqual(math.first?.namespaceURI, mathNS)
+        var reloaded = try DocxReader.read(from: saved.url)
+        reloaded.close()
+    }
+
+    /// What the root check still refuses: the rule is the one names are read with.
+    func testRootAttributeNamesFollowTheXMLNameRule() {
+        for name in ["xmlns:é.math", "é", "_a", "a\u{B7}", "名:前"] {
+            XCTAssertNoThrow(try DocxReader.validateAttrName(name, context: "test"), name)
+        }
+        for name in ["", "1a", "\u{B7}a", "a b", "a\n", "a\u{D7}", "a>", "a=\"b"] {
+            XCTAssertThrowsError(try DocxReader.validateAttrName(name, context: "test"), name)
+        }
+    }
 }
