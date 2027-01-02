@@ -24,6 +24,9 @@ public struct Table: Equatable {
     /// Where the elements between the rows stand that the model has no form
     /// for; nil when there are none (PsychQuant/ooxml-swift#45).
     internal var _rowPlaces: [TablePlace]?
+    /// The `w:tblGrid` read from the file when the first row does not give it;
+    /// nil otherwise. See `gridWidths`.
+    internal var _gridAsRead: TableGridAsRead?
     /// See `Paragraph.isReadInFull`.
     internal var isReadInFull = false
     public var properties: TableProperties
@@ -1232,10 +1235,10 @@ extension Table {
         // they are dead the moment this block finishes. See the same
         // pattern (and its measured effect) in `TableCell.toXML(depth:)`'s
         // `bodyAndTrailingParagraphXML`.
-        xml += Self.tblGridXML(firstRowCells: rows.first?.cells ?? [])
+        let rows = self.rows
+        xml += Self.tblGridXML(gridWidths(firstRowCells: rows.first?.cells ?? []))
 
         // Rows
-        let rows = self.rows
         let raw = rawXMLBetweenRows(count: rows.count)
         for index in rows.indices {
             xml += raw?[index] ?? ""
@@ -1257,10 +1260,9 @@ extension Table {
     /// `@inline(never)`: PsychQuant/ooxml-swift#195 R2 — see the doc
     /// comment on the call site above.
     @inline(never)
-    private static func tblGridXML(firstRowCells: [TableCell]) -> String {
+    private static func tblGridXML(_ widths: [Int]) -> String {
         var xml = "<w:tblGrid>"
-        for cell in firstRowCells {
-            let width = cell.properties.width ?? 2000
+        for width in widths {
             xml += "<w:gridCol w:w=\"\(width)\"/>"
         }
         xml += "</w:tblGrid>"
@@ -1268,7 +1270,29 @@ extension Table {
     }
 }
 
+/// The columns a table had in the file, and the widths of the cells of its
+/// first row then.
+internal struct TableGridAsRead: Equatable {
+    let columns: [Int]
+    let firstRow: [Int]
+}
+
 extension Table {
+    /// The widths of the columns. The cells of the first row give them, which
+    /// is wrong when a cell spans columns or stands in a content control (#45),
+    /// so the columns read from the file stay until that row changes.
+    fileprivate func gridWidths(firstRowCells: [TableCell]) -> [Int] {
+        let widths = firstRowCells.map { $0.properties.width ?? 2000 }
+        if let read = _gridAsRead, read.firstRow == widths { return read.columns }
+        return widths
+    }
+
+    /// Notes the columns of the file, if the first row does not give them.
+    internal mutating func noteGrid(_ columns: [Int]) {
+        let widths = (_legacyRows.first?._legacyCells ?? []).map { $0.properties.width ?? 2000 }
+        _gridAsRead = columns.isEmpty || columns == widths ? nil : TableGridAsRead(columns: columns, firstRow: widths)
+    }
+
     /// v0.17.0+ (#49): emit Table-level extensions through the same canonical
     /// slot pipeline as `TableProperties`. Keeping one serializer is important:
     /// string-injecting before the first `</w:tblPr>` can target the nested

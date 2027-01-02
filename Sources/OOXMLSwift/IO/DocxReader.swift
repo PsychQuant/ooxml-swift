@@ -3952,8 +3952,18 @@ public struct DocxReader {
             table.rows.append(row)
         }
         if places.count > table.rows.count { table._rowPlaces = places }
+        table.noteGrid(Self.gridColumns(of: element))
 
         return table
+    }
+
+    /// The widths in the `w:tblGrid` of a table; empty when one is missing.
+    @inline(never)
+    private static func gridColumns(of table: XMLElement) -> [Int] {
+        guard let grid = wordChild(table, localName: "tblGrid") else { return [] }
+        let columns = (grid.children ?? []).compactMap { $0 as? XMLElement }.filter { $0.localName == "gridCol" }
+        let widths = columns.compactMap { wordAttributeValue($0, localName: "w").flatMap { Int($0) } }
+        return widths.count == columns.count ? widths : []
     }
 
     /// `child` when it is a `name` element. Anything else between the rows of

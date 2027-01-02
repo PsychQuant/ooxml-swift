@@ -118,6 +118,7 @@ All notable changes to ooxml-swift will be documented in this file.
 - **改寫表格時，儲存格、列與表格裡沒有 typed 表示的內容留在原位**（#45）— 段落之間的內容控制項與書籤標記，以及包住整列或整格的內容控制項，以前在改任何一格時連同裡面的文字一起消失。現在原樣寫回。
   - 加減列、儲存格、段落或巢狀表格時，它們跟著前後的內容移動。全部接受／拒絕修訂、刪除註解、註腳、尾註與圖片時，也會處理到它們裡面。
   - **行為改變**：對只有內容控制項的儲存格呼叫 `updateCell`，新文字成為控制項後面的一段，以前會取代整個控制項。
+  - 第一列有內容控制項包住的儲存格，或有跨欄的儲存格時，`w:tblGrid` 保留來源的欄寬；以前一律由第一列 typed 儲存格的寬度重建，欄數因此變少。第一列改過之後仍由它的儲存格決定。
   - 它們在 typed model 裡仍然看不到：`cells`、`paragraphs` 與 `nestedTables` 不包含它們，文字搜尋與取代也找不到裡面的文字。
 - **套用操作之後，typed body 和 reader 讀同一份 XML 的結果相同**（#106）— `setParagraphText`、`apply(operations:)`、`apply(log:)` 與 `resyncBodyFromDocumentTree()` 重建 `body.children` 時：
   - 內容控制項與沒有 typed 表示的 body 子元素（範圍標記、廠商擴充）留在原位，以前從 `body.children` 消失，後面的索引因此位移。`body.tables` 也包含內容控制項裡的表格。

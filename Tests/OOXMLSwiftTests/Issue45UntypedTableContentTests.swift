@@ -84,6 +84,33 @@ final class Issue45UntypedTableContentTests: XCTestCase {
         XCTAssertFalse(xml.contains("一"), xml)
     }
 
+    /// The cells of the first row do not give the columns when one of them is in
+    /// a content control or spans columns; the grid of the file does.
+    func testTheGridStaysWhenTheFirstRowDoesNotGiveIt() throws {
+        let grid = "<w:tblGrid><w:gridCol w:w=\"2000\"/><w:gridCol w:w=\"3000\"/></w:tblGrid>"
+        let second = "<w:tr>\(cell(paragraph("三")))\(cell(paragraph("四")))</w:tr>"
+        let spanning = "<w:tr><w:tc><w:tcPr><w:tcW w:w=\"5000\" w:type=\"dxa\"/><w:gridSpan w:val=\"2\"/></w:tcPr>\(paragraph("一"))</w:tc></w:tr>"
+        for first in ["<w:tr>\(control(1, cell(paragraph("一"))))\(cell(paragraph("二")))</w:tr>", control(2, second), spanning] {
+            let source = "<w:tbl><w:tblPr/>\(grid)\(first)\(second)</w:tbl><w:p/>"
+            let xml = try BodyFixture.edited(body: source) { document in
+                guard case .table(var table)? = document.body.children.first else { return XCTFail("no table") }
+                table.rows[table.rows.count - 1].cells[0].paragraphs[0] = Paragraph(text: "新值")
+                document.body.children[0] = .table(table)
+                document.markPartDirty("word/document.xml")
+            }
+            XCTAssertTrue(xml.contains("新值"), xml)
+            XCTAssertTrue(xml.contains(grid), xml)
+        }
+        // A first row that changed gives the columns, as in any other table.
+        let xml = try BodyFixture.edited(body: "<w:tbl><w:tblPr/>\(grid)\(spanning)\(second)</w:tbl><w:p/>") { document in
+            guard case .table(var table)? = document.body.children.first else { return XCTFail("no table") }
+            table.rows.removeFirst()
+            document.body.children[0] = .table(table)
+            document.markPartDirty("word/document.xml")
+        }
+        XCTAssertTrue(xml.contains("<w:tblGrid><w:gridCol w:w=\"2000\"/><w:gridCol w:w=\"2000\"/></w:tblGrid>"), xml)
+    }
+
     /// What reaches raw elements in the body reaches them in a table too.
     func testAcceptAllReachesThem() throws {
         let ins = "<w:p><w:ins w:id=\"7\" w:author=\"T\" w:date=\"2026-01-01T00:00:00Z\"><w:r><w:t>插入</w:t></w:r></w:ins>"
