@@ -571,10 +571,11 @@ public enum FieldParser {
                 continue
             }
 
-            // instrText: capture content into in-progress span
+            // instrText: capture content into in-progress span. Word splits an
+            // instruction over several runs after an edit in the field code.
             if signals.hasInstrText, var span = current {
                 if let extracted = signals.instrText {
-                    span.instrText = extracted
+                    span.instrText = (span.instrText ?? "") + extracted
                     current = span
                 }
                 continue

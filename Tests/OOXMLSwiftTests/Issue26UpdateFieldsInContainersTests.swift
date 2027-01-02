@@ -149,6 +149,27 @@ final class Issue26UpdateFieldsInContainersTests: XCTestCase {
         XCTAssertEqual(result.fieldSimples[0].runs.map(\.text), ["4"])
     }
 
+    /// Word splits an instruction over several runs after an edit inside the
+    /// field code. The parser kept only the last piece of a field made of
+    /// separate runs, so such a SEQ was not recognized.
+    func testInstructionSplitOverSeveralRuns() throws {
+        func raw(_ xml: String) -> Run {
+            var run = Run(text: "")
+            run.rawElements = [RawElement(name: "instrText", xml: xml)]
+            return run
+        }
+        var runs = fieldRuns(result: "9")
+        runs.replaceSubrange(1...1, with: [
+            raw("<w:instrText xml:space=\"preserve\"> SEQ Fig</w:instrText>"),
+            raw("<w:instrText xml:space=\"preserve\">ure \\* ARABIC </w:instrText>"),
+        ])
+        let fields = FieldParser.parse(paragraph: Paragraph(runs: runs))
+        XCTAssertEqual(fields.map(\.instrText), [" SEQ Figure \\* ARABIC "])
+        var doc = document(Paragraph(runs: runs))
+        XCTAssertEqual(doc.updateAllFields(), ["Figure": 1])
+        XCTAssertEqual(try paragraph(0, of: doc).runs.map(\.text).joined(), "1")
+    }
+
     func testNothingIsMarkedWhenTheNumbersAreRight() throws {
         var para = Paragraph(runs: [])
         para.fieldSimples = [FieldSimple(instr: " SEQ Figure ", runs: [Run(text: "1")])]

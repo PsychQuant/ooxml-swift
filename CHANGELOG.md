@@ -101,6 +101,7 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
+- **欄位指令被拆成多個 run 時整段讀出**（#26）— 改過欄位代碼後，Word 常把一個指令拆到好幾個 `w:instrText`。`FieldParser` 以前只留最後一段，這種 SEQ 認不出來，`updateAllFields` 也就不計數。**行為改變**：現在接成完整的指令。
 - **把公式放到段落最後時，也在 `insertFootnote`、`insertEndnote` 加的註標後面**（#205）— **行為改變**：`spliceOMath(…, position: .atEnd)` 以前把公式寫在這些註標前面。註標只在有東西要放到它後面時才記下位置，其餘情況照舊寫在最後，讀入再存檔的內容不變。`inlineFragments` 的順序相同。
 - **`updateAllFields` 也更新超連結、`w:fldSimple`、`mc:AlternateContent` 與行內內容控制項裡的 SEQ**（#26）— **行為改變**：這些容器裡的 SEQ 以前不計數也不改寫，現在依文件順序一起編號，所以同一份文件後面的編號可能比以前大。`mc:AlternateContent` 只算一次；兩個分支的欄位相同時都寫入同一個號碼。`w:fldSimple` 沒有結果文字時補上一個 run，有 `\h` 的除外。超連結裡不是 run 的內容留在原位。還沒有涵蓋：超連結或內容控制項裡面的 `w:fldSimple`。
 - **取代文字後，同一段有 `mc:AlternateContent` 的文件存得了檔** — 段落裡有 `mc:AlternateContent` 時，就算它的 fallback 沒有比對到任何文字，`replaceText` 也會把它記成改過，存檔時丟出 `RoundtripError.unserializedFallbackEdit`。現在只有真的改到 fallback 才會。
