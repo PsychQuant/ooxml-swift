@@ -16,15 +16,24 @@ public struct ReplaceOptions: Equatable {
     public var scope: ReplaceScope
     public var regex: Bool
     public var matchCase: Bool
+    /// Compare with math-script variants and accents folded on both sides, as
+    /// `AnchorLookupOptions.mathScriptInsensitive` does for lookups: `H₀` and
+    /// `H0` find each other (PsychQuant/ooxml-swift#208). A character that
+    /// matches is replaced as a whole, with its accent; the replacement is
+    /// written as given. Has no effect when `regex` is `true`: folding would
+    /// change what a pattern means.
+    public var mathScriptInsensitive: Bool
 
     public init(
         scope: ReplaceScope = .bodyAndTables,
         regex: Bool = false,
-        matchCase: Bool = true
+        matchCase: Bool = true,
+        mathScriptInsensitive: Bool = false
     ) {
         self.scope = scope
         self.regex = regex
         self.matchCase = matchCase
+        self.mathScriptInsensitive = mathScriptInsensitive
     }
 }
 
@@ -40,7 +49,19 @@ public enum ReplaceError: Error, Equatable {
 ///
 /// Core algorithm: flatten runs into a single string + offset map, find matches
 /// on the flat string, splice replacements back preserving run boundaries.
-/// The replacement text inherits the *starting run's* formatting.
+///
+/// Formatting of the replacement (PsychQuant/ooxml-swift#193), counted in
+/// characters as Swift's `String` counts them:
+/// - A match inside one run: the replacement keeps that run's formatting.
+/// - A match across runs, replacement of the **same length**: the replacement
+///   is cut at the old run boundaries, so every character keeps the formatting
+///   of the character in its place.
+/// - A match across runs, replacement of **another length**: there is no
+///   position to keep, so the whole replacement takes the formatting of the
+///   run the match *starts* in.
+///
+/// The same holds for a regular expression (the expanded replacement is what
+/// is measured) and for `<w:t>` elements in `replaceInContentXML`.
 ///
 /// Runs whose `rawXML` or `drawing` is non-nil (field runs, images) are
 /// excluded from flattening — matches will not span across them.
@@ -95,20 +116,16 @@ public enum TextReplacementEngine {
                 guard let swiftRange = Range(match.range, in: flat) else { continue }
                 // NSRegularExpression.replacementString expands $1..$N using the match's groups.
                 let expanded = re.replacementString(for: match, in: flat, offset: 0, template: replacement)
-                applyOneReplacement(runs: &runs, flat: flat, map: map, matchRange: swiftRange, replacement: expanded)
+                applyOneReplacement(
+                    runs: &runs, map: map, matchRange: characterRange(swiftRange, in: flat), replacement: expanded)
             }
             return matches.count
         } else {
-            let cmpOptions: String.CompareOptions = options.matchCase ? [] : [.caseInsensitive]
-            var ranges: [Range<String.Index>] = []
-            var searchStart = flat.startIndex
-            while searchStart < flat.endIndex,
-                  let range = flat.range(of: find, options: cmpOptions, range: searchStart..<flat.endIndex) {
-                ranges.append(range)
-                searchStart = range.upperBound
-            }
+            let textRuns = runs.filter(isTextRun)
+            let ranges = literalMatches(
+                of: find, in: flat, characters: textRuns.flatMap { Array($0.text) }, options: options)
             for range in ranges.reversed() {
-                applyOneReplacement(runs: &runs, flat: flat, map: map, matchRange: range, replacement: replacement)
+                applyOneReplacement(runs: &runs, map: map, matchRange: range, replacement: replacement)
             }
             return ranges.count
         }
@@ -145,8 +162,8 @@ public enum TextReplacementEngine {
     /// 5. Re-serialize the wrapper's children, omitting the wrapper tag.
     ///
     /// Round-trip discipline: only `<w:t>` element string content is mutated.
-    /// `xml:space="preserve"` and any other attributes survive verbatim because
-    /// we never touch the elements' attribute set.
+    /// Existing attributes survive verbatim; `xml:space="preserve"` is added
+    /// only to a changed element whose new text starts or ends with a space.
     public static func replaceInContentXML(
         _ contentXML: String,
         find: String,
@@ -197,7 +214,7 @@ public enum TextReplacementEngine {
         }
 
         // Find matches using same rules as the run-level engine.
-        var ranges: [Range<String.Index>] = []
+        var replacements = 0
         if options.regex {
             let regexOptions: NSRegularExpression.Options = options.matchCase ? [] : [.caseInsensitive]
             let re: NSRegularExpression
@@ -216,28 +233,24 @@ public enum TextReplacementEngine {
                     for: match, in: flat, offset: 0, template: replacement
                 )
                 applyOneXMLReplacement(
-                    textElements: textElements, flat: flat, map: map,
-                    matchRange: swiftRange, replacement: expanded
+                    textElements: textElements, map: map,
+                    matchRange: characterRange(swiftRange, in: flat), replacement: expanded
                 )
             }
-            ranges = matches.compactMap { Range($0.range, in: flat) }
+            replacements = matches.count
         } else {
-            let cmpOptions: String.CompareOptions = options.matchCase ? [] : [.caseInsensitive]
-            var searchStart = flat.startIndex
-            while searchStart < flat.endIndex,
-                  let range = flat.range(of: find, options: cmpOptions, range: searchStart..<flat.endIndex) {
-                ranges.append(range)
-                searchStart = range.upperBound
-            }
+            let ranges = literalMatches(
+                of: find, in: flat, characters: textElements.flatMap { Array($0.stringValue ?? "") }, options: options)
+            replacements = ranges.count
             for range in ranges.reversed() {
                 applyOneXMLReplacement(
-                    textElements: textElements, flat: flat, map: map,
+                    textElements: textElements, map: map,
                     matchRange: range, replacement: replacement
                 )
             }
         }
 
-        guard !ranges.isEmpty else {
+        guard replacements > 0 else {
             return ContentXMLReplaceResult(xml: contentXML, replacements: 0)
         }
 
@@ -246,7 +259,7 @@ public enum TextReplacementEngine {
         for child in root.children ?? [] {
             rebuilt += child.xmlString
         }
-        return ContentXMLReplaceResult(xml: rebuilt, replacements: ranges.count)
+        return ContentXMLReplaceResult(xml: rebuilt, replacements: replacements)
     }
 
     /// Read-only flat text of an inline `<w:sdt>` content blob — `<w:t>`
@@ -304,13 +317,12 @@ public enum TextReplacementEngine {
     /// before+replacement+after into the start element.
     private static func applyOneXMLReplacement(
         textElements: [XMLElement],
-        flat: String,
         map: [(elemIdx: Int, offset: Int)],
-        matchRange: Range<String.Index>,
+        matchRange: Range<Int>,
         replacement: String
     ) {
-        let startCharIdx = flat.distance(from: flat.startIndex, to: matchRange.lowerBound)
-        let endCharIdx = flat.distance(from: flat.startIndex, to: matchRange.upperBound)
+        let startCharIdx = matchRange.lowerBound
+        let endCharIdx = matchRange.upperBound
 
         guard startCharIdx < map.count else { return }
         let (sIdx, sOffset) = map[startCharIdx]
@@ -330,14 +342,20 @@ public enum TextReplacementEngine {
             let text = textElements[sIdx].stringValue ?? ""
             let before = String(text.prefix(sOffset))
             let after = String(text.suffix(text.count - eOffsetExclusive))
-            textElements[sIdx].stringValue = before + replacement + after
+            setText(before + replacement + after, of: textElements[sIdx])
+        } else if replacement.count == endCharIdx - startCharIdx {
+            // Same length: cut at the element boundaries (see the type's doc).
+            for piece in pieces(of: replacement, over: map[startCharIdx..<endCharIdx].map { ($0.elemIdx, $0.offset) }) {
+                let element = textElements[piece.holder]
+                setText(splice(piece.text, into: element.stringValue ?? "", at: piece.offset), of: element)
+            }
         } else {
             let startText = textElements[sIdx].stringValue ?? ""
             let beforePrefix = String(startText.prefix(sOffset))
-            textElements[sIdx].stringValue = beforePrefix + replacement
+            setText(beforePrefix + replacement, of: textElements[sIdx])
             let endText = textElements[eIdx].stringValue ?? ""
             let afterSuffix = String(endText.suffix(endText.count - eOffsetExclusive))
-            textElements[eIdx].stringValue = afterSuffix
+            setText(afterSuffix, of: textElements[eIdx])
             // Empty out wholly-consumed `<w:t>` elements between start and end.
             // We don't remove the element — its `<w:r>` parent (and any
             // intervening structural wrappers) survives so source-order is
@@ -350,7 +368,112 @@ public enum TextReplacementEngine {
         }
     }
 
+    // MARK: Match
+
+    private static func characterRange(_ range: Range<String.Index>, in text: String) -> Range<Int> {
+        text.distance(from: text.startIndex, to: range.lowerBound)
+            ..< text.distance(from: text.startIndex, to: range.upperBound)
+    }
+
+    /// Every place, left to right and without overlaps, where `find` stands in
+    /// `text`. Ranges count characters, like the offset maps above.
+    /// `characters` is the same text as the maps see it: one entry per
+    /// character of each run, also where a run starts with a combining mark
+    /// that `text` joins to the character before it.
+    internal static func literalMatches(
+        of find: String,
+        in text: String,
+        characters: @autoclosure () -> [Character],
+        options: ReplaceOptions
+    ) -> [Range<Int>] {
+        let comparison: String.CompareOptions = options.matchCase ? [] : [.caseInsensitive]
+        guard options.mathScriptInsensitive else {
+            return ranges(of: find, in: text, options: comparison).map { characterRange($0, in: text) }
+        }
+
+        // Fold both sides, remembering which character each folded UTF-16 unit
+        // came from, and turn a match back into whole characters.
+        let needle = AnchorLookupOptions.canonicalizeMathScriptVariants(find)
+        guard !needle.isEmpty else { return [] }
+        let characters = characters()
+        var folded = ""
+        var origin: [Int] = []
+        var vanishes = [Bool](repeating: false, count: characters.count)
+        for (index, character) in characters.enumerated() {
+            let part = AnchorLookupOptions.canonicalizeMathScriptVariants(String(character))
+            folded += part
+            origin += [Int](repeating: index, count: part.utf16.count)
+            vanishes[index] = part.isEmpty
+        }
+
+        var result: [Range<Int>] = []
+        for match in ranges(of: needle, in: folded, options: comparison) {
+            let lower = folded.utf16.distance(from: folded.startIndex, to: match.lowerBound)
+            let upper = folded.utf16.distance(from: folded.startIndex, to: match.upperBound)
+            guard lower < upper, upper <= origin.count else { continue }
+            let start = origin[lower]
+            var end = origin[upper - 1] + 1
+            // An accent in a run of its own belongs to the letter before it.
+            while end < characters.count, vanishes[end] { end += 1 }
+            guard start >= result.last?.upperBound ?? 0 else { continue }
+            result.append(start..<end)
+        }
+        return result
+    }
+
+    private static func ranges(
+        of find: String,
+        in text: String,
+        options: String.CompareOptions
+    ) -> [Range<String.Index>] {
+        var result: [Range<String.Index>] = []
+        var searchStart = text.startIndex
+        while searchStart < text.endIndex,
+              let range = text.range(of: find, options: options, range: searchStart..<text.endIndex) {
+            result.append(range)
+            searchStart = range.upperBound
+        }
+        return result
+    }
+
     // MARK: Private
+
+    /// The part of a same-length replacement that goes into one run or `<w:t>`.
+    private struct Piece {
+        var holder: Int
+        var offset: Int
+        var text: String
+    }
+
+    /// Cut `replacement` at the run (or element) boundaries of the characters
+    /// it replaces. `places` has one (holder, offset) per character.
+    private static func pieces(of replacement: String, over places: [(Int, Int)]) -> [Piece] {
+        var result: [Piece] = []
+        for (character, place) in zip(replacement, places) {
+            if let last = result.indices.last, result[last].holder == place.0 {
+                result[last].text.append(character)
+            } else {
+                result.append(Piece(holder: place.0, offset: place.1, text: String(character)))
+            }
+        }
+        return result
+    }
+
+    /// `text` with the characters from `offset` on overwritten by `piece`.
+    private static func splice(_ piece: String, into text: String, at offset: Int) -> String {
+        String(text.prefix(offset)) + piece + String(text.dropFirst(offset + piece.count))
+    }
+
+    /// Set a `<w:t>`'s text. Word drops a leading or trailing space from a
+    /// `<w:t>` without `xml:space="preserve"`, and a cut can leave one there.
+    private static func setText(_ text: String, of element: XMLElement) {
+        element.stringValue = text
+        guard text.first?.isWhitespace == true || text.last?.isWhitespace == true,
+              element.attribute(forName: "xml:space") == nil,
+              let preserve = XMLNode.attribute(withName: "xml:space", stringValue: "preserve") as? XMLNode
+        else { return }
+        element.addAttribute(preserve)
+    }
 
     private static func isTextRun(_ run: Run) -> Bool {
         return run.rawXML == nil && run.drawing == nil
@@ -358,13 +481,12 @@ public enum TextReplacementEngine {
 
     private static func applyOneReplacement(
         runs: inout [Run],
-        flat: String,
         map: [(runIdx: Int, offset: Int)],
-        matchRange: Range<String.Index>,
+        matchRange: Range<Int>,
         replacement: String
     ) {
-        let startCharIdx = flat.distance(from: flat.startIndex, to: matchRange.lowerBound)
-        let endCharIdx = flat.distance(from: flat.startIndex, to: matchRange.upperBound)
+        let startCharIdx = matchRange.lowerBound
+        let endCharIdx = matchRange.upperBound
 
         guard startCharIdx < map.count else { return }
         let (sRunIdx, sOffset) = map[startCharIdx]
@@ -389,6 +511,13 @@ public enum TextReplacementEngine {
             let before = String(text.prefix(sOffset))
             let after = String(text.suffix(text.count - eOffsetExclusive))
             runs[sRunIdx].text = before + replacement + after
+        } else if replacement.count == endCharIdx - startCharIdx {
+            // Multi-run match, same length: character by character, each in
+            // the run it replaces. Runs between keep their text length, so
+            // none of them has to go.
+            for piece in pieces(of: replacement, over: map[startCharIdx..<endCharIdx].map { ($0.runIdx, $0.offset) }) {
+                runs[piece.holder].text = splice(piece.text, into: runs[piece.holder].text, at: piece.offset)
+            }
         } else {
             // Multi-run match.
             // 1. Trim start run down to prefix + replacement (inheriting its props).

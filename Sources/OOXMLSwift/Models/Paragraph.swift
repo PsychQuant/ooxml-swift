@@ -37,9 +37,26 @@ public struct Paragraph: Equatable {
     public var bookmarks: [Bookmark] = []      // 段落內的書籤
     public var hyperlinks: [Hyperlink] = []    // 段落內的超連結
     @available(*, deprecated, message: "Use commentRangeMarkers (source of truth since Phase 4) or the computed commentRangeIds. Stored commentIds is no longer populated by Reader since v0.21.4 and will be removed in v0.22.")
-    public var commentIds: [Int] = []          // 段落關聯的註解 ID（v0.21.4+ deprecated — Reader 不再填值）
-    public var footnoteIds: [Int] = []         // 段落內的腳註 ID
-    public var endnoteIds: [Int] = []          // 段落內的尾註 ID
+    public var commentIds: [Int] {             // 段落關聯的註解 ID（v0.21.4+ deprecated — Reader 不再填值）
+        get { sessionCommentIds }
+        set { sessionCommentIds = newValue }
+    }
+    /// Storage behind the deprecated `commentIds` (PsychQuant/ooxml-swift#18).
+    /// `WordDocument.insertComment` still records its ids here and the writer
+    /// still emits them, so code in this package uses this name and only
+    /// outside callers see the deprecation warning.
+    internal var sessionCommentIds: [Int] = []
+    public var footnoteIds: [Int] = [] {       // 段落內的腳註 ID
+        didSet { notePositions.removeFootnotes(notIn: footnoteIds) }
+    }
+    public var endnoteIds: [Int] = [] {        // 段落內的尾註 ID
+        didSet { notePositions.removeEndnotes(notIn: endnoteIds) }
+    }
+    /// Where the references in `footnoteIds` / `endnoteIds` stand among the
+    /// positioned children (PsychQuant/ooxml-swift#205). Empty until something
+    /// has to go after one of them: a reference without a position is written
+    /// last, as before. References read from a file are runs, not in here.
+    internal var notePositions = NoteReferencePositions()
     public var revisions: [Revision] = []      // 段落內的修訂記錄（w:ins/w:del）
     public var semantic: SemanticAnnotation?  // 語義標註
 
@@ -364,18 +381,18 @@ extension Paragraph {
 
     /// Detached-mode content equality across all legacy stored fields.
     /// Mirrors what auto-synthesized `Equatable` would have compared.
-    /// `commentIds` is included for behavioral parity even though it is
-    /// deprecated (the existing warning is consistent with Document.swift's
-    /// other call sites; the field is slated for removal in v0.22).
+    /// The ids behind the deprecated `commentIds` are included for behavioral
+    /// parity (the public property is slated for removal).
     private static func contentEquals(_ lhs: Paragraph, _ rhs: Paragraph) -> Bool {
         return lhs._legacyRuns == rhs._legacyRuns
             && lhs.properties == rhs.properties
             && lhs.hasPageBreak == rhs.hasPageBreak
             && lhs.bookmarks == rhs.bookmarks
             && lhs.hyperlinks == rhs.hyperlinks
-            && lhs.commentIds == rhs.commentIds
+            && lhs.sessionCommentIds == rhs.sessionCommentIds
             && lhs.footnoteIds == rhs.footnoteIds
             && lhs.endnoteIds == rhs.endnoteIds
+            && lhs.notePositions == rhs.notePositions
             && lhs.revisions == rhs.revisions
             && lhs.semantic == rhs.semantic
             && lhs.paragraphFormatChangeRevisionId == rhs.paragraphFormatChangeRevisionId
@@ -395,6 +412,24 @@ extension Paragraph {
             && lhs.w14ParaId == rhs.w14ParaId
             && lhs.w14TextId == rhs.w14TextId
             && lhs.rsidAttributes == rhs.rsidAttributes
+    }
+}
+
+/// Positions (always positive) of the note references a paragraph keeps as
+/// bare ids, by id. See `Paragraph.notePositions`.
+internal struct NoteReferencePositions: Equatable {
+    var footnotes: [Int: Int] = [:]
+    var endnotes: [Int: Int] = [:]
+
+    var all: [Int] { Array(footnotes.values) + Array(endnotes.values) }
+
+    // A removed id can be given to a new note later; its place must not be.
+    mutating func removeFootnotes(notIn ids: [Int]) {
+        if !footnotes.isEmpty { footnotes = footnotes.filter { ids.contains($0.key) } }
+    }
+
+    mutating func removeEndnotes(notIn ids: [Int]) {
+        if !endnotes.isEmpty { endnotes = endnotes.filter { ids.contains($0.key) } }
     }
 }
 
@@ -676,7 +711,7 @@ extension Paragraph {
             || !commentRangeMarkers.isEmpty || !permissionRangeMarkers.isEmpty
             || !smartTags.isEmpty || !customXmlBlocks.isEmpty || !bidiOverrides.isEmpty
             || !footnoteIds.isEmpty || !endnoteIds.isEmpty || !unrecognizedChildren.isEmpty
-            || !commentIds.isEmpty   // written by insertComment in the session (deprecated, still emitted)
+            || !sessionCommentIds.isEmpty   // written by insertComment in the session (deprecated, still emitted)
             || hasPageBreak          // emitted as its own untracked <w:r><w:br w:type="page"/></w:r>
     }
 
@@ -692,6 +727,7 @@ extension Paragraph {
         positions += smartTags.map(\.position) + customXmlBlocks.map(\.position)
         positions += bidiOverrides.map(\.position) + unrecognizedChildren.map(\.position)
         positions += contentControls.map(\.position)
+        positions += notePositions.all.map { $0 }
         return positions.compactMap { $0 }.filter { $0 > 0 }.min()
     }
 
@@ -850,7 +886,7 @@ extension Paragraph {
         }
 
         // 註解範圍開始標記
-        for commentId in commentIds {
+        for commentId in sessionCommentIds {
             xml += "<w:commentRangeStart w:id=\"\(commentId)\"/>"
         }
 
@@ -887,19 +923,19 @@ extension Paragraph {
         }
 
         // 註解範圍結束標記和參照
-        for commentId in commentIds {
+        for commentId in sessionCommentIds {
             xml += "<w:commentRangeEnd w:id=\"\(commentId)\"/>"
             xml += "<w:r><w:commentReference w:id=\"\(commentId)\"/></w:r>"
         }
 
         // 腳註參照
         for footnoteId in footnoteIds {
-            xml += "<w:r><w:rPr><w:rStyle w:val=\"FootnoteReference\"/></w:rPr><w:footnoteReference w:id=\"\(footnoteId)\"/></w:r>"
+            xml += Self.footnoteReferenceXML(footnoteId)
         }
 
         // 尾註參照
         for endnoteId in endnoteIds {
-            xml += "<w:r><w:rPr><w:rStyle w:val=\"EndnoteReference\"/></w:rPr><w:endnoteReference w:id=\"\(endnoteId)\"/></w:r>"
+            xml += Self.endnoteReferenceXML(endnoteId)
         }
 
         // 書籤結束標記
@@ -980,7 +1016,7 @@ extension Paragraph {
         // source-loaded commentRangeMarker, preserving R2 P0-5 no-double-emit
         // semantics while restoring R3-NEW-3 insertComment marker output.
         let commentIdsCoveredByMarkers = Set(commentRangeMarkers.map { $0.id })
-        for commentId in commentIds where !commentIdsCoveredByMarkers.contains(commentId) {
+        for commentId in sessionCommentIds where !commentIdsCoveredByMarkers.contains(commentId) {
             xml += "<w:commentRangeStart w:id=\"\(commentId)\"/>"
         }
         return xml
@@ -1068,6 +1104,14 @@ extension Paragraph {
         // the post-content legacy path below for backward-compatibility.
         for control in contentControls where (control.position ?? 0) > 0 {
             positioned.append((control.position!, .xml(control.toInlineXML())))
+        }
+        for id in footnoteIds {
+            guard let position = notePositions.footnotes[id] else { continue }
+            positioned.append((position, .xml(Self.footnoteReferenceXML(id))))
+        }
+        for id in endnoteIds {
+            guard let position = notePositions.endnotes[id] else { continue }
+            positioned.append((position, .xml(Self.endnoteReferenceXML(id))))
         }
 
         // Stable sort by position. Equal positions retain insertion order.
@@ -1202,15 +1246,15 @@ extension Paragraph {
         // rather than threaded through from `sortByPositionPreContentXML()`,
         // so each helper stays self-contained.
         let commentIdsCoveredByMarkers = Set(commentRangeMarkers.map { $0.id })
-        for commentId in commentIds where !commentIdsCoveredByMarkers.contains(commentId) {
+        for commentId in sessionCommentIds where !commentIdsCoveredByMarkers.contains(commentId) {
             xml += "<w:commentRangeEnd w:id=\"\(commentId)\"/>"
             xml += "<w:r><w:commentReference w:id=\"\(commentId)\"/></w:r>"
         }
-        for footnoteId in footnoteIds {
-            xml += "<w:r><w:rPr><w:rStyle w:val=\"FootnoteReference\"/></w:rPr><w:footnoteReference w:id=\"\(footnoteId)\"/></w:r>"
+        for footnoteId in footnoteIds where notePositions.footnotes[footnoteId] == nil {
+            xml += Self.footnoteReferenceXML(footnoteId)
         }
-        for endnoteId in endnoteIds {
-            xml += "<w:r><w:rPr><w:rStyle w:val=\"EndnoteReference\"/></w:rPr><w:endnoteReference w:id=\"\(endnoteId)\"/></w:r>"
+        for endnoteId in endnoteIds where notePositions.endnotes[endnoteId] == nil {
+            xml += Self.endnoteReferenceXML(endnoteId)
         }
         if bookmarkMarkers.isEmpty {
             for bookmark in bookmarks {
@@ -1226,6 +1270,14 @@ extension Paragraph {
     fileprivate enum PositionedEntry {
         case run(Run)
         case xml(String)
+    }
+
+    fileprivate static func footnoteReferenceXML(_ id: Int) -> String {
+        "<w:r><w:rPr><w:rStyle w:val=\"FootnoteReference\"/></w:rPr><w:footnoteReference w:id=\"\(id)\"/></w:r>"
+    }
+
+    fileprivate static func endnoteReferenceXML(_ id: Int) -> String {
+        "<w:r><w:rPr><w:rStyle w:val=\"EndnoteReference\"/></w:rPr><w:endnoteReference w:id=\"\(id)\"/></w:r>"
     }
 
     /// Emit a `<w:bookmarkStart>` or `<w:bookmarkEnd>` from a marker. For

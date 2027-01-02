@@ -10,6 +10,8 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Added
 
+- **文字取代可以忽略數學上下標，兩個方向都比對得到**（#208）— `ReplaceOptions.mathScriptInsensitive`（`init` 的最後一個參數，預設 `false`）。兩邊都轉換後再比對，所以 `H₀` 與 `H0` 互相找得到；比對到的位置換算回原文，取代的是原文的整個字，含它的附加符號。跨 run 的格式規則與一般取代相同（#193），行內內容控制項與公式邊界的拒絕也適用。正規表示式不受這個選項影響。
+- **`InsertLocationError` 有可讀的錯誤說明**（#20）— 符合 `LocalizedError`，`localizedDescription` 說出哪個索引、圖片 id 或文字找不到，與 `CommentError`、`FootnoteError` 一致。
 - **DocxForm：替沒有 `w14:paraId` 的段落補上編號**（PsychQuant/macdoc#373）— `FormParagraphIds.countMissing(documentXML:)` 回報有幾個段落沒有編號（`FormClassifier.classify` 不列出它們），`FormParagraphIds.fill(documentXML:avoiding:)` 補上。只改這些段落的開始標籤，以及根元素需要的 `w14` 宣告與 `mc:Ignorable`；同一份輸入每次得到相同的編號。`avoiding` 放其他 part 已用的編號。
 - **可以在 Linux 上編譯與測試**（#289）— `OOXMLSwift` 在 Linux 用 swift-crypto 取代 CryptoKit；macOS 的相依套件不變。CI 現在在 macOS 與 Linux 都實際執行測試，以前只在 macOS 編譯（#235）。
   - Linux 的 Foundation 有幾處和 macOS 不同，會無聲讀錯、刪檔或當掉，都改成兩邊一致：`XMLParser.parse()` 對中途截斷的 XML 回報成功；`attribute(forName:)` 找不到預設命名空間元素的屬性；`localName`、`prefix`、`uri` 對沒有前綴的節點會讀到無效的記憶體；`replaceItemAt` 失敗時會刪掉既有的檔案。
@@ -69,6 +71,12 @@ All notable changes to ooxml-swift will be documented in this file.
 ### Changed
 
 - **測試讀過的文件都會清掉解壓目錄**（#187）— 直接呼叫 `DocxReader.read` 而沒有關閉文件的測試改用 `readAutoClosing`，跑完測試不再在暫存目錄留下解壓目錄。只改測試。
+- **忽略數學上下標的文字比對變快**（#207）— `AnchorLookupOptions.canonicalizeMathScriptVariants` 先看有沒有需要轉換的字元，沒有就直接回傳原文；有的話只處理那幾個字元，不再把整段正規化。轉換結果不變。1200 段中英文、Linux、最佳化編譯：純比對的時間從關閉選項時的約 4.5 至 10 倍降到約 1.4 至 2 倍。
+- **行內公式的插入**（#21、#22、#23）
+  - **行為改變**：`insertEquation(at: InsertLocation, …, displayMode: false)` 收到段落索引以外的定位時，改丟 `InsertLocationError.inlineModeRequiresParagraphIndexForAnchor(_:)`，帶著定位的種類（例如 `afterText`）。舊的 `inlineModeRequiresParagraphIndex` 保留但不再丟出。這是新的 case，對這個 enum 寫窮舉 `switch` 的呼叫端要補上。
+  - 找段落與插入合併成一次走訪，不再經過已棄用的 `Int?` 版本。剛插入的行內公式不必存檔再讀，文字定位就找得到，和獨立公式一樣。
+  - 已棄用的 `Int?` 版本不能丟錯誤；它的棄用訊息現在寫明：行內模式下，索引超出範圍或段落在內容控制項裡時什麼都不做。
+- **套件自己不再用已棄用的 `Paragraph.commentIds`**（#18）— 儲存的位置改為內部屬性，`commentIds` 成為讀寫它的計算屬性。公開 API、寫出的內容與 `==` 都不變，只是編譯這個套件時不再出現它的棄用警告。
 - **DocxForm：自動推得的字級把繼承字級的欄位也算進去**（PsychQuant/macdoc#374）— 以前只算自己寫了 `w:sz` 的 run，所以十欄裡只有一欄寫了 14 pt 時，十欄都變成 14 pt。
   - `FormPlan.apply` 有給 `stylesXML` 時，沒寫字級的 run 依字元樣式、段落樣式、表格樣式、文件預設的順序取得實際字級；都沒有時是 10 pt。表格樣式只看整張表的字級，不看個別列或欄的條件格式。
   - 沒給或讀不出樣式時照舊只算有寫的，`FormResult.fieldSizeEvidence` 的 `fieldsWithUnknownSize` 說明有幾欄沒算到。
@@ -114,6 +122,11 @@ All notable changes to ooxml-swift will be documented in this file.
   - **行為改變**：讀進來的段落值被複製、插入到別處時，分節符跟著複製，和其他屬性一樣。只想沿用格式時，先把 `sectionBreak` 設成 nil。
   - `applyParagraphPropertiesAsRevision` 的新屬性沒有分節符時，保留原有的：`<w:pPrChange>` 無法記錄分節符被移除。
 - **重寫 `<w:document>` 開始標籤時，屬性維持來源的順序**（#87）— 以前一律排成 `xmlns:w`、`xmlns:r`、其餘依字母序。來源沒有的屬性接在後面，順序照舊。
+- **欄位指令被拆成多個 run 時整段讀出**（#26）— 改過欄位代碼後，Word 常把一個指令拆到好幾個 `w:instrText`。`FieldParser` 以前只留最後一段，這種 SEQ 認不出來，`updateAllFields` 也就不計數。**行為改變**：現在接成完整的指令。
+- **把公式放到段落最後時，也在 `insertFootnote`、`insertEndnote` 加的註標後面**（#205）— **行為改變**：`spliceOMath(…, position: .atEnd)` 以前把公式寫在這些註標前面。註標只在有東西要放到它後面時才記下位置，其餘情況照舊寫在最後，讀入再存檔的內容不變。`inlineFragments` 的順序相同。
+- **`updateAllFields` 也更新超連結、`w:fldSimple`、`mc:AlternateContent` 與行內內容控制項裡的 SEQ**（#26）— **行為改變**：這些容器裡的 SEQ 以前不計數也不改寫，現在依文件順序一起編號，所以同一份文件後面的編號可能比以前大。`mc:AlternateContent` 只算一次；兩個分支的欄位相同時都寫入同一個號碼。`w:fldSimple` 沒有結果文字時補上一個 run，有 `\h` 的除外。超連結裡不是 run 的內容留在原位。還沒有涵蓋：超連結或內容控制項裡面的 `w:fldSimple`。
+- **取代文字後，同一段有 `mc:AlternateContent` 的文件存得了檔** — 段落裡有 `mc:AlternateContent` 時，就算它的 fallback 沒有比對到任何文字，`replaceText` 也會把它記成改過，存檔時丟出 `RoundtripError.unserializedFallbackEdit`。現在只有真的改到 fallback 才會。
+- **跨 run 的文字取代保留後面 run 的格式**（#193）— **行為改變**：比對到的文字跨越多個 run、而取代文字的字數相同時，取代文字依原本的 run 邊界切開，每個字沿用原位置那個字的格式；以前全部併進第一個 run，後面 run 的字型等格式會遺失。字數不同時仍整段沿用比對起點那個 run 的格式，規則寫在 `TextReplacementEngine` 的說明裡。正規表示式以展開後的文字計算字數。超連結、`w:fldSimple`、頁首頁尾、註腳與行內內容控制項都適用。行內內容控制項裡被改動的 `w:t` 若開頭或結尾是空白，會補上 `xml:space="preserve"`，否則 Word 會丟掉那個空白。
 - **段落裡的內容控制項不再寫成 `w:p` 包 `w:p`**（#301）— 純文字與 `updateContentControl` 的新文字現在寫成 run；`replaceContentControlContent` 給段落 XML 時取出其中的 run，段落之間換行，段落格式不保留。body 層的控制項收到只有 run 的片段時，補上一個段落。以 `<m:oMath>`、`<mc:AlternateContent>` 開頭的內容原樣寫出，以前被當成純文字跳脫。`ContentControl.toXML()` 仍輸出 body 層的形式；它的純文字現在帶 `xml:space="preserve"`。`replaceContentControlContent` 收到只有註解的 XML 時，註解不會變成看得見的文字。段落在 `w:customXml` 或 `mc:AlternateContent` 裡時也一樣取出。
 - **行內控制項裡巢狀的控制項留在原位**（#302）— 改同一段的文字再存檔時，原本在文字前面的巢狀控制項以前會跑到文字後面。刪掉其中一個巢狀控制項時，其餘的也留在原位。
 - **`updateContentControl` 與 `replaceContentControlContent` 換掉整個內容**（#303）— 行內控制項裡巢狀的控制項以前會留在新內容後面，現在照說明一併移除，和 body 層的控制項一致。

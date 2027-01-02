@@ -20,8 +20,8 @@ import XCTest
 ///    — asymmetric error semantics for one public API.
 ///
 /// Post-fix contract: BOTH cases throw, with the new dedicated
-/// `InsertLocationError.inlineModeRequiresParagraphIndex` for non-paragraphIndex
-/// anchors and the existing `InsertLocationError.invalidParagraphIndex(idx)` for
+/// `InsertLocationError.inlineModeRequiresParagraphIndexForAnchor` for
+/// non-paragraphIndex anchors (the anchor's name since ooxml-swift#23) and the existing `InsertLocationError.invalidParagraphIndex(idx)` for
 /// bad index in inline mode.
 final class Issue91InlineModeRejectionTests: XCTestCase {
 
@@ -65,7 +65,7 @@ final class Issue91InlineModeRejectionTests: XCTestCase {
     // MARK: - Defect 1: sentinel misuse for non-paragraphIndex anchors
 
     /// Spec: inline-mode `insertEquation` with `.afterImageId` MUST throw the
-    /// dedicated `inlineModeRequiresParagraphIndex` error, NOT the
+    /// dedicated `inlineModeRequiresParagraphIndexForAnchor` error, NOT the
     /// `invalidParagraphIndex(-1)` sentinel.
     func testInlineModeThrowsOnAfterImageId() throws {
         var doc = try buildDocWithThreeParagraphs()
@@ -75,13 +75,13 @@ final class Issue91InlineModeRejectionTests: XCTestCase {
             displayMode: false
         )) { error in
             XCTAssertEqual(error as? InsertLocationError,
-                .inlineModeRequiresParagraphIndex,
+                .inlineModeRequiresParagraphIndexForAnchor("afterImageId"),
                 "inline mode rejection must use the dedicated error case, not invalidParagraphIndex(-1)")
         }
     }
 
     /// Spec: inline-mode `insertEquation` with `.intoTableCell` MUST throw the
-    /// dedicated `inlineModeRequiresParagraphIndex` error.
+    /// dedicated `inlineModeRequiresParagraphIndexForAnchor` error.
     func testInlineModeThrowsOnIntoTableCell() throws {
         var doc = try buildDocWithThreeParagraphs()
         XCTAssertThrowsError(try doc.insertEquation(
@@ -90,12 +90,12 @@ final class Issue91InlineModeRejectionTests: XCTestCase {
             displayMode: false
         )) { error in
             XCTAssertEqual(error as? InsertLocationError,
-                .inlineModeRequiresParagraphIndex)
+                .inlineModeRequiresParagraphIndexForAnchor("intoTableCell"))
         }
     }
 
     /// Spec: inline-mode `insertEquation` with `.afterTableIndex` MUST throw
-    /// the dedicated `inlineModeRequiresParagraphIndex` error.
+    /// the dedicated `inlineModeRequiresParagraphIndexForAnchor` error.
     func testInlineModeThrowsOnAfterTableIndex() throws {
         var doc = try buildDocWithThreeParagraphs()
         XCTAssertThrowsError(try doc.insertEquation(
@@ -104,12 +104,12 @@ final class Issue91InlineModeRejectionTests: XCTestCase {
             displayMode: false
         )) { error in
             XCTAssertEqual(error as? InsertLocationError,
-                .inlineModeRequiresParagraphIndex)
+                .inlineModeRequiresParagraphIndexForAnchor("afterTableIndex"))
         }
     }
 
     /// Spec: inline-mode `insertEquation` with `.beforeText` MUST throw the
-    /// dedicated `inlineModeRequiresParagraphIndex` error (the symmetric
+    /// dedicated `inlineModeRequiresParagraphIndexForAnchor` error (the symmetric
     /// counterpart to the existing `.afterText` test in
     /// `Issue84InsertEquationLocationTests.testInlineModeRejectsAfterTextAnchor`).
     func testInlineModeThrowsOnBeforeText() throws {
@@ -120,7 +120,7 @@ final class Issue91InlineModeRejectionTests: XCTestCase {
             displayMode: false
         )) { error in
             XCTAssertEqual(error as? InsertLocationError,
-                .inlineModeRequiresParagraphIndex)
+                .inlineModeRequiresParagraphIndexForAnchor("beforeText"))
         }
     }
 
@@ -263,6 +263,55 @@ final class Issue91InlineModeRejectionTests: XCTestCase {
             }
             XCTAssertEqual(rId, "rId-nonexistent")
         }
+    }
+
+    // MARK: - ooxml-swift#21 / #22: one walk, shared with the legacy overload
+
+    /// The equation lands at the end of the indexed body paragraph, counting
+    /// only direct body paragraphs, and anchor lookup sees it without a save.
+    func testInlineEquationIsAppendedToTheIndexedBodyParagraph() throws {
+        var doc = try buildDocWithThreeParagraphs()
+        let sdt = StructuredDocumentTag(id: 100, tag: "test-sdt")
+        let control = ContentControl(sdt: sdt, content: "")
+        doc.body.children.insert(
+            .contentControl(control, children: [.paragraph(Paragraph(text: "inside"))]), at: 1)
+        let before = doc.body.children
+
+        try doc.insertEquation(at: .paragraphIndex(1), latex: "x + y", displayMode: false)
+
+        XCTAssertEqual(doc.body.children[0], before[0])
+        XCTAssertEqual(doc.body.children[1], before[1])
+        XCTAssertEqual(doc.body.children[3], before[3])
+        guard case .paragraph(let paragraph) = doc.body.children[2] else {
+            return XCTFail("expected the second direct body paragraph")
+        }
+        XCTAssertEqual(paragraph.runs.count, 2)
+        XCTAssertEqual(paragraph.toXML().components(separatedBy: "<m:oMath").count, 2)
+        XCTAssertTrue(paragraph.flattenedDisplayText().contains("x + y"))
+        XCTAssertTrue(doc.modifiedParts.contains("word/document.xml"))
+    }
+
+    /// The deprecated overload cannot throw. It writes the same paragraph as
+    /// the new one for an index both accept, and leaves the document alone
+    /// where the new one throws.
+    @available(*, deprecated)
+    func testLegacyOverloadMatchesTheNewOneOrLeavesTheDocumentAlone() throws {
+        var legacy = try buildDocWithThreeParagraphs()
+        var current = legacy
+        let original = legacy
+
+        for index in [-1, 3, 99] {
+            legacy.insertEquation(at: index, latex: "x", displayMode: false)
+            XCTAssertThrowsError(
+                try current.insertEquation(at: .paragraphIndex(index), latex: "x", displayMode: false))
+        }
+        XCTAssertEqual(legacy.body.children, original.body.children)
+        XCTAssertEqual(legacy.modifiedParts, original.modifiedParts)
+
+        legacy.insertEquation(at: 2, latex: "x", displayMode: false)
+        try current.insertEquation(at: .paragraphIndex(2), latex: "x", displayMode: false)
+        XCTAssertEqual(legacy.body.children, current.body.children)
+        XCTAssertNotEqual(legacy.body.children, original.body.children)
     }
 
     // MARK: - Helpers
