@@ -286,4 +286,37 @@ final class Issue284Tests: XCTestCase {
         }
         XCTAssertEqual(try body(ScriptImporter.parse(source: script)), try body(log))
     }
+
+    /// The content of a block with atoms goes to the paragraph with its id:
+    /// with an earlier one of the same id, that one's text was replaced and
+    /// the block's own paragraph stayed empty.
+    func testBlockWithAtomsNeedsAnIDOfItsOwn() throws {
+        func script(_ first: [String], _ second: [String]) -> String {
+            let blocks = [first, second].map { (["Paragraph(id: \"00000001\") {"] + $0 + ["}"]).joined(separator: "\n") }
+            return "let document = WordDocument {\nSection(id: \"main\") {\n\(blocks.joined(separator: "\n"))\n}\n}\n"
+        }
+        for first in [["\"a\""], ["\"a\"", "Tab()"]] {
+            XCTAssertThrowsError(try ScriptImporter.parse(source: script(first, ["\"b\"", "Tab()"]))) {
+                guard case TranscodeError.unsupportedSyntax(let line, _, let reason) = $0 else { return XCTFail("\($0)") }
+                XCTAssertEqual(line, first.count + 5)
+                XCTAssertTrue(reason.contains("already used on line 3"), reason)
+            }
+        }
+        // Text alone is part of the paragraph's own operation, and comes after.
+        XCTAssertEqual(try rebuilt(script(["\"a\"", "Tab()"], ["\"b\""])), ["a\t", "b"])
+
+        // A log that has such paragraphs still comes back as it was.
+        var log = OperationLog()
+        for text in ["a", "b"] {
+            log.append(.appendParagraph(in: nil, paragraph: ParagraphPayload(text: "", paraId: "00000001")), source: .swift)
+            var content = OrderedInlineContent(paraId: text)
+            content.append(text: text)
+            content.append { .insertTab(in: $0) }
+            for operation in content.operations(target: ElementID(rawString: "w14:paraId=00000001")) {
+                log.append(operation, source: .swift)
+            }
+        }
+        let back = try ScriptImporter.parse(source: ScriptExporter.exportSwift(log: log))
+        XCTAssertEqual(back.entries.map(\.op), log.entries.map(\.op))
+    }
 }

@@ -112,7 +112,7 @@ All notable changes to ooxml-swift will be documented in this file.
   - 有 `Tab()` 或 `Break()` 的段落不能指定 slot，會以 `slotDesignationFailure` 拒絕。
   - `<w:ruby>` 帶出本文，注音以 `ruby` 回報；表單核取方塊以 `checkBox` 回報。
   - 段落的 `w14:paraId` 和前面的重複時，腳本裡改用 `p<N>`（已被用掉就加 `-2`、`-3`…），否則兩段的操作會落在同一段。
-- **腳本裡夾在文字中間的 `Tab()`、`Break()`、`NoBreakHyphen()` 留在原位**（#284）— `ScriptImporter` 以前把段落的字串全部接起來，再把這些都放到段尾，所以 `"a"`、`Tab()`、`"b"` 讀回來是「ab」加定位字元。現在與直接執行同一份 WordDSLSwift 腳本的結果相同：每個字串一個 run，這些元素放在它前面那個 run 裡。只有字串的段落，產生的操作不變。
+- **腳本裡夾在文字中間的 `Tab()`、`Break()`、`NoBreakHyphen()` 留在原位**（#284）— `ScriptImporter` 以前把段落的字串全部接起來，再把這些都放到段尾，所以 `"a"`、`Tab()`、`"b"` 讀回來是「ab」加定位字元。現在與直接執行同一份 WordDSLSwift 腳本的結果相同：每個字串一個 run，這些元素放在它前面那個 run 裡。只有字串的段落，產生的操作不變。有這些元素的段落，`id:` 和前面的段落重複時報錯並指出兩處的行號，否則它的內容會蓋掉前面那一段。
 - **整批套用很多 `insertTab`、`insertBreak`、`insertNoBreakHyphen` 時，時間不再隨段落數平方成長**（#288）。
 - **CRLF 的腳本匯入得到空文件**（#292）— 換行是 CRLF 的腳本以前整份被當成一行註解，匯入得到空文件而且不報錯；現在與 LF 的腳本結果相同，錯誤的行號也相同。單獨的 CR 以 `TranscodeError.unsupportedSyntax` 拒絕並指出行號。
 - **`.unknown` op 的 payload 鍵沒有跳脫**（#293）— 鍵含引號、反斜線或控制字元時，op log 與腳本的 `// @op` 行以前寫出不合法的 JSON，鍵含換行時後面的內容還會變成腳本程式碼。現在鍵與值用同一套跳脫；只含英數字與底線的鍵寫出的位元組不變。
