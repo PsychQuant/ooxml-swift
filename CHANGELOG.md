@@ -10,6 +10,7 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Added
 
+- **`InsertLocationError` 有可讀的錯誤說明**（#20）— 符合 `LocalizedError`，`localizedDescription` 說出哪個索引、圖片 id 或文字找不到，與 `CommentError`、`FootnoteError` 一致。
 - **DocxForm：替沒有 `w14:paraId` 的段落補上編號**（PsychQuant/macdoc#373）— `FormParagraphIds.countMissing(documentXML:)` 回報有幾個段落沒有編號（`FormClassifier.classify` 不列出它們），`FormParagraphIds.fill(documentXML:avoiding:)` 補上。只改這些段落的開始標籤，以及根元素需要的 `w14` 宣告與 `mc:Ignorable`；同一份輸入每次得到相同的編號。`avoiding` 放其他 part 已用的編號。
 - **可以在 Linux 上編譯與測試**（#289）— `OOXMLSwift` 在 Linux 用 swift-crypto 取代 CryptoKit；macOS 的相依套件不變。CI 現在在 macOS 與 Linux 都實際執行測試，以前只在 macOS 編譯（#235）。
   - Linux 的 Foundation 有幾處和 macOS 不同，會無聲讀錯、刪檔或當掉，都改成兩邊一致：`XMLParser.parse()` 對中途截斷的 XML 回報成功；`attribute(forName:)` 找不到預設命名空間元素的屬性；`localName`、`prefix`、`uri` 對沒有前綴的節點會讀到無效的記憶體；`replaceItemAt` 失敗時會刪掉既有的檔案。

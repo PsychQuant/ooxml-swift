@@ -216,4 +216,23 @@ final class InsertLocationTests: XCTestCase {
         )
         XCTAssertEqual(doc.body.children.count, 2)
     }
+
+    /// PsychQuant/ooxml-swift#20: `localizedDescription` names what was wrong
+    /// for every case, instead of the generic Foundation text.
+    func testEveryErrorHasAReadableDescription() {
+        let cases: [(InsertLocationError, [String])] = [
+            (.invalidParagraphIndex(7), ["Paragraph index 7", "out of range"]),
+            (.imageIdNotFound("rId404"), ["No image", "rId404"]),
+            (.tableIndexOutOfRange(3), ["Table index 3", "out of range"]),
+            (.tableCellOutOfRange(tableIndex: 2, row: 4, col: 6), ["table 2", "row 4", "col 6"]),
+            (.textNotFound(searchText: "needle", instance: 2), ["instance 2", "needle"]),
+            (.inlineModeRequiresParagraphIndex, ["inline equation", "paragraph index"]),
+        ]
+        for (error, fragments) in cases {
+            let description = (error as Error).localizedDescription
+            for fragment in fragments {
+                XCTAssertTrue(description.contains(fragment), "\(error): \(description)")
+            }
+        }
+    }
 }

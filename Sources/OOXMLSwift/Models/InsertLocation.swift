@@ -163,6 +163,25 @@ public enum InsertLocationError: Error, Equatable {
     case inlineModeRequiresParagraphIndex
 }
 
+extension InsertLocationError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .invalidParagraphIndex(let index):
+            return "Paragraph index \(index) is out of range for the document"
+        case .imageIdNotFound(let relationshipId):
+            return "No image with relationship id '\(relationshipId)' was found in the document"
+        case .tableIndexOutOfRange(let index):
+            return "Table index \(index) is out of range for the document"
+        case .tableCellOutOfRange(let tableIndex, let row, let col):
+            return "Table cell (table \(tableIndex), row \(row), col \(col)) is out of range"
+        case .textNotFound(let searchText, let instance):
+            return "Could not find instance \(instance) of text '\(searchText)' in the document"
+        case .inlineModeRequiresParagraphIndex:
+            return "An inline equation can only be placed by paragraph index; use a paragraph index or a display equation"
+        }
+    }
+}
+
 // MARK: - Document resolution
 
 extension WordDocument {
