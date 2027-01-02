@@ -180,4 +180,57 @@ final class Issue26UpdateFieldsInContainersTests: XCTestCase {
         XCTAssertEqual(doc.updateAllFields(), ["Figure": 1, "Table": 1])
         XCTAssertEqual(doc.modifiedParts, before)
     }
+
+    /// A result split over several runs became the new number followed by the
+    /// rest of the old one ("1" and "0" gave "20" for the second field).
+    func testResultSplitOverSeveralRunsIsReplacedWhole() throws {
+        var runs = fieldRuns(result: "1")
+        runs.insert(Run(text: "0"), at: 4)
+        var raw = Run(text: "")
+        raw.rawXML = "<w:t>0</w:t>"
+        runs.insert(raw, at: 5)
+        var para = Paragraph(runs: runs + [Run(text: " after")])
+        para.hyperlinks = [Hyperlink(id: "h", runs: runs, anchor: "x", children: runs.map { .run($0) })]
+        var doc = document(para)
+        XCTAssertEqual(doc.updateAllFields(), ["Figure": 2])
+        let result = try paragraph(0, of: doc)
+        XCTAssertEqual(result.runs.map(\.text).joined(), "1 after")
+        XCTAssertEqual(result.runs[5].rawXML, "<w:t></w:t>")
+        XCTAssertEqual(result.hyperlinks[0].text, "2")
+        XCTAssertEqual(result.hyperlinks[0].children, result.hyperlinks[0].runs.map { .run($0) })
+    }
+
+    /// The number is written in the format the field asks for.
+    func testNumbersKeepTheirFormat() throws {
+        var para = Paragraph(runs: [])
+        para.fieldSimples = ["ROMAN", "roman", "ALPHABETIC", "alphabetic"].flatMap { format in
+            (1...28).map { _ in FieldSimple(instr: " SEQ \(format) \\* \(format) ", runs: [Run(text: "0")]) }
+        }
+        para.contentControls = [ContentControl(
+            sdt: StructuredDocumentTag(id: 1, tag: "t"), content: fieldXML(" SEQ Other \\* ROMAN ", results: ["X"]))]
+        var doc = document(para)
+        doc.updateAllFields()
+        let texts = try paragraph(0, of: doc).fieldSimples.map { $0.runs[0].text }
+        XCTAssertEqual([texts[3], texts[8], texts[27]], ["IV", "IX", "XXVIII"])
+        XCTAssertEqual(texts[28 + 13], "xiv")
+        XCTAssertEqual([texts[56], texts[56 + 25], texts[56 + 27]], ["A", "Z", "BB"])
+        XCTAssertEqual(texts[84 + 2], "c")
+        XCTAssertEqual(try paragraph(0, of: doc).contentControls[0].content, fieldXML(" SEQ Other \\* ROMAN ", results: ["I"]))
+    }
+
+    /// A hidden number has no result; the one beside it is still written.
+    func testAHiddenNumberDoesNotHoldBackItsNeighbour() throws {
+        let hidden = begin + "<w:r><w:instrText xml:space=\"preserve\"> SEQ Hidden \\h </w:instrText></w:r>" + end
+        func raw(_ result: String) -> String {
+            "<mc:AlternateContent><mc:Fallback>" + hidden + fieldXML(results: [result])
+                + "</mc:Fallback></mc:AlternateContent>"
+        }
+        var hiddenRuns = fieldRuns(" SEQ Hidden \\h ", result: "")
+        hiddenRuns.removeSubrange(2...3)
+        var para = Paragraph(runs: [])
+        para.alternateContents = [AlternateContent(rawXML: raw("9"), fallbackRuns: hiddenRuns + fieldRuns(result: "9"))]
+        var doc = document(para)
+        XCTAssertEqual(doc.updateAllFields(), ["Hidden": 1, "Figure": 1])
+        XCTAssertEqual(try paragraph(0, of: doc).alternateContents[0].rawXML, raw("1"))
+    }
 }

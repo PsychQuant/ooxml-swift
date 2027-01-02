@@ -396,23 +396,29 @@ public enum FieldParser {
 
     /// `xml` with new results for the fields that `results` names by their
     /// place in the order the parser reports them. A result split over several
-    /// `<w:t>` goes into the first one. `nil` when one of them has no result
-    /// text to replace.
-    private static func xml(_ xml: String, settingResults results: [Int: String]) -> String? {
+    /// `<w:t>` goes into the first one. `failed` names the fields without a
+    /// result text to replace.
+    private static func xml(
+        _ xml: String, settingResults results: [Int: String]
+    ) -> (xml: String, failed: [Int]) {
         let fields = fieldsInXML(xml)
         var edits: [(range: NSRange, text: String)] = []
+        var failed: [Int] = []
         for (ordinal, text) in results {
-            guard fields.indices.contains(ordinal), !fields[ordinal].results.isEmpty else { return nil }
+            guard fields.indices.contains(ordinal), !fields[ordinal].results.isEmpty else {
+                failed.append(ordinal)
+                continue
+            }
             for (index, range) in fields[ordinal].results.enumerated() {
                 edits.append((range, index == 0 ? text.xmlEscaped(.text) : ""))
             }
         }
         var rewritten = xml
         for edit in edits.sorted(by: { $0.range.location > $1.range.location }) {
-            guard let range = Range(edit.range, in: rewritten) else { return nil }
+            guard let range = Range(edit.range, in: rewritten) else { return (xml, Array(results.keys)) }
             rewritten.replaceSubrange(range, with: edit.text)
         }
-        return rewritten
+        return (rewritten, failed.sorted())
     }
 
     /// Set results in an inline content control and the controls nested in
@@ -426,17 +432,15 @@ public enum FieldParser {
         if control.content.contains("instrText") {
             let first = ordinal
             ordinal += fieldsInXML(control.content).count
-            for key in results.keys.sorted() where (first..<ordinal).contains(key) {
-                guard let text = results[key],
-                      let rewritten = xml(control.content, settingResults: [key - first: text]) else {
-                    failed.append(key)
-                    continue
-                }
-                guard rewritten != control.content else { continue }
+            let own = results.filter { (first..<ordinal).contains($0.key) }
+            let rewritten = xml(control.content, settingResults: Dictionary(
+                uniqueKeysWithValues: own.map { ($0.key - first, $0.value) }))
+            failed += rewritten.failed.map { $0 + first }
+            if rewritten.xml != control.content {
                 // Nested controls stay where they stand in the content.
                 let order = control.contentOrder.flatMap { $0.describes(control) ? $0 : nil }
-                control.content = rewritten
-                control.contentOrder = order?.following(rewritten)
+                control.content = rewritten.xml
+                control.contentOrder = order?.following(rewritten.xml)
             }
         }
         for index in control.children.indices {
@@ -448,23 +452,24 @@ public enum FieldParser {
     /// The raw XML of an `mc:AlternateContent` with new results in its
     /// fallback, and in its choices where those hold the same fields: the
     /// choice is what Word shows. `instructions` are those reported for the
-    /// typed fallback runs. `nil` when the raw fallback does not match them.
+    /// typed fallback runs. `nil` when the raw fallback does not match them;
+    /// `failed` names the fields without a result there.
     static func alternateContentXML(
         _ rawXML: String, instructions: [String], settingResults results: [Int: String]
-    ) -> String? {
+    ) -> (xml: String, failed: [Int])? {
         guard let fallback = rawXML.range(of: "<mc:Fallback") else { return nil }
         let before = String(rawXML[..<fallback.lowerBound])
         let inside = String(rawXML[fallback.lowerBound...])
-        guard fieldsInXML(inside).map(\.instrText) == instructions,
-              let newInside = xml(inside, settingResults: results) else { return nil }
+        guard fieldsInXML(inside).map(\.instrText) == instructions else { return nil }
+        let newInside = xml(inside, settingResults: results)
         // Each choice by itself; what stands outside them holds no fields.
         var newBefore = ""
         for (index, part) in before.components(separatedBy: "<mc:Choice").enumerated() {
             let sameFields = fieldsInXML(part).map(\.instrText) == instructions
             newBefore += (index == 0 ? "" : "<mc:Choice")
-                + (sameFields ? xml(part, settingResults: results) ?? part : part)
+                + (sameFields ? xml(part, settingResults: results).xml : part)
         }
-        return newBefore + newInside
+        return (newBefore + newInside.xml, newInside.failed)
     }
 
     /// Phase-2 walker: detect SEQ fields emitted as 5 separate `<w:r>` runs
