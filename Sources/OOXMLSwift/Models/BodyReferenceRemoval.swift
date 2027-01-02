@@ -106,7 +106,10 @@ enum BodyReferenceRemoval {
             guard contains(reference, in: node) else { return nil }
             throw refuse("A table that refers to it is edited through its XML tree")
         }
-        var changed = false
+        var changed = try table.editRawBlocks { element in
+            guard let xml = try removing(reference, from: element.xml) else { return element }
+            return xml.isEmpty ? nil : RawElement(name: element.name, xml: xml)
+        }
         var rows = table.rows
         for r in rows.indices {
             var cells = rows[r].cells

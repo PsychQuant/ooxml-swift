@@ -246,6 +246,11 @@ struct RevisionSweep {
     private mutating func resolveTable(_ table: inout Table) -> Bool {
         // As for a paragraph, see `resolveParagraph`.
         guard table.xmlNode == nil || table.detachFromNode() else { return false }
+        if onlyMovedMarks == nil, table.editRawBlocks({ raw in
+            guard RevisionMarkup.mayHold(raw.xml) else { return raw }
+            let xml = RevisionMarkup.resolved(raw.xml, accepting: accepting)
+            return xml.isEmpty ? nil : RawElement(name: raw.name, xml: xml)
+        }) { changed = true }
         var rows = table.rows
         if onlyMovedMarks == nil, resolveProperties(of: &table, rows: &rows) { return true }
         for r in rows.indices {

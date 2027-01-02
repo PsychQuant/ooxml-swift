@@ -92,7 +92,11 @@ enum BodyChildWalker {
     ) {
         for row in table.rows {
             for cell in row.cells {
-                readParagraphs(cell.paragraphs, visitor: &visitor, state: &state)
+                if cell.hasRawBlocks {
+                    readBlocks(of: cell, visitor: &visitor, state: &state)
+                } else {
+                    readParagraphs(cell.paragraphs, visitor: &visitor, state: &state)
+                }
                 for nested in cell.nestedTables {
                     if visitor.recursesIntoNestedTables {
                         readTable(nested, visitor: &visitor, state: &state)
@@ -112,6 +116,19 @@ enum BodyChildWalker {
     ) {
         for var paragraph in paragraphs {
             visitor.visitParagraph(&paragraph, state: &state)
+        }
+    }
+
+    /// The paragraphs and raw blocks of a cell, in document order.
+    @inline(never)
+    private static func readBlocks<V: BodyChildVisitor>(
+        of cell: TableCell,
+        visitor: inout V,
+        state: inout V.State
+    ) {
+        for block in cell.orderedBlocks {
+            if case .table = block { continue }
+            readLeaf(block, visitor: &visitor, state: &state)
         }
     }
 

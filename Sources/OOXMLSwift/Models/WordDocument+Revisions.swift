@@ -220,6 +220,7 @@ extension WordDocument {
                 guard case .rawBlockElement(let raw) = child else { return false }
                 return remover.isMarker(name: raw.name, xml: raw.xml)
             }
+            Self.removeMarkersInTables(&children, remover)
             var sweep = RevisionSweep(accepting: accepting, onlyMovedMarks: move.markIds)
             if !move.markIds.isEmpty {
                 var isBody = false
@@ -229,6 +230,25 @@ extension WordDocument {
             return true
         }
         if let changed { markTypedDirty(changed.1) }
+    }
+}
+
+extension WordDocument {
+    /// The markers that stand between the blocks of a cell.
+    fileprivate static func removeMarkersInTables(_ children: inout [BodyChild], _ remover: MoveRangeRemover) {
+        for index in children.indices {
+            switch children[index] {
+            case .table(var table):
+                guard table.xmlNode == nil || table.storedFieldsMatchNode,
+                      table.editRawBlocks({ remover.isMarker(name: $0.name, xml: $0.xml) ? nil : $0 }) else { continue }
+                children[index] = .table(table)
+            case .contentControl(let control, var inner):
+                removeMarkersInTables(&inner, remover)
+                children[index] = .contentControl(control, children: inner)
+            case .paragraph, .bookmarkMarker, .rawBlockElement:
+                continue
+            }
+        }
     }
 }
 

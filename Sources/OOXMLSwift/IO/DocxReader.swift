@@ -3898,8 +3898,9 @@ public struct DocxReader {
         var table = Self.parseTablePropertiesBlock(from: element)
 
         // 解析表格行
+        var places: [TablePlace] = []
         for child in element.children ?? [] {
-            guard let tr = tableElement(child, named: "w:tr") else { continue }
+            guard let tr = tableElement(child, named: "w:tr", known: TablePlace.knownInTable, places: &places) else { continue }
             let row = try parseTableRow(
                 from: tr,
                 relationships: relationships,
@@ -3909,20 +3910,34 @@ public struct DocxReader {
             )
             table.rows.append(row)
         }
+        if places.count > table.rows.count { table._rowPlaces = places }
 
         return table
     }
 
     /// `child` when it is a `name` element. Anything else between the rows of
-    /// a table or the cells of a row (a `w:sdt` around a row or a cell) is not
-    /// read, and the `<w:t>` elements in it still count in the whitespace
-    /// overlay (PsychQuant/ooxml-swift#249).
+    /// a table or the cells of a row (a `w:sdt` around a row or a cell) is kept
+    /// raw in `places` (#45), and the `<w:t>` elements in it still count in the
+    /// whitespace overlay (PsychQuant/ooxml-swift#249). `known` elements are
+    /// read by the caller.
     @inline(never)
-    private static func tableElement(_ child: XMLNode, named name: String) -> XMLElement? {
+    private static func tableElement(
+        _ child: XMLNode, named name: String, known: Set<String>, places: inout [TablePlace]
+    ) -> XMLElement? {
         guard let element = child as? XMLElement else { return nil }
-        if element.name == name { return element }
+        if element.name == name {
+            places.append(.item)
+            return element
+        }
         advanceWhitespaceCounter(forSkipped: element)
+        if let localName = element.localName, !known.contains(localName) {
+            places.append(.raw(rawElement(element)))
+        }
         return nil
+    }
+
+    private static func rawElement(_ element: XMLElement) -> RawElement {
+        RawElement(name: element.localName ?? "unknown", xml: element.xmlString(options: .nodeCompactEmptyElement))
     }
 
     /// `@inline(never)`: PsychQuant/ooxml-swift#153 R — see the doc comment
@@ -4337,8 +4352,9 @@ public struct DocxReader {
         }
 
         // 解析儲存格
+        var places: [TablePlace] = []
         for child in element.children ?? [] {
-            guard let tc = tableElement(child, named: "w:tc") else { continue }
+            guard let tc = tableElement(child, named: "w:tc", known: TablePlace.knownInRow, places: &places) else { continue }
             let cell = try parseTableCell(
                 from: tc,
                 relationships: relationships,
@@ -4348,6 +4364,7 @@ public struct DocxReader {
             )
             row.cells.append(cell)
         }
+        if places.count > row.cells.count { row._cellPlaces = places }
 
         return row
     }
@@ -4459,19 +4476,13 @@ public struct DocxReader {
                 continue    // read above; holds no text
             default:
                 // Anything else a cell may hold (block-level SDTs, bookmark
-                // markers) has no typed form here and is not recorded (#45).
-                // Its `<w:t>` elements are still counted, as the body- and
-                // paragraph-level raw-skip sites do: the whitespace overlay
+                // markers) has no typed form here; it is kept raw in its place
+                // (#45). Its `<w:t>` elements are still counted, as the body-
+                // and paragraph-level raw-skip sites do: the whitespace overlay
                 // looks text up by an ordinal that runs across the whole
                 // part, so an uncounted skip shifts every lookup after it,
                 // in this cell and in everything that follows the table.
-                // The two-pass read hid this for some shapes — the
-                // paragraphs after a nested table were parsed before it and
-                // could make up the difference by coincidence.
-                //
-                // Not covered here: a `w:sdt` wrapping a whole `w:tr` or
-                // `w:tc` is skipped by `parseTable` / `parseTableRow`
-                // without being counted (#249).
+                blockOrder.append(.raw(Self.rawElement(childElement)))
                 Self.advanceWhitespaceCounter(forSkipped: childElement)
             }
         }
@@ -4481,7 +4492,11 @@ public struct DocxReader {
         // child is a table gets it after the table, where `<w:tc>` needs one.
         if paragraphs.isEmpty {
             Self.appendEmptyCellParagraph(to: &paragraphs)
-            blockOrder.append(.paragraph)
+            let isInRaw = blockOrder.contains { kind in
+                if case .raw(let element) = kind { return element.holdsAParagraph }
+                return false
+            }
+            blockOrder.append(isInRaw ? .addedParagraph : .paragraph)
         }
 
         // The record is assigned LAST: the two setters above it drop any
