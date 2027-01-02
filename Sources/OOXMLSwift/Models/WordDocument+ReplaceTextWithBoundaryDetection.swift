@@ -235,7 +235,6 @@ extension WordDocument {
         options: ReplaceOptions
     ) -> [Range<Int>] {
         var results: [Range<Int>] = []
-        let cmpOptions: String.CompareOptions = options.matchCase ? [] : [.caseInsensitive]
 
         if options.regex {
             let regexOptions: NSRegularExpression.Options = options.matchCase ? [] : [.caseInsensitive]
@@ -251,14 +250,9 @@ extension WordDocument {
                 }
             }
         } else {
-            var searchStart = text.startIndex
-            while searchStart < text.endIndex,
-                  let range = text.range(of: find, options: cmpOptions, range: searchStart..<text.endIndex) {
-                let lo = text.distance(from: text.startIndex, to: range.lowerBound)
-                let hi = text.distance(from: text.startIndex, to: range.upperBound)
-                results.append(lo..<hi)
-                searchStart = range.upperBound
-            }
+            results = TextReplacementEngine.literalMatches(
+                of: find, in: text, characters: Array(text), options: options
+            )
         }
         return results
     }

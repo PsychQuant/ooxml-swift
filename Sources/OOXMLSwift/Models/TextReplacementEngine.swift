@@ -16,15 +16,24 @@ public struct ReplaceOptions: Equatable {
     public var scope: ReplaceScope
     public var regex: Bool
     public var matchCase: Bool
+    /// Compare with math-script variants and accents folded on both sides, as
+    /// `AnchorLookupOptions.mathScriptInsensitive` does for lookups: `H₀` and
+    /// `H0` find each other (PsychQuant/ooxml-swift#208). A character that
+    /// matches is replaced as a whole, with its accent; the replacement is
+    /// written as given. Has no effect when `regex` is `true`: folding would
+    /// change what a pattern means.
+    public var mathScriptInsensitive: Bool
 
     public init(
         scope: ReplaceScope = .bodyAndTables,
         regex: Bool = false,
-        matchCase: Bool = true
+        matchCase: Bool = true,
+        mathScriptInsensitive: Bool = false
     ) {
         self.scope = scope
         self.regex = regex
         self.matchCase = matchCase
+        self.mathScriptInsensitive = mathScriptInsensitive
     }
 }
 
@@ -107,20 +116,16 @@ public enum TextReplacementEngine {
                 guard let swiftRange = Range(match.range, in: flat) else { continue }
                 // NSRegularExpression.replacementString expands $1..$N using the match's groups.
                 let expanded = re.replacementString(for: match, in: flat, offset: 0, template: replacement)
-                applyOneReplacement(runs: &runs, flat: flat, map: map, matchRange: swiftRange, replacement: expanded)
+                applyOneReplacement(
+                    runs: &runs, map: map, matchRange: characterRange(swiftRange, in: flat), replacement: expanded)
             }
             return matches.count
         } else {
-            let cmpOptions: String.CompareOptions = options.matchCase ? [] : [.caseInsensitive]
-            var ranges: [Range<String.Index>] = []
-            var searchStart = flat.startIndex
-            while searchStart < flat.endIndex,
-                  let range = flat.range(of: find, options: cmpOptions, range: searchStart..<flat.endIndex) {
-                ranges.append(range)
-                searchStart = range.upperBound
-            }
+            let textRuns = runs.filter(isTextRun)
+            let ranges = literalMatches(
+                of: find, in: flat, characters: textRuns.flatMap { Array($0.text) }, options: options)
             for range in ranges.reversed() {
-                applyOneReplacement(runs: &runs, flat: flat, map: map, matchRange: range, replacement: replacement)
+                applyOneReplacement(runs: &runs, map: map, matchRange: range, replacement: replacement)
             }
             return ranges.count
         }
@@ -209,7 +214,7 @@ public enum TextReplacementEngine {
         }
 
         // Find matches using same rules as the run-level engine.
-        var ranges: [Range<String.Index>] = []
+        var replacements = 0
         if options.regex {
             let regexOptions: NSRegularExpression.Options = options.matchCase ? [] : [.caseInsensitive]
             let re: NSRegularExpression
@@ -228,28 +233,24 @@ public enum TextReplacementEngine {
                     for: match, in: flat, offset: 0, template: replacement
                 )
                 applyOneXMLReplacement(
-                    textElements: textElements, flat: flat, map: map,
-                    matchRange: swiftRange, replacement: expanded
+                    textElements: textElements, map: map,
+                    matchRange: characterRange(swiftRange, in: flat), replacement: expanded
                 )
             }
-            ranges = matches.compactMap { Range($0.range, in: flat) }
+            replacements = matches.count
         } else {
-            let cmpOptions: String.CompareOptions = options.matchCase ? [] : [.caseInsensitive]
-            var searchStart = flat.startIndex
-            while searchStart < flat.endIndex,
-                  let range = flat.range(of: find, options: cmpOptions, range: searchStart..<flat.endIndex) {
-                ranges.append(range)
-                searchStart = range.upperBound
-            }
+            let ranges = literalMatches(
+                of: find, in: flat, characters: textElements.flatMap { Array($0.stringValue ?? "") }, options: options)
+            replacements = ranges.count
             for range in ranges.reversed() {
                 applyOneXMLReplacement(
-                    textElements: textElements, flat: flat, map: map,
+                    textElements: textElements, map: map,
                     matchRange: range, replacement: replacement
                 )
             }
         }
 
-        guard !ranges.isEmpty else {
+        guard replacements > 0 else {
             return ContentXMLReplaceResult(xml: contentXML, replacements: 0)
         }
 
@@ -258,7 +259,7 @@ public enum TextReplacementEngine {
         for child in root.children ?? [] {
             rebuilt += child.xmlString
         }
-        return ContentXMLReplaceResult(xml: rebuilt, replacements: ranges.count)
+        return ContentXMLReplaceResult(xml: rebuilt, replacements: replacements)
     }
 
     /// Read-only flat text of an inline `<w:sdt>` content blob — `<w:t>`
@@ -316,13 +317,12 @@ public enum TextReplacementEngine {
     /// before+replacement+after into the start element.
     private static func applyOneXMLReplacement(
         textElements: [XMLElement],
-        flat: String,
         map: [(elemIdx: Int, offset: Int)],
-        matchRange: Range<String.Index>,
+        matchRange: Range<Int>,
         replacement: String
     ) {
-        let startCharIdx = flat.distance(from: flat.startIndex, to: matchRange.lowerBound)
-        let endCharIdx = flat.distance(from: flat.startIndex, to: matchRange.upperBound)
+        let startCharIdx = matchRange.lowerBound
+        let endCharIdx = matchRange.upperBound
 
         guard startCharIdx < map.count else { return }
         let (sIdx, sOffset) = map[startCharIdx]
@@ -366,6 +366,74 @@ public enum TextReplacementEngine {
                 }
             }
         }
+    }
+
+    // MARK: Match
+
+    private static func characterRange(_ range: Range<String.Index>, in text: String) -> Range<Int> {
+        text.distance(from: text.startIndex, to: range.lowerBound)
+            ..< text.distance(from: text.startIndex, to: range.upperBound)
+    }
+
+    /// Every place, left to right and without overlaps, where `find` stands in
+    /// `text`. Ranges count characters, like the offset maps above.
+    /// `characters` is the same text as the maps see it: one entry per
+    /// character of each run, also where a run starts with a combining mark
+    /// that `text` joins to the character before it.
+    internal static func literalMatches(
+        of find: String,
+        in text: String,
+        characters: @autoclosure () -> [Character],
+        options: ReplaceOptions
+    ) -> [Range<Int>] {
+        let comparison: String.CompareOptions = options.matchCase ? [] : [.caseInsensitive]
+        guard options.mathScriptInsensitive else {
+            return ranges(of: find, in: text, options: comparison).map { characterRange($0, in: text) }
+        }
+
+        // Fold both sides, remembering which character each folded UTF-16 unit
+        // came from, and turn a match back into whole characters.
+        let needle = AnchorLookupOptions.canonicalizeMathScriptVariants(find)
+        guard !needle.isEmpty else { return [] }
+        let characters = characters()
+        var folded = ""
+        var origin: [Int] = []
+        var vanishes = [Bool](repeating: false, count: characters.count)
+        for (index, character) in characters.enumerated() {
+            let part = AnchorLookupOptions.canonicalizeMathScriptVariants(String(character))
+            folded += part
+            origin += [Int](repeating: index, count: part.utf16.count)
+            vanishes[index] = part.isEmpty
+        }
+
+        var result: [Range<Int>] = []
+        for match in ranges(of: needle, in: folded, options: comparison) {
+            let lower = folded.utf16.distance(from: folded.startIndex, to: match.lowerBound)
+            let upper = folded.utf16.distance(from: folded.startIndex, to: match.upperBound)
+            guard lower < upper, upper <= origin.count else { continue }
+            let start = origin[lower]
+            var end = origin[upper - 1] + 1
+            // An accent in a run of its own belongs to the letter before it.
+            while end < characters.count, vanishes[end] { end += 1 }
+            guard start >= result.last?.upperBound ?? 0 else { continue }
+            result.append(start..<end)
+        }
+        return result
+    }
+
+    private static func ranges(
+        of find: String,
+        in text: String,
+        options: String.CompareOptions
+    ) -> [Range<String.Index>] {
+        var result: [Range<String.Index>] = []
+        var searchStart = text.startIndex
+        while searchStart < text.endIndex,
+              let range = text.range(of: find, options: options, range: searchStart..<text.endIndex) {
+            result.append(range)
+            searchStart = range.upperBound
+        }
+        return result
     }
 
     // MARK: Private
@@ -413,13 +481,12 @@ public enum TextReplacementEngine {
 
     private static func applyOneReplacement(
         runs: inout [Run],
-        flat: String,
         map: [(runIdx: Int, offset: Int)],
-        matchRange: Range<String.Index>,
+        matchRange: Range<Int>,
         replacement: String
     ) {
-        let startCharIdx = flat.distance(from: flat.startIndex, to: matchRange.lowerBound)
-        let endCharIdx = flat.distance(from: flat.startIndex, to: matchRange.upperBound)
+        let startCharIdx = matchRange.lowerBound
+        let endCharIdx = matchRange.upperBound
 
         guard startCharIdx < map.count else { return }
         let (sRunIdx, sOffset) = map[startCharIdx]

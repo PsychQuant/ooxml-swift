@@ -10,6 +10,7 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Added
 
+- **文字取代可以忽略數學上下標，兩個方向都比對得到**（#208）— `ReplaceOptions.mathScriptInsensitive`（`init` 的最後一個參數，預設 `false`）。兩邊都轉換後再比對，所以 `H₀` 與 `H0` 互相找得到；比對到的位置換算回原文，取代的是原文的整個字，含它的附加符號。跨 run 的格式規則與一般取代相同（#193），行內內容控制項與公式邊界的拒絕也適用。正規表示式不受這個選項影響。
 - **`InsertLocationError` 有可讀的錯誤說明**（#20）— 符合 `LocalizedError`，`localizedDescription` 說出哪個索引、圖片 id 或文字找不到，與 `CommentError`、`FootnoteError` 一致。
 - **DocxForm：替沒有 `w14:paraId` 的段落補上編號**（PsychQuant/macdoc#373）— `FormParagraphIds.countMissing(documentXML:)` 回報有幾個段落沒有編號（`FormClassifier.classify` 不列出它們），`FormParagraphIds.fill(documentXML:avoiding:)` 補上。只改這些段落的開始標籤，以及根元素需要的 `w14` 宣告與 `mc:Ignorable`；同一份輸入每次得到相同的編號。`avoiding` 放其他 part 已用的編號。
 - **可以在 Linux 上編譯與測試**（#289）— `OOXMLSwift` 在 Linux 用 swift-crypto 取代 CryptoKit；macOS 的相依套件不變。CI 現在在 macOS 與 Linux 都實際執行測試，以前只在 macOS 編譯（#235）。
