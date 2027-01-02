@@ -96,8 +96,8 @@ final class RawSlotPlaceholderTests: XCTestCase {
         XCTAssertEqual(try render("", value: "X   Y"), document(run("X   Y", "<w:rPr><w:i/></w:rPr>")))
     }
 
-    func testBareUnderlineAndNumericNonBreakingSpaceAreRecognized() throws {
-        let blank = "<w:rPr><w:sz w:val='20'/><w:u/></w:rPr>"
+    func testSingleQuotedUnderlineAndNumericNonBreakingSpaceAreRecognized() throws {
+        let blank = "<w:rPr><w:sz w:val='20'/><w:u w:val='single'/></w:rPr>"
         let body = run("A") + run("&#160;&#x3000;", blank)
         XCTAssertEqual(try render(body, value: "A   "), document(run("A") + run("   ", blank)))
     }

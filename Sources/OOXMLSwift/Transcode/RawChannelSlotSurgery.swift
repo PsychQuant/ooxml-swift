@@ -592,9 +592,11 @@ enum RawChannelSlotSurgery {
     private static func hasUnderline(rPr: String) -> Bool {
         childElements(of: rPr).contains { child in
             guard child.name == "w:u",
-                  let tag = scanTag(in: rPr, from: child.range.lowerBound) else { return false }
-            // `<w:u/>` without a value is read as underlined (#305).
-            return attributeValue(named: "w:val", inTag: rPr[tag.attrStart..<tag.gtIndex]) != "none"
+                  let tag = scanTag(in: rPr, from: child.range.lowerBound),
+                  // Without a value it says nothing, as the reader takes it too.
+                  let value = attributeValue(named: "w:val", inTag: rPr[tag.attrStart..<tag.gtIndex])
+            else { return false }
+            return value != "none"
         }
     }
 
