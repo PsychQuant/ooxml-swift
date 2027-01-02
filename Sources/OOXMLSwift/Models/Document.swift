@@ -1854,6 +1854,11 @@ public struct WordDocument: Equatable {
         // 更新分節屬性中的頁首參照
         if type == .default {
             sectionProperties.headerReference = id
+            // The per-type field wins when both are set, as in a section read
+            // from a file that already had a default header.
+            if sectionProperties.headerReferences.defaultRef != nil {
+                sectionProperties.headerReferences.defaultRef = id
+            }
         }
 
         markTypedDirty("word/\(header.fileName)")
@@ -1874,6 +1879,11 @@ public struct WordDocument: Equatable {
 
         if type == .default {
             sectionProperties.headerReference = id
+            // The per-type field wins when both are set, as in a section read
+            // from a file that already had a default header.
+            if sectionProperties.headerReferences.defaultRef != nil {
+                sectionProperties.headerReferences.defaultRef = id
+            }
         }
 
         markTypedDirty("word/\(header.fileName)")
@@ -1895,6 +1905,23 @@ public struct WordDocument: Equatable {
         markTypedDirty("word/\(header.fileName)")
     }
 
+    /// 刪除頁首（PsychQuant/che-word-mcp#303）
+    ///
+    /// Removes the header with relationship id `id`, every `w:headerReference` to
+    /// it (the body's section and the sections that end at a paragraph, all
+    /// three types) and, when the document is saved, its part and relationship.
+    /// A section without a reference of a type shows the header of the section
+    /// before it. Throws, with nothing changed, when there is no such header.
+    public mutating func deleteHeader(id: String) throws {
+        guard let index = headers.firstIndex(where: { $0.id == id }) else {
+            throw WordError.invalidFormat("Header '\(id)' not found")
+        }
+        try removeBodyReferences(.headerFooter(id))
+        let fileName = headers.remove(at: index).fileName
+        _ = sectionProperties.removeHeaderFooterReference(id)
+        forgetContainerPart(fileName)
+    }
+
     /// 新增頁尾
     public mutating func addFooter(text: String, type: HeaderFooterType = .default) -> Footer {
         let id = nextRelationshipId
@@ -1907,6 +1934,11 @@ public struct WordDocument: Equatable {
         // 更新分節屬性中的頁尾參照
         if type == .default {
             sectionProperties.footerReference = id
+            // The per-type field wins when both are set, as in a section read
+            // from a file that already had a default footer.
+            if sectionProperties.footerReferences.defaultRef != nil {
+                sectionProperties.footerReferences.defaultRef = id
+            }
         }
 
         markTypedDirty("word/\(footer.fileName)")
@@ -1926,6 +1958,11 @@ public struct WordDocument: Equatable {
 
         if type == .default {
             sectionProperties.footerReference = id
+            // The per-type field wins when both are set, as in a section read
+            // from a file that already had a default footer.
+            if sectionProperties.footerReferences.defaultRef != nil {
+                sectionProperties.footerReferences.defaultRef = id
+            }
         }
 
         markTypedDirty("word/\(footer.fileName)")
@@ -1945,6 +1982,39 @@ public struct WordDocument: Equatable {
         footer.paragraphs = [Paragraph(text: text)]
         footers[index] = footer
         markTypedDirty("word/\(footer.fileName)")
+    }
+
+    /// 刪除頁尾（PsychQuant/che-word-mcp#303）
+    ///
+    /// Removes the footer with relationship id `id`, every `w:footerReference` to
+    /// it (the body's section and the sections that end at a paragraph, all
+    /// three types) and, when the document is saved, its part and relationship.
+    /// A section without a reference of a type shows the footer of the section
+    /// before it. Throws, with nothing changed, when there is no such footer.
+    public mutating func deleteFooter(id: String) throws {
+        guard let index = footers.firstIndex(where: { $0.id == id }) else {
+            throw WordError.invalidFormat("Footer '\(id)' not found")
+        }
+        try removeBodyReferences(.headerFooter(id))
+        let fileName = footers.remove(at: index).fileName
+        _ = sectionProperties.removeHeaderFooterReference(id)
+        forgetContainerPart(fileName)
+    }
+
+    /// Bookkeeping for a header or footer that is gone: the parts that named it
+    /// are rewritten, and nothing writes its own part again.
+    private mutating func forgetContainerPart(_ fileName: String) {
+        markTypedDirty("word/document.xml")
+        markTypedDirty("[Content_Types].xml")
+        markTypedDirty("word/_rels/document.xml.rels")
+        // Two relationships can lead to one part.
+        guard !(headers.map(\.fileName) + footers.map(\.fileName)).contains(fileName) else { return }
+        for part in ["word/\(fileName)", "word/_rels/\(fileName).rels"] {
+            modifiedParts.remove(part)
+            treeFreshParts.remove(part)
+            carriedParts.removeValue(forKey: part)
+            xmlTrees.removeValue(forKey: part)
+        }
     }
 
     /// PsychQuant/ooxml-swift#245: takes what the text says about a resource

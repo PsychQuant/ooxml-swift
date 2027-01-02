@@ -209,4 +209,97 @@ final class Issue245DeleteReferencesTests: XCTestCase {
         XCTAssertEqual(xml.components(separatedBy: "<w:footnoteReference w:id=\"\(id)\"").count, 2, xml)
         XCTAssertTrue(xml.contains("甲"), xml)
     }
+
+    // MARK: - Headers and footers
+
+    private func references(_ type: String) -> String {
+        "<w:headerReference w:type=\"\(type)\" r:id=\"rId11\"/><w:footerReference w:type=\"\(type)\" r:id=\"rId13\"/>"
+    }
+
+    /// Body section (all three types), paragraph sections, one of them in a
+    /// content control.
+    private func sections(otherHeader: String = "") -> (body: String, sectPr: String) {
+        func section(_ content: String, _ name: String) -> String {
+            "<w:p><w:pPr><w:sectPr>\(content)<w:pgSz w:w=\"10000\" w:h=\"14000\"/></w:sectPr></w:pPr>\(text(name))</w:p>"
+        }
+        return (section(references("default"), "一") + control(section(references("first"), "二")) + section(otherHeader, "三"),
+                "<w:sectPr>\(references("default"))\(references("first"))\(references("even"))<w:pgSz w:w=\"10001\" w:h=\"14000\"/></w:sectPr>")
+    }
+
+    func testDeletingAHeaderOrFooterRemovesPartRelationshipAndReferences() throws {
+        let other = "<w:headerReference w:type=\"default\" r:id=\"rId12\"/>"
+        for treeBacked in [false, true] {
+            let (body, sectPr) = sections(otherHeader: other)
+            var doc = try readAutoClosing(from: makeDocx(body: body, sectPr: sectPr), wireTreeBackedViews: treeBacked)
+            try doc.deleteHeader(id: "rId11")
+            XCTAssertEqual(doc.headers.map(\.id), ["rId12"])
+            var parts = try save(doc)
+            var xml = try XCTUnwrap(parts["word/document.xml"])
+            XCTAssertFalse(xml.contains("rId11"), xml)
+            XCTAssertTrue(xml.contains(other), xml)
+            XCTAssertEqual(xml.components(separatedBy: "rId13").count, 6, "footers are untouched:\n\(xml)")
+            XCTAssertTrue(xml.contains("w:w=\"10000\"") && xml.contains("w:w=\"10001\""), xml)
+            XCTAssertNil(parts["word/header1.xml"])
+            XCTAssertNil(parts["word/_rels/header1.xml.rels"])
+            XCTAssertNotNil(parts["word/header2.xml"])
+            XCTAssertFalse(try XCTUnwrap(parts["word/_rels/document.xml.rels"]).contains("rId11"))
+            XCTAssertFalse(try XCTUnwrap(parts["[Content_Types].xml"]).contains("header1.xml"))
+
+            try doc.deleteFooter(id: "rId13")
+            parts = try save(doc)
+            xml = try XCTUnwrap(parts["word/document.xml"])
+            XCTAssertFalse(xml.contains("footerReference"), xml)
+            XCTAssertNil(parts["word/footer1.xml"])
+            XCTAssertFalse(try XCTUnwrap(parts["[Content_Types].xml"]).contains("footer1.xml"))
+            XCTAssertEqual(doc.headers.count, 1)
+        }
+    }
+
+    /// An edit of a header before its deletion does not bring the part back,
+    /// and a new header can take its place.
+    func testAnEditedHeaderStaysDeletedAndCanBeReplaced() throws {
+        let (body, sectPr) = sections()
+        var doc = try readAutoClosing(from: makeDocx(body: body, sectPr: sectPr))
+        try doc.updateHeader(id: "rId11", text: "改")
+        try doc.deleteHeader(id: "rId11")
+        XCTAssertNil(try save(doc)["word/header1.xml"])
+        let added = doc.addHeader(text: "新頁首")
+        let parts = try save(doc)
+        XCTAssertTrue(try XCTUnwrap(parts["word/\(added.fileName)"]).contains("新頁首"))
+        XCTAssertTrue(try XCTUnwrap(parts["word/document.xml"])
+            .contains("<w:headerReference w:type=\"default\" r:id=\"\(added.id)\"/>"))
+    }
+
+    /// Two relationships can lead to one part: it stays while one is left.
+    func testAPartThatAnotherRelationshipUsesStays() throws {
+        let (body, sectPr) = sections(otherHeader: "<w:headerReference w:type=\"default\" r:id=\"rId12\"/>")
+        var doc = try readAutoClosing(from: makeDocx(body: body, sectPr: sectPr, sharedHeaderPart: true))
+        try doc.deleteHeader(id: "rId11")
+        let parts = try save(doc)
+        XCTAssertTrue(try XCTUnwrap(parts["word/header1.xml"]).contains("H1"))
+        XCTAssertTrue(try XCTUnwrap(parts["[Content_Types].xml"]).contains("header1.xml"))
+    }
+
+    func testAnUnknownHeaderOrFooterIsRefused() throws {
+        var doc = WordDocument()
+        XCTAssertThrowsError(try doc.deleteHeader(id: "rId99"))
+        XCTAssertThrowsError(try doc.deleteFooter(id: "rId99"))
+        let header = doc.addHeader(text: "H")
+        XCTAssertThrowsError(try doc.deleteFooter(id: header.id))
+        try doc.deleteHeader(id: header.id)
+        XCTAssertFalse(doc.sectionProperties.toXML().contains("headerReference"))
+    }
+
+    /// A default header added to a section that already has one takes its place;
+    /// before, the new part was written and nothing referred to it.
+    func testAddingADefaultHeaderOrFooterReplacesTheReference() throws {
+        let (body, sectPr) = sections()
+        var doc = try readAutoClosing(from: makeDocx(body: body, sectPr: sectPr))
+        let header = doc.addHeader(text: "新頁首")
+        let footer = doc.addFooterWithPageNumber()
+        let section = doc.sectionProperties.toXML()
+        XCTAssertTrue(section.contains("<w:headerReference w:type=\"default\" r:id=\"\(header.id)\"/>"), section)
+        XCTAssertTrue(section.contains("<w:footerReference w:type=\"default\" r:id=\"\(footer.id)\"/>"), section)
+        XCTAssertTrue(section.contains("<w:headerReference w:type=\"first\" r:id=\"rId11\"/>"), section)
+    }
 }
