@@ -94,7 +94,7 @@ All notable changes to ooxml-swift will be documented in this file.
 ### Fixed
 
 - **段落裡的內容控制項不再寫成 `w:p` 包 `w:p`**（#301）— 純文字與 `updateContentControl` 的新文字現在寫成 run；`replaceContentControlContent` 給段落 XML 時取出其中的 run，段落之間換行，段落格式不保留。body 層的控制項收到只有 run 的片段時，補上一個段落。以 `<m:oMath>`、`<mc:AlternateContent>` 開頭的內容原樣寫出，以前被當成純文字跳脫。`ContentControl.toXML()` 仍輸出 body 層的形式；它的純文字現在帶 `xml:space="preserve"`。`replaceContentControlContent` 收到只有註解的 XML 時，註解不會變成看得見的文字。
-- **行內控制項裡巢狀的控制項留在原位**（#302）— 改同一段的文字再存檔時，原本在文字前面的巢狀控制項以前會跑到文字後面。
+- **行內控制項裡巢狀的控制項留在原位**（#302）— 改同一段的文字再存檔時，原本在文字前面的巢狀控制項以前會跑到文字後面。刪掉其中一個巢狀控制項時，其餘的也留在原位。
 - **`updateContentControl` 與 `replaceContentControlContent` 換掉整個內容**（#303）— 行內控制項裡巢狀的控制項以前會留在新內容後面，現在照說明一併移除，和 body 層的控制項一致。
 - **讀公式時，數學重音與以組合字元開頭的文字不再變成空字串**（#299）— `<m:chr m:val="U+0302"/>` 這類重音以前讀成空的，再輸出就不見了。`<m:t>` 帶 `xml:space="preserve"` 時文字以前也讀成空的；同一個 run 有多個 `<m:t>` 時會夾帶標籤。`MathRun` 頭尾有空白時寫出 `xml:space="preserve"`。`NestedField` 的欄位指令與結果文字會跳脫。
 - **`updateContentControl` 與 `replaceContentControlContent` 對 body 層的內容控制項有作用**（#300）— 以前呼叫成功，存檔後仍是舊文字。`replaceContentControlContent` 給的 XML 原樣寫入，重新開檔後才會出現在 typed 的段落裡。

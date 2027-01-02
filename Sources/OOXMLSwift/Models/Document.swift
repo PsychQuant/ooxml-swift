@@ -6337,7 +6337,13 @@ extension WordDocument {
                 return true
             }
             // Recurse into nested children
+            let order = controls[i].contentOrder.flatMap { $0.describes(controls[i]) ? $0 : nil }
+            let child = controls[i].children.firstIndex { $0.sdt.id == id }
+            let count = controls[i].children.count
             if removeFromControlList(id: id, keepContent: keepContent, controls: &controls[i].children) {
+                if let child, controls[i].children.count < count {
+                    controls[i].contentOrder = order?.removing(child)
+                }
                 return true
             }
         }

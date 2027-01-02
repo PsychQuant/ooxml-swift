@@ -81,6 +81,14 @@ final class ContentControlOrder {
         control.children.count == pieces.count - 1 && control.content == pieces.joined()
     }
 
+    /// The order once the nested control at `index` is gone: the others stay
+    /// where they stood.
+    func removing(_ index: Int) -> ContentControlOrder {
+        var rest = pieces
+        rest[index] += rest.remove(at: index + 1)
+        return ContentControlOrder(pieces: rest)
+    }
+
     /// The order for `content` after an edit that kept its top-level elements,
     /// such as a replaced text; nil when their number changed.
     func following(_ content: String) -> ContentControlOrder? {

@@ -432,6 +432,19 @@ final class ContentControlMutationTests: XCTestCase {
         XCTAssertEqual(try reopened(doc).getParagraphs().first?.contentControls.count, 1)
     }
 
+    /// #302: what is left keeps its place when one nested control goes.
+    func testDeletingANestedControlDoesNotMoveTheOthers() throws {
+        func nested(_ id: Int) -> String {
+            #"<w:sdt><w:sdtPr><w:id w:val="\#(id)"/></w:sdtPr><w:sdtContent><w:r><w:t>N\#(id)</w:t></w:r></w:sdtContent></w:sdt>"#
+        }
+        let start = try readControl(nested(2) + "<w:r><w:t>mid</w:t></w:r>" + nested(3) + "<w:r><w:t>tail</w:t></w:r>" + nested(4))
+        for (id, expected) in [(2, ["mid", "N3", "tail", "N4"]), (3, ["N2", "mid", "tail", "N4"]), (4, ["N2", "mid", "N3", "tail"])] {
+            var doc = start
+            try doc.deleteContentControl(id: id, keepContent: false)
+            XCTAssertEqual(texts(in: try savedContent(doc)), expected)
+        }
+    }
+
     func testAControlInsideAnotherHoldsNoParagraphEither() {
         let inner = ContentControl(sdt: StructuredDocumentTag(id: 2, type: .plainText), content: "in")
         var paragraph = Paragraph()
