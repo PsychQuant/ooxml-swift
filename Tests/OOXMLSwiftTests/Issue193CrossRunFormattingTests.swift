@@ -83,4 +83,22 @@ final class Issue193CrossRunFormattingTests: XCTestCase {
         XCTAssertEqual(
             result.xml, "<w:r><w:t xml:space=\"preserve\">a </w:t></w:r><w:r><w:t>Yd</w:t></w:r>")
     }
+
+    /// A run that starts with a combining mark: the joined text counts one
+    /// character less than the runs do, and everything after it was replaced
+    /// one character too early.
+    func testMatchesAfterARunThatStartsWithACombiningMark() throws {
+        for regex in [false, true] {
+            var runs = [Run(text: "e"), Run(text: "\u{301}xa"), Run(text: "bc")]
+            XCTAssertEqual(try TextReplacementEngine.replace(
+                runs: &runs, find: "ab", with: "12", options: ReplaceOptions(regex: regex)), 1)
+            XCTAssertEqual(runs.map(\.text), ["e", "\u{301}x1", "2c"])
+
+            let xml = "<w:r><w:t>e</w:t></w:r><w:r><w:t>\u{301}xabc</w:t></w:r>"
+            let result = try TextReplacementEngine.replaceInContentXML(
+                xml, find: "b", with: "--", options: ReplaceOptions(regex: regex))
+            XCTAssertEqual(Array(result.xml.unicodeScalars),
+                           Array("<w:r><w:t>e</w:t></w:r><w:r><w:t>\u{301}xa--c</w:t></w:r>".unicodeScalars))
+        }
+    }
 }

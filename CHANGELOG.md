@@ -127,6 +127,7 @@ All notable changes to ooxml-swift will be documented in this file.
 - **`updateAllFields` 也更新超連結、`w:fldSimple`、`mc:AlternateContent` 與行內內容控制項裡的 SEQ**（#26）— **行為改變**：這些容器裡的 SEQ 以前不計數也不改寫，現在依文件順序一起編號，所以同一份文件後面的編號可能比以前大。`mc:AlternateContent` 只算一次；兩個分支的欄位相同時都寫入同一個號碼。`w:fldSimple` 沒有結果文字時補上一個 run，有 `\h` 的除外。超連結裡不是 run 的內容留在原位。還沒有涵蓋：超連結或內容控制項裡面的 `w:fldSimple`。
 - **取代文字後，同一段有 `mc:AlternateContent` 的文件存得了檔** — 段落裡有 `mc:AlternateContent` 時，就算它的 fallback 沒有比對到任何文字，`replaceText` 也會把它記成改過，存檔時丟出 `RoundtripError.unserializedFallbackEdit`。現在只有真的改到 fallback 才會。
 - **跨 run 的文字取代保留後面 run 的格式**（#193）— **行為改變**：比對到的文字跨越多個 run、而取代文字的字數相同時，取代文字依原本的 run 邊界切開，每個字沿用原位置那個字的格式；以前全部併進第一個 run，後面 run 的字型等格式會遺失。字數不同時仍整段沿用比對起點那個 run 的格式，規則寫在 `TextReplacementEngine` 的說明裡。正規表示式以展開後的文字計算字數。超連結、`w:fldSimple`、頁首頁尾、註腳與行內內容控制項都適用。行內內容控制項裡被改動的 `w:t` 若開頭或結尾是空白，會補上 `xml:space="preserve"`，否則 Word 會丟掉那個空白。
+- **run 以組合字元開頭時，文字取代改到正確的位置**（#193）— Word 可能把一個字和它的附加符號（例如聲調、泰文母音）拆到兩個 run。以前同一段後面的比對都會往前偏一個字，改掉不相干的文字。正規表示式的比對若只含一個字的一部分，那個字不改，現在也不再算進取代次數。
 - **幾個邊界情形**（#298 的其中幾項）
   - 操作紀錄：不認得的操作，payload 裡有 `op_id`、`ts`、`source`、`op_type` 這些鍵，或 payload 不是物件時，也能寫出再讀回，寫在 `"$payload"` 底下。其他 payload 的位元組不變。`opType` 含控制字元時，匯出的腳本讀得回來。
   - slot 取代標籤之後的文字時，`mc:AlternateContent` 裡的書籤與註解標記只留一份，以前 `mc:Choice` 與 `mc:Fallback` 各留一份。

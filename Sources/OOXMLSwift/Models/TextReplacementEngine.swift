@@ -112,14 +112,18 @@ public enum TextReplacementEngine {
             }
             let fullNSRange = NSRange(flat.startIndex..., in: flat)
             let matches = re.matches(in: flat, options: [], range: fullNSRange)
+            let offsets = CharacterOffsets(runs.filter(isTextRun).flatMap { Array($0.text) })
+            var replaced = 0
             for match in matches.reversed() {
+                // nil when the match splits a character: that one stays.
                 guard let swiftRange = Range(match.range, in: flat) else { continue }
                 // NSRegularExpression.replacementString expands $1..$N using the match's groups.
                 let expanded = re.replacementString(for: match, in: flat, offset: 0, template: replacement)
                 applyOneReplacement(
-                    runs: &runs, map: map, matchRange: characterRange(swiftRange, in: flat), replacement: expanded)
+                    runs: &runs, map: map, matchRange: offsets.range(swiftRange, in: flat), replacement: expanded)
+                replaced += 1
             }
-            return matches.count
+            return replaced
         } else {
             let textRuns = runs.filter(isTextRun)
             let ranges = literalMatches(
@@ -227,6 +231,7 @@ public enum TextReplacementEngine {
             let matches = re.matches(in: flat, options: [], range: fullNSRange)
             // Note: regex with $1..$N expansion needs the match's groups.
             // We splice using the engine's `replacementString(for:in:offset:template:)`.
+            let offsets = CharacterOffsets(textElements.flatMap { Array($0.stringValue ?? "") })
             for match in matches.reversed() {
                 guard let swiftRange = Range(match.range, in: flat) else { continue }
                 let expanded = re.replacementString(
@@ -234,10 +239,10 @@ public enum TextReplacementEngine {
                 )
                 applyOneXMLReplacement(
                     textElements: textElements, map: map,
-                    matchRange: characterRange(swiftRange, in: flat), replacement: expanded
+                    matchRange: offsets.range(swiftRange, in: flat), replacement: expanded
                 )
+                replacements += 1
             }
-            replacements = matches.count
         } else {
             let ranges = literalMatches(
                 of: find, in: flat, characters: textElements.flatMap { Array($0.stringValue ?? "") }, options: options)
@@ -370,9 +375,35 @@ public enum TextReplacementEngine {
 
     // MARK: Match
 
-    private static func characterRange(_ range: Range<String.Index>, in text: String) -> Range<Int> {
-        text.distance(from: text.startIndex, to: range.lowerBound)
-            ..< text.distance(from: text.startIndex, to: range.upperBound)
+    /// Where each character of the offset maps starts in the flat text, in
+    /// UTF-16 units. Counting the characters of the flat text instead gives
+    /// other numbers when a run starts with a combining mark: the flat text
+    /// joins it to the character before, and every later match would be off.
+    private struct CharacterOffsets {
+        private var starts = [0]
+
+        init(_ characters: [Character]) {
+            starts.reserveCapacity(characters.count + 1)
+            for character in characters { starts.append(starts[starts.count - 1] + character.utf16.count) }
+        }
+
+        /// The whole characters that `range` of `text` touches.
+        func range(_ range: Range<String.Index>, in text: String) -> Range<Int> {
+            let lower = text.utf16.distance(from: text.startIndex, to: range.lowerBound)
+            let upper = text.utf16.distance(from: text.startIndex, to: range.upperBound)
+            let start = firstIndex { $0 > lower } - 1
+            return start..<(lower == upper ? start : firstIndex { $0 >= upper })
+        }
+
+        /// Binary search: the first character whose start satisfies `isAfter`.
+        private func firstIndex(where isAfter: (Int) -> Bool) -> Int {
+            var (low, high) = (0, starts.count)
+            while low < high {
+                let middle = (low + high) / 2
+                if isAfter(starts[middle]) { high = middle } else { low = middle + 1 }
+            }
+            return low
+        }
     }
 
     /// Every place, left to right and without overlaps, where `find` stands in
@@ -388,7 +419,10 @@ public enum TextReplacementEngine {
     ) -> [Range<Int>] {
         let comparison: String.CompareOptions = options.matchCase ? [] : [.caseInsensitive]
         guard options.mathScriptInsensitive else {
-            return ranges(of: find, in: text, options: comparison).map { characterRange($0, in: text) }
+            let matches = ranges(of: find, in: text, options: comparison)
+            guard !matches.isEmpty else { return [] }
+            let offsets = CharacterOffsets(characters())
+            return matches.map { offsets.range($0, in: text) }
         }
 
         // Fold both sides, remembering which character each folded UTF-16 unit
