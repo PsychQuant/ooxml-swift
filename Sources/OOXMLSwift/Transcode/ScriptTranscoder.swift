@@ -680,7 +680,7 @@ public enum ScriptExporter {
         var parts: [String] = []
         parts.append("\"op_id\":\(quote(canonicalID))")
         parts.append("\"ts\":\(quote("1970-01-01T00:00:00Z"))")
-        parts.append("\"op_type\":\(quote(opType))")
+        parts.append("\"op_type\":\(JSONLLineCoder.jsonString(opType))")
         parts.append("\"source\":\(quote(entry.source.rawValue))")
         for (key, value) in fields {
             let remapped = isReferenceField(opType: opType, key: key)

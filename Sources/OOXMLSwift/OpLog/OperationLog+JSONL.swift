@@ -15,7 +15,9 @@
 //   3. source  — "swift" or "word"
 //   4. op_type — case discriminator string (e.g., "setText", "insertParagraphAfter")
 //   5. op-specific fields in case associated-value declaration order
-//   6. (unknown ops only) payload object keys sorted lexicographically
+//   6. (unknown ops only) payload object keys sorted lexicographically; a
+//      payload that is no object or uses a key of 1-4 is written whole as
+//      "$payload"
 //
 // Auto-synth Codable cannot apply because `Operation`'s associated-value cases
 // require manual encode/decode dispatch on the op_type discriminator. Custom
@@ -85,6 +87,12 @@ extension OperationLog {
 /// rather than methods on OperationLog so the file's public surface is just
 /// `encodeJSONL` / `decodeJSONL`.
 internal enum JSONLLineCoder {
+
+    /// The required fields of a line.
+    private static let reservedKeys: Set<String> = ["op_id", "ts", "source", "op_type"]
+    /// Holds the whole payload of an `.unknown` operation whose own keys
+    /// cannot stand beside the required fields.
+    private static let payloadKey = "$payload"
 
     static func encodeLine(entry: LogEntry) -> Data {
         var fields: [(key: String, value: String)] = []
@@ -325,9 +333,11 @@ internal enum JSONLLineCoder {
         case .unknown(let opType, let payload):
             // Merge payload keys sorted lexicographically. Required fields
             // (op_id, ts, source, op_type) are already emitted upstream — the
-            // unknown payload is everything else.
-            guard case .object(let dict) = payload else {
-                return (opType, [])
+            // unknown payload is everything else. One that would repeat
+            // their keys, or has none, goes under a key of its own (#298).
+            guard case .object(let dict) = payload,
+                  dict.keys.allSatisfy({ !reservedKeys.contains($0) && $0 != payloadKey }) else {
+                return (opType, [(payloadKey, encodeJSONValue(payload))])
             }
             let sortedKeys = dict.keys.sorted()
             let fields = sortedKeys.map { key -> (key: String, value: String) in
@@ -490,10 +500,11 @@ internal enum JSONLLineCoder {
             // the four required fields) byte-equal in a JSONValue object.
             var payloadDict: [String: JSONValue] = [:]
             for (key, value) in fullObject {
-                if key == "op_id" || key == "ts" || key == "source" || key == "op_type" {
-                    continue
-                }
+                if reservedKeys.contains(key) { continue }
                 payloadDict[key] = jsonValueFromAny(value)
+            }
+            if payloadDict.count == 1, let payload = payloadDict[payloadKey] {
+                return .unknown(opType: opType, payload: payload)
             }
             return .unknown(opType: opType, payload: .object(payloadDict))
         }

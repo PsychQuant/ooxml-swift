@@ -212,15 +212,20 @@ public enum OMMLParser {
         )
     }
 
-    private static func parseMathNary(_ block: String) -> MathNary {
+    private static func parseMathNary(_ block: String) -> MathComponent {
         // As for an accent; without `m:chr` Word shows an integral.
         let propertiesXML = extractInner(block, childTag: "m:naryPr") ?? ""
         var op: MathNary.NaryOperator = .integral
         if let chrRange = propertiesXML.range(of: #"<m:chr m:val=""#, options: .literal) {
             let afterVal = propertiesXML[chrRange.upperBound...]
             if let quoteEnd = afterVal.firstIndex(of: "\"") {
-                let chrVal = String(afterVal[..<quoteEnd])
-                op = MathNary.NaryOperator(rawValue: chrVal) ?? .sum
+                let chrVal = decodeXMLEntities(String(afterVal[..<quoteEnd]))
+                // Another operator is not a sum: the formula stays as it is
+                // written (#298).
+                guard let known = MathNary.NaryOperator(rawValue: chrVal) else {
+                    return UnknownMath(rawXML: block)
+                }
+                op = known
             }
         }
         let subXML = extractInner(block, childTag: "m:sub") ?? ""

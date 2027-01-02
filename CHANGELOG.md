@@ -93,6 +93,13 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
+- **幾個邊界情形**（#298 的其中幾項）
+  - 操作紀錄：不認得的操作，payload 裡有 `op_id`、`ts`、`source`、`op_type` 這些鍵，或 payload 不是物件時，也能寫出再讀回，寫在 `"$payload"` 底下。其他 payload 的位元組不變。`opType` 含控制字元時，匯出的腳本讀得回來。
+  - slot 取代標籤之後的文字時，`mc:AlternateContent` 裡的書籤與註解標記只留一份，以前 `mc:Choice` 與 `mc:Fallback` 各留一份。
+  - 改掉或刪除內容控制項之後，`body.tables` 不再列出已經不在的表格。
+  - **行為改變**：`m:nary` 的運算子不在 `MathNary.NaryOperator` 裡時（例如 `∭`，或 `∫` 加 U+FE00），讀成 `UnknownMath` 並原樣寫回，以前一律變成 `∑`。用字元參照寫的運算子現在認得。
+  - **行為改變**：`replaceContentControlContent` 收到以文件宣告過的前綴開頭、但不合語法的片段（例如 `<m:oMath><m:r></m:oMath>`）時擲出 `WordError.parseError`，以前把標記當文字寫進文件。`<mailto:a@b.com>` 這類文字照常接受。
+  - **行為改變**：DocxForm 把 `./word/document.xml`、`word//document.xml`、`word\document.xml` 與 `word/document.xml` 當成重複的 entry，一起出現時拒絕。
 - **DocxForm：格線讀得出、但段落不在任何儲存格裡時，不再說整張表讀不出**（#255）— `CellPosition` 新增 `.notOnGrid(table:)`，寫成 `t2:-`；`.unreadableTable(table:)`（`t2:?`）只用在格線讀不出的表格。
   - **行為改變**：段落屬於哪張表，`classify` 現在與 `TableDefaults` 用同一套規則。直接放在 `w:tbl` 底下的段落以前沒有位置，現在是 `.notOnGrid`。Word 不會產生這種結構。
   - `CellPosition` 多了一個 case；對它寫窮舉 `switch` 的呼叫端要補上。

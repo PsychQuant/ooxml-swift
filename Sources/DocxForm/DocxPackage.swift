@@ -112,9 +112,17 @@ public enum DocxPackage {
     }
 
     /// Entry names as the package format compares them: byte by byte, ASCII
-    /// letters without case.
+    /// letters without case. Consumers differ on whether `./a/b`, `a//b` and
+    /// `a\b` name the same part as `a/b`, so they count as the same (#298). A
+    /// folder entry keeps the separator at its end.
     private static func comparisonKey(_ path: String) -> [UInt8] {
-        path.utf8.map { (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains($0) ? $0 + 32 : $0 }
+        let slash = UInt8(ascii: "/"), dot = UInt8(ascii: ".")
+        let bytes = path.utf8.map { byte -> UInt8 in
+            if byte == UInt8(ascii: "\\") { return slash }
+            return (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(byte) ? byte + 32 : byte
+        }
+        let segments = bytes.split(separator: slash).filter { !$0.elementsEqual([dot]) }
+        return Array(segments.joined(separator: [slash])) + (bytes.last == slash ? [slash] : [])
     }
 
     /// Every entry, in archive order.

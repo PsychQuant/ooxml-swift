@@ -184,11 +184,20 @@ extension RawChannelSlotSurgery {
 
     /// The range markers in `content`, at any depth, and its comment
     /// references, in document order. A reference keeps its run, or gets a
-    /// plain one when it shares its run with text that is replaced.
+    /// plain one when it shares its run with text that is replaced. Of
+    /// alternative content only the first version counts: the others say the
+    /// same again, and a marker's id must not repeat (#298).
     private static func markers(in content: String) -> String {
         var out = ""
         var scanner = MarkupScanner(content)
         while let tag = scanner.next() {
+            if tag.name == "mc:AlternateContent", tag.kind == .open,
+               let span = elementSpan(name: "mc:AlternateContent", openingAt: tag.range.lowerBound, in: content) {
+                let block = String(content[span])
+                if let first = childElements(of: block).first { out += markers(in: String(block[first.range])) }
+                scanner.move(to: span.upperBound)
+                continue
+            }
             guard tag.kind != .close,
                   ["w:r", "w:commentReference"].contains(tag.name) || isRangeMarker(tag.name),
                   let span = elementSpan(name: String(tag.name), openingAt: tag.range.lowerBound, in: content)
