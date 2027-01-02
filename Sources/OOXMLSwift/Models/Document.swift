@@ -1324,7 +1324,8 @@ public struct WordDocument: Equatable {
             guard startCol >= 0 && startCol < table.rows[row].cells.count else {
                 throw WordError.invalidIndex(startCol)
             }
-            guard endCol >= startCol && endCol < table.rows[row].cells.count else {
+            // One cell is no merge.
+            guard endCol > startCol && endCol < table.rows[row].cells.count else {
                 throw WordError.invalidIndex(endCol)
             }
 
@@ -1358,20 +1359,19 @@ public struct WordDocument: Equatable {
             guard startRow >= 0 && startRow < table.rows.count else {
                 throw WordError.invalidIndex(startRow)
             }
-            guard endRow >= startRow && endRow < table.rows.count else {
+            guard endRow > startRow && endRow < table.rows.count else {
                 throw WordError.invalidIndex(endRow)
+            }
+            guard col >= 0 && (startRow...endRow).allSatisfy({ col < table.rows[$0].cells.count }) else {
+                throw WordError.invalidIndex(col)
             }
 
             // 設定第一個儲存格為 restart
-            if col < table.rows[startRow].cells.count {
-                table.rows[startRow].cells[col].properties.verticalMerge = .restart
-            }
+            table.rows[startRow].cells[col].properties.verticalMerge = .restart
 
             // 設定其餘儲存格為 continue
             for row in (startRow + 1)...endRow {
-                if col < table.rows[row].cells.count {
-                    table.rows[row].cells[col].properties.verticalMerge = .continue
-                }
+                table.rows[row].cells[col].properties.verticalMerge = .continue
             }
 
             body.children[actualIndex] = .table(table)

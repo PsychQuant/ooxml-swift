@@ -372,6 +372,8 @@ All notable changes to ooxml-swift will be documented in this file.
   - **行為改變**：這些值的 `keepNext`、`keepLines`、`pageBreakBefore`、`cantSplit`、`isHeader`、`hidden` 是 `false`，以前是 `true`。
 - **欄位指令裡的 `<`、`>`、`&` 寫成跳脫字元** — `FieldCode.toFieldXML()` 以前照原樣寫進 `<w:instrText>`，帶 `<`、`<=`、`<>` 的 IF 欄位或含 `&` 的文字讓 `word/document.xml` 無法解析。`fieldInstruction` 是純文字，呼叫端不要先跳脫。
   - **行為改變**：`FieldParser` 回傳的 `instrText` 也是純文字，`&lt;` 還原成 `<`。以前回傳 XML 裡的寫法，所以檔案裡的 IF 欄位比較符號讀不出來。
+- **合併儲存格的範圍不成立時擲出錯誤，不再讓程序中止** — `mergeCellsHorizontal`／`mergeCellsVertical` 的結尾等於開頭，或 `mergeCellsVertical` 的欄是負數時，以前會 trap。
+  - **行為改變**：垂直合併的範圍裡有一列沒有那一欄時擲出 `invalidIndex`，表格不變；以前只標記其他列。
 
 ## [3.22.0] - 2026-11-10
 
