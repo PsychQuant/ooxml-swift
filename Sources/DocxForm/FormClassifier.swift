@@ -25,7 +25,7 @@ public struct ClassifiedParagraph: Equatable {
     public let kind: ParagraphKind
     public let text: String
     /// Where the paragraph's cell sits on its table's grid; only filled when
-    /// `classify(…, withCells: true)` asks for it, and nil outside cells.
+    /// `classify(…, withCells: true)` asks for it, and nil outside tables.
     public var cell: CellPosition? = nil
 }
 
@@ -36,12 +36,18 @@ public enum CellPosition: Equatable, CustomStringConvertible {
     case cell(table: Int, rows: ClosedRange<Int>, columns: ClosedRange<Int>)
     /// The table's grid cannot be read (see `TableGrid.Unreadable`).
     case unreadableTable(table: Int)
+    /// The table's grid can be read, but the paragraph is in none of its
+    /// cells: one directly under `w:tbl`, or a cell inside a wrapper other
+    /// than a content control or custom XML (#255). Word writes neither. The
+    /// paragraph still names the table for `TableDefaults`.
+    case notOnGrid(table: Int)
 
-    /// `t1:r2c3`, `t1:r2-4c2-3`, or `t2:?`.
+    /// `t1:r2c3`, `t1:r2-4c2-3`, `t2:?`, or `t2:-`.
     public var description: String {
         switch self {
         case .cell(let table, let rows, let columns): return "t\(table):" + TableGrid.label(rows: rows, columns: columns)
         case .unreadableTable(let table): return "t\(table):?"
+        case .notOnGrid(let table): return "t\(table):-"
         }
     }
 }
@@ -183,12 +189,13 @@ struct CellPositions {
     }
 
     mutating func position(of p: Int) -> CellPosition? {
-        guard let tc = FormClassifier.enclosingCell(of: p, in: index),
-              let table = index.ancestor(of: tc, named: "w:tbl"),
+        // The rule by which a paragraph names its table for `TableDefaults`.
+        guard case .table(let table) = FormOperations.enclosingTable(of: p, in: index),
               let ordinal = ordinals[table] else { return nil }
         if grids[table] == nil { grids[table] = .some(try? TableGrid(table: table, in: index)) }
-        guard let grid = grids[table] ?? nil, let cell = grid.cell(containing: tc) else {
-            return .unreadableTable(table: ordinal)
+        guard let grid = grids[table] ?? nil else { return .unreadableTable(table: ordinal) }
+        guard let tc = FormClassifier.enclosingCell(of: p, in: index), let cell = grid.cell(containing: tc) else {
+            return .notOnGrid(table: ordinal)
         }
         return .cell(table: ordinal, rows: cell.rows, columns: cell.columns)
     }

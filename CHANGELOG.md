@@ -93,6 +93,9 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
+- **DocxForm：格線讀得出、但段落不在任何儲存格裡時，不再說整張表讀不出**（#255）— `CellPosition` 新增 `.notOnGrid(table:)`，寫成 `t2:-`；`.unreadableTable(table:)`（`t2:?`）只用在格線讀不出的表格。
+  - **行為改變**：段落屬於哪張表，`classify` 現在與 `TableDefaults` 用同一套規則。直接放在 `w:tbl` 底下的段落以前沒有位置，現在是 `.notOnGrid`。Word 不會產生這種結構。
+  - `CellPosition` 多了一個 case；對它寫窮舉 `switch` 的呼叫端要補上。
 - **DocxForm：屬性值沒有加引號的文件會被拒絕**（#253）— **行為改變**：以前這種屬性之後的屬性都讀不到，帶 `w14:paraId` 的段落因此不列出也不計入。XML 規定屬性值一定要加引號，所以 `XMLTagIndex` 現在以 `XMLScanError.malformedAttribute(at:)` 拒絕，和其他格式錯誤一致。
   - `XMLScanError` 多了一個 case；對它寫窮舉 `switch` 的呼叫端要補上。
 - **raw channel 的 slot 不再把註解、處理指令與 CDATA 裡的內容當成標籤**（#258、#257）— 找段落與讀段落內容現在共用同一個由前往後的掃描。以前註解裡的 `<w:t>` 會被讀成文字，註解裡的 run 會決定新文字的格式，`w:pPr`、`w:rPr` 前面有註解時格式會遺失。
