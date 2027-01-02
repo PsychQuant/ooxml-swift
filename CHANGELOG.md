@@ -101,7 +101,8 @@ All notable changes to ooxml-swift will be documented in this file.
 - **`<`、`&` 後面緊接組合字元或 ZWJ 時，寫出的 XML 不再不合法，合法的檔案也讀得進來**（#296）— 跳脫與解參照以前以 `Character` 比對，`<` 加組合字元是另一個 `Character`，所以沒有跳脫，整份文件打不開；讀入 `&lt;` 後面接組合字元的檔案則報 `invalidEntityReference`。現在都逐 Unicode scalar 進行。tree 寫出屬性值裡的 CR LF 時也會跳脫，讀回不再變成空白。
 - **同一個 paraId 在多個 part 時，操作固定改同一份**（#297）— `word/document.xml` 優先，其餘依路徑排序；以前每次執行可能不同。
 - **tree 模式的段落與表格對到自己的節點**（#242 的這一部分）— body 層有書籤、範圍標記或內容控制項時，`wireTreeBackedViews: true` 以前會重複一段、漏一段，`ReverseExtractor.paragraphsOnly` 也因此讀錯。
-- **填 `// @slot-raw` 時認得標籤旁的 CRLF**（#163 的一部分）— `w:pPr` 前面是 CRLF 時以前會丟掉段落格式；`<w:r`、`<w:t` 後面接換行或 tab 時，以前讀不到文字與格式。
+- **填 `// @slot-raw` 時認得標籤裡外的空白與換行**（#163）— `w:pPr` 前面是 CRLF 時以前會丟掉段落格式；`<w:r`、`<w:t` 後面接換行或 tab 時，以前讀不到文字與格式；結束標籤的 `>` 前有空白時（`</w:pPr >`），以前會丟掉段落與文字格式，或把標籤讀成文字。
+  - **行為改變**：這類文件以 3.22.0 以前的版本匯出的腳本要重新匯出。舊腳本裡的預設值少了當時讀不到的文字，現在會被當成新的值，段落因此改成那個不完整的文字，而且不報錯。
 - **slot 的幾個邊界情形**：清單第一項與原文相同、後面還有項目時，也檢查跨段落的欄位（#295）；標籤後有 XML 註解時，後面的書籤與註解標記不再遺失；標籤尾端有空格而 `<w:t>` 帶 `xml:space="default"` 時，空格保留（PsychQuant/macdoc#326）。
 - **換行是 CRLF 的 JSONL 檔可以有空白行**，和 LF 的檔一樣略過；`XmlTreeWriterError` 的 `localizedDescription` 寫出原因；讀不懂的公式的 `visibleText` 不再把 `&amp;lt;` 解兩次。
 - **`paragraphsOnly` 不再無聲漏掉文字**（#284）— 段落文字以前只取直屬 run 的 `<w:t>`，定位字元、換行，以及超連結、行內內容控制項、追蹤插入裡的文字都不見，回傳值也沒有提到。
@@ -111,16 +112,16 @@ All notable changes to ooxml-swift will be documented in this file.
   - 有 `Tab()` 或 `Break()` 的段落不能指定 slot，會以 `slotDesignationFailure` 拒絕。
   - `<w:ruby>` 帶出本文，注音以 `ruby` 回報；表單核取方塊以 `checkBox` 回報。
   - 段落的 `w14:paraId` 和前面的重複時，腳本裡改用 `p<N>`（已被用掉就加 `-2`、`-3`…），否則兩段的操作會落在同一段。
-- **腳本裡夾在文字中間的 `Tab()`、`Break()`、`NoBreakHyphen()` 留在原位**（#284）— `ScriptImporter` 以前把段落的字串全部接起來，再把這些都放到段尾，所以 `"a"`、`Tab()`、`"b"` 讀回來是「ab」加定位字元。現在與直接執行同一份 WordDSLSwift 腳本的結果相同：每個字串一個 run，這些元素放在它前面那個 run 裡。只有字串的段落，產生的操作不變。
+- **腳本裡夾在文字中間的 `Tab()`、`Break()`、`NoBreakHyphen()` 留在原位**（#284）— `ScriptImporter` 以前把段落的字串全部接起來，再把這些都放到段尾，所以 `"a"`、`Tab()`、`"b"` 讀回來是「ab」加定位字元。現在與直接執行同一份 WordDSLSwift 腳本的結果相同：每個字串一個 run，這些元素放在它前面那個 run 裡。只有字串的段落，產生的操作不變。有這些元素的段落，`id:` 和前面的段落重複時報錯並指出兩處的行號，否則它的內容會蓋掉前面那一段。
 - **整批套用很多 `insertTab`、`insertBreak`、`insertNoBreakHyphen` 時，時間不再隨段落數平方成長**（#288）。
 - **CRLF 的腳本匯入得到空文件**（#292）— 換行是 CRLF 的腳本以前整份被當成一行註解，匯入得到空文件而且不報錯；現在與 LF 的腳本結果相同，錯誤的行號也相同。單獨的 CR 以 `TranscodeError.unsupportedSyntax` 拒絕並指出行號。
 - **`.unknown` op 的 payload 鍵沒有跳脫**（#293）— 鍵含引號、反斜線或控制字元時，op log 與腳本的 `// @op` 行以前寫出不合法的 JSON，鍵含換行時後面的內容還會變成腳本程式碼。現在鍵與值用同一套跳脫；只含英數字與底線的鍵寫出的位元組不變。
-- **slot 不再把跨段落的欄位切掉一半**（#295）— 指定的段落只有欄位的一部分（開頭、分隔或結尾在別段）時，整段與清單的 slot 在匯出時以 `slotDesignationFailure` 拒絕；舊腳本匯入時，填的值與原文相同就照舊不動，不同則以 `rawSlotExecutionFailure` 拒絕。以前會留下沒有結尾或沒有開頭的欄位。
+- **slot 不再把跨段落的欄位切掉一半**（#295）— 指定的段落只有欄位的一部分（開頭、分隔或結尾在別段，包括只有指令文字的中間段）時，整段與清單的 slot 在匯出時以 `slotDesignationFailure` 拒絕；舊腳本匯入時，填的值與原文相同就照舊不動，不同則以 `rawSlotExecutionFailure` 拒絕。以前會留下沒有結尾或沒有開頭的欄位。
 - **對已有字型的 run 設 `fontName` 沒有作用**（#294）— `RunProperties.merge(with:)`（`formatParagraph`、`updateStyle` 用它）只收到 `fontName` 時，現在會取代從檔案讀進來的 `rFonts`，結果與新建的 run 相同。同時給 `rFonts` 時仍以 `rFonts` 為準。
 - **`EditError` 的 `localizedDescription` 寫出原因**（#286）— 以前只有「EditError error 4」，看不到是哪個操作、為什麼失敗。case 與 `Equatable` 不變。
 - **對從磁碟開啟的文件呼叫 `appendParagraph` 時，只設 `fontName` 的 run 也會寫出 `w:cs`**（#287）— 以前少了這個屬性，阿拉伯文、希伯來文等複雜文字不會套用該字型。屬性順序是 `ascii eastAsia hAnsi cs`。
 - **填 `// @slot-raw` 時，標籤不再套上待填空格的底線**（PsychQuant/macdoc#343）。官方表單常用一長串帶底線的空格標出填寫處，它往往是段落裡最長的 run，以前整段（含標籤）都套上它的格式。
-  - 主格式改從含可見字元的 run 裡選；只有空白或底線字元 `_` 的 run 不參與。整段都是這種 run 時照舊取最長的。
+  - 主格式改從含可見字元的 run 裡選；只有空白或底線字元（`_`、全形 `＿`）的 run 不參與。整段都是這種 run 時照舊取最長的。
   - 值裡連續 3 個以上的半形空格、而且不在值的開頭時，另成一個 run，格式取範本裡最長的帶底線空白 run；範本沒有這種 run 時不拆。
   - 值和原文相同時照舊一個位元組都不動。op-level slot 的規則不變。
 - **腳本裡的跳脫字元緊鄰組合字元或 ZWJ 時，讀回的文字不再改變**（#285）。例如換行後接組合符號，以前讀回時換行會消失；文字以組合字元開頭時，匯出的腳本會匯不回來。

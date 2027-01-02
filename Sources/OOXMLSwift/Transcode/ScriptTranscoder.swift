@@ -590,12 +590,17 @@ public enum ScriptExporter {
         var elements: [ElementID: Int] = [:]
         /// The operations that an undo or redo names.
         var operations = Set<UUID>()
+        /// How many paragraphs are appended with each paraId.
+        var paragraphs: [String: Int] = [:]
 
         init(_ entries: [LogEntry]) {
             for entry in entries {
                 switch entry.op {
                 case .undo(let id), .redo(let id): operations.insert(id)
                 default: for id in OperationReducer.referencedElementIDs(in: entry.op) { elements[id, default: 0] += 1 }
+                }
+                if case .appendParagraph(_, let payload) = entry.op, let paraId = payload.paraId {
+                    paragraphs[paraId, default: 0] += 1
                 }
             }
         }
@@ -605,12 +610,13 @@ public enum ScriptExporter {
     /// many entries it stands for: an empty `appendParagraph`, the runs and the
     /// atoms, as `OrderedInlineContent` writes them. Nil when the entries hold
     /// anything the block would lose: formatting, other content, or an
-    /// operation elsewhere that refers to one of them.
+    /// operation elsewhere that refers to one of them. Nor when another
+    /// paragraph has the same id, which the importer may refuse in such a block.
     private static func orderedParagraphBlock(entries: [LogEntry], at index: Int,
                                               references: References) -> (block: [String], count: Int)? {
         guard index + 2 < entries.count,
               case .appendParagraph(in: nil, let payload) = entries[index].op, payload.text.isEmpty,
-              let paraId = payload.paraId, !paraId.isEmpty,
+              let paraId = payload.paraId, !paraId.isEmpty, references.paragraphs[paraId] == 1,
               case .setParagraphContent(let target, let items) = entries[index + 1].op,
               target.raw == "w14:paraId=\(paraId)",
               let frame = paragraphBlock(payload: payload, paraId: paraId, indent: 8) else { return nil }
@@ -904,6 +910,9 @@ public enum ScriptImporter {
         var slotParameters: [SlotMention] = []
         var callSiteArguments: [SlotMention] = []
         var slotBodyReferences: [SlotBodyReference] = []
+        // The blocks whose content is an operation of its own, which finds the
+        // paragraph by its id, and the entry that appends the paragraph.
+        var contentBlocks: [(paragraph: ParagraphState, entryIndex: Int)] = []
 
         let lines = source.components(separatedBy: "\n")
         for (idx, rawLine) in lines.enumerated() {
@@ -1059,6 +1068,7 @@ public enum ScriptImporter {
                         SlotBodyReference(slot: $0, paraId: p.paraId,
                                           entryIndex: log.entries.count + textIndex)
                     }
+                    if operations.count > 1 { contentBlocks.append((p, log.entries.count)) }
                     for operation in operations {
                         log.append(operation, source: .swift)
                     }
@@ -1220,6 +1230,13 @@ public enum ScriptImporter {
                                     directives: slotDirectives,
                                     bodyReferences: slotBodyReferences)
         let overwrites = SlotTextOverwrites(log: log)
+        for (paragraph, entryIndex) in contentBlocks {
+            guard let first = overwrites.appendIndices(paraId: paragraph.paraId).first,
+                  first < entryIndex else { continue }
+            throw TranscodeError.unsupportedSyntax(
+                line: paragraph.line, column: 1,
+                reason: "paragraph id \(ScriptExporter.quote(paragraph.paraId)) is already used on line \(origins[first].line); a paragraph with Tab(), Break() or NoBreakHyphen() needs an id of its own, or its content would replace that of the earlier one")
+        }
         try checkBodySlotsSurvive(slotBodyReferences, bindings: slotBindings,
                                   overwrites: overwrites)
 

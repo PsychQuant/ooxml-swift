@@ -82,9 +82,11 @@ final class MacdocIssue343BlankRunTests: XCTestCase {
     }
 
     func testUnderscoresAreABlankToo() throws {
-        let content = Self.run("第", Self.label) + Self.run("____", #"<w:rPr><w:sz w:val="28"/></w:rPr>"#)
-            + Self.run("級", Self.label)
-        try assertContent(content, with: "第3級", becomes: Self.run("第3級", Self.label))
+        for blank in ["____", "＿＿＿＿"] {
+            let content = Self.run("第", Self.label) + Self.run(blank, #"<w:rPr><w:sz w:val="28"/></w:rPr>"#)
+                + Self.run("級", Self.label)
+            try assertContent(content, with: "第3級", becomes: Self.run("第3級", Self.label))
+        }
     }
 
     /// A template whose blank is not underlined gives the value's spaces

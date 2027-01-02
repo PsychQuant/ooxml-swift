@@ -165,7 +165,9 @@ enum RawChannelSlotSurgery {
             }
             return (tag, "")
         }
-        let contentEnd = xml.index(span.range.upperBound, offsetBy: -"</w:p>".count)
+        // The closing tag may have whitespace in it, so its length is not fixed.
+        let contentEnd = xml[span.contentStart..<span.range.upperBound].lastIndex(of: "<")
+            ?? span.range.upperBound
         return (String(xml[span.range.lowerBound..<span.contentStart]),
                 String(xml[span.contentStart..<contentEnd]))
     }
@@ -474,16 +476,14 @@ enum RawChannelSlotSurgery {
             let after = content.index(after: lt)
             guard after < content.endIndex else { return nil }
             if content[after] == "/" {
-                let nameStart = content.index(after: after)
-                if content[nameStart...].hasPrefix("\(name)>") {
-                    depth -= 1
-                    let closeEnd = content.index(nameStart, offsetBy: name.count + 1)
-                    if depth == 0 { return start..<closeEnd }
-                    i = closeEnd
-                    continue
-                }
+                // XML allows whitespace between the name and the `>` (#163).
+                let closing = tagName(in: content, from: content.index(after: after))
                 guard let gt = content[after...].firstIndex(of: ">") else { return nil }
                 i = content.index(after: gt)
+                if closing == name[...] {
+                    depth -= 1
+                    if depth == 0 { return start..<i }
+                }
                 continue
             }
             let tagNameHere = tagName(in: content, from: after)
@@ -521,7 +521,7 @@ enum RawChannelSlotSurgery {
         /// The text takes the format of the run with the longest text (ties:
         /// first) among the runs with something visible in them. An official
         /// form marks the place to fill in with a long run of underlined
-        /// spaces, or of `_`: its underline is the look of the blank, not of
+        /// spaces, or of `_` or `＿`: its underline is the look of the blank, not of
         /// the label beside it (macdoc#343). When every run is such a blank
         /// the longest one is used, and nothing is set apart from it.
         init?(_ runs: [TextRun]) {
@@ -548,7 +548,7 @@ enum RawChannelSlotSurgery {
         }
 
         private static func isBlank(_ text: String) -> Bool {
-            text.allSatisfy { $0.isWhitespace || $0 == "_" }
+            text.allSatisfy { $0.isWhitespace || $0 == "_" || $0 == "＿" }
         }
     }
 
@@ -680,13 +680,25 @@ enum RawChannelSlotSurgery {
             guard let tagEnd = scalars[open.upperBound...].firstIndex(of: ">") else { break }
             let contentStart = scalars.index(after: tagEnd)
             if scalars[scalars.index(before: tagEnd)] == "/" { search = contentStart; continue }
-            guard let close = fragment.range(of: "</w:t>", options: .literal,
-                                             range: contentStart..<fragment.endIndex) else { break }
+            guard let close = textClosingTag(in: fragment, from: contentStart) else { break }
             elements.append(TextElement(range: open.lowerBound..<close.upperBound,
                                         content: contentStart..<close.lowerBound))
             search = close.upperBound
         }
         return elements
+    }
+
+    /// The first closing tag of `<w:t>` from `start` on. Like any tag it may
+    /// have whitespace before its `>` (#163).
+    private static func textClosingTag(in fragment: String, from start: String.Index) -> Range<String.Index>? {
+        let scalars = fragment.unicodeScalars
+        var search = start
+        while let name = fragment.range(of: "</w:t", options: .literal, range: search..<fragment.endIndex) {
+            let rest = scalars[name.upperBound...].drop { $0.isXMLWhitespace }
+            if rest.first == ">" { return name.lowerBound..<scalars.index(after: rest.startIndex) }
+            search = name.upperBound
+        }
+        return nil
     }
 
     /// Concatenated, unescaped `<w:t>` content of a fragment.
