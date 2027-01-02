@@ -78,7 +78,8 @@ extension WordDocument {
     /// is counted in document order and rewritten like one whose runs are
     /// direct children of the paragraph. An AlternateContent counts once; its
     /// choices get the same numbers when they hold the same fields. Not
-    /// covered: a `fldSimple` inside a hyperlink or a content control.
+    /// covered: a `fldSimple` inside a hyperlink or a content control; it is
+    /// reported to `onStaleResult`.
     ///
     /// **A result that could not be written (#56)**: the document keeps the old
     /// text. `onStaleResult` is called for each such field; without it a warning
@@ -383,6 +384,23 @@ extension WordDocument {
         }
     }
 
+    /// The SEQ fields of a paragraph that `FieldParser.parse(paragraph:)` does
+    /// not give: in children kept raw (a tracked insertion around a field), and
+    /// simple fields in a hyperlink or a content control.
+    private func reportUncounted(in para: Paragraph, report: (StaleFieldResult) -> Void) {
+        var found: [(identifier: String, instrText: String)] = []
+        for child in para.unrecognizedChildren { found += FieldParser.sequences(inXML: child.rawXML) }
+        for hyperlink in para.hyperlinks {
+            for case .rawXML(let xml) in hyperlink.children { found += FieldParser.sequences(inXML: xml) }
+        }
+        func search(_ control: ContentControl) {
+            found += FieldParser.sequences(inXML: control.content, simpleOnly: true)
+            control.children.forEach(search)
+        }
+        para.contentControls.forEach(search)
+        for field in found { report(StaleFieldResult(uncounted: field.identifier, field.instrText)) }
+    }
+
     /// Process one paragraph: find SEQ fields, increment counters (with reset
     /// when the SEQ's resetLevel matches a fresh heading), rewrite cached
     /// result in rawXML.
@@ -397,6 +415,7 @@ extension WordDocument {
         currentHeadingCount: [Int: Int],
         report: (StaleFieldResult) -> Void
     ) -> Bool {
+        reportUncounted(in: para, report: report)
         let fields = FieldParser.parse(paragraph: para)
         guard !fields.isEmpty else { return false }
 

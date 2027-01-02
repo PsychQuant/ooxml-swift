@@ -347,14 +347,15 @@ public enum FieldParser {
         return tree?.root.children.map(\.textContent).joined() ?? String(escaped)
     }
 
-    /// The SEQ fields in raw XML: their names and instructions.
-    static func sequences(inXML xml: String) -> [(identifier: String, instrText: String)] {
+    /// The SEQ fields in raw XML: their names and instructions. `simpleOnly`
+    /// leaves out the ones made of `w:fldChar`.
+    static func sequences(inXML xml: String, simpleOnly: Bool = false) -> [(identifier: String, instrText: String)] {
         guard xml.contains("SEQ") else { return [] }
         let all = NSRange(xml.startIndex..., in: xml)
         let simple = simpleFieldPattern.matches(in: xml, options: [], range: all).compactMap { match in
             Range(match.range(at: 1), in: xml).map { plainText(xml[$0]) }
         }
-        let instructions: [String] = fieldsInXML(xml).map(\.instrText) + simple
+        let instructions: [String] = (simpleOnly ? [] : fieldsInXML(xml).map(\.instrText)) + simple
         return instructions.compactMap { instruction in
             guard case .sequence(let sequence) = dispatchParse(instrText: instruction) else { return nil }
             return (sequence.identifier, instruction)

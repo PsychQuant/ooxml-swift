@@ -67,6 +67,23 @@ final class Issue56StaleFieldResultTests: XCTestCase {
         XCTAssertEqual(reported.map(\.isCounted), [false])
     }
 
+    /// Inside a paragraph: each place keeps the field, none counts it.
+    func testAFieldInRawPartsOfAParagraphIsReported() throws {
+        let field = #"<w:fldSimple w:instr=" SEQ Figure "><w:r><w:t>9</w:t></w:r></w:fldSimple>"#
+        for body in [
+            "<w:hyperlink w:anchor=\"q\">\(field)</w:hyperlink>",
+            "<w:sdt><w:sdtPr/><w:sdtContent>\(field)</w:sdtContent></w:sdt>",
+            "<w:ins w:id=\"3\" w:author=\"A\" w:date=\"2026-01-01T00:00:00Z\">\(field)</w:ins>",
+        ] {
+            let source = try BodyFixture.makeDocx(body: "<w:p>\(body)</w:p>")
+            defer { try? FileManager.default.removeItem(at: source) }
+            var document = try readAutoClosing(from: source)
+            var reported: [StaleFieldResult] = []
+            XCTAssertEqual(document.updateAllFields(onStaleResult: { reported.append($0) }), [:], body)
+            XCTAssertEqual(reported.map(\.identifier), ["Figure"], body)
+        }
+    }
+
     func testNothingIsReportedWhenEveryResultIsWritten() throws {
         var document = WordDocument()
         document.appendParagraph(Paragraph(runs: sequence()))
