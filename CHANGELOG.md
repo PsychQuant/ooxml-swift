@@ -93,6 +93,13 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
+- **改一項版面設定時，`<w:sectPr>` 的其他設定原樣保留**（#307）— 以前 `addHeader`、改邊界或欄數會把整段 `sectPr` 依 typed 欄位重寫，直排（`textDirection`）、紙匣（`paperSrc`）、註腳與尾註編號（`footnotePr`、`endnotePr`）、`bidi`、`rtlGutter` 等模型沒有欄位的設定，以及 `pgSz` 的 `w:code` 這類屬性，都無聲消失。現在只重寫改過的那一項，其餘沿用來源的原文。
+  - `pageNumberStartValue` 單獨設定時也寫出 `<w:pgNumType w:start="…"/>`，以前要同時有 `pageNumberFormat`。
+  - **行為改變**：來源沒有 `<w:cols>`、`<w:docGrid>`、`<w:pgSz>` 或 `<w:pgMar>`，而且沒有改過時，不再補上預設值。
+  - **行為改變**：`<w:titlePg w:val="0"/>` 讀成關閉，以前讀成開啟。`<w:lnNumType>` 沒有 `w:restart` 時讀成 `.newPage`（schema 的預設），以前讀成 `.continuous`，重寫後行號就不再每頁重新起算。
+  - 兩個 `SectionProperties` 只差在模型沒有欄位的子元素時，現在不相等。
+  - 限制：改到的那一項整個元素重寫，它本身沒有欄位的屬性（例如 `lnNumType` 的 `w:distance`、`pgNumType` 的 `w:chapStyle`）不保留。
+- **`<w:sectPr>` 的子元素依 schema 順序寫出**（#200）— 行號、頁碼、欄的順序以前是 `pgNumType`、`cols`、`lnNumType`，現在是 `lnNumType`、`pgNumType`、`cols`。以前寫出的檔案，下次重寫這段 `sectPr` 時也會改正。
 - **段落裡的內容控制項不再寫成 `w:p` 包 `w:p`**（#301）— 純文字與 `updateContentControl` 的新文字現在寫成 run；`replaceContentControlContent` 給段落 XML 時取出其中的 run，段落之間換行，段落格式不保留。body 層的控制項收到只有 run 的片段時，補上一個段落。以 `<m:oMath>`、`<mc:AlternateContent>` 開頭的內容原樣寫出，以前被當成純文字跳脫。`ContentControl.toXML()` 仍輸出 body 層的形式；它的純文字現在帶 `xml:space="preserve"`。`replaceContentControlContent` 收到只有註解的 XML 時，註解不會變成看得見的文字。段落在 `w:customXml` 或 `mc:AlternateContent` 裡時也一樣取出。
 - **行內控制項裡巢狀的控制項留在原位**（#302）— 改同一段的文字再存檔時，原本在文字前面的巢狀控制項以前會跑到文字後面。刪掉其中一個巢狀控制項時，其餘的也留在原位。
 - **`updateContentControl` 與 `replaceContentControlContent` 換掉整個內容**（#303）— 行內控制項裡巢狀的控制項以前會留在新內容後面，現在照說明一併移除，和 body 層的控制項一致。
