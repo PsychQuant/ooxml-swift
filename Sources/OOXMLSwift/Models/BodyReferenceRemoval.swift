@@ -231,6 +231,7 @@ enum BodyReferenceRemoval {
             changed = true
             let holdsNothing = edited.text.isEmpty && edited.drawing == nil && (edited.rawXML ?? "").isEmpty
                 && edited.rawElements == nil && edited.properties.rawXML == nil
+                && (edited.contentOrder?.items(for: edited) ?? []).isEmpty
             if !holdsNothing { kept.append(edited) }
         }
         return changed ? kept : nil
@@ -240,6 +241,16 @@ enum BodyReferenceRemoval {
     private static func removing(_ reference: BodyReference, from source: Run) throws -> Run? {
         var run = source
         var changed = false
+        // The children in the order they are written. What the run does not
+        // hold otherwise (a drawing the reader could not type) is only here.
+        let order = run.contentOrder?.items(for: run)
+        var items = order ?? []
+        for i in items.indices {
+            guard case .xml(let name, let raw) = items[i], run.rawXML == nil,
+                  let xml = try removing(reference, from: raw) else { continue }
+            items[i] = .xml(name: name, xml)
+            changed = true
+        }
         if case .image(let id) = reference, run.drawing?.imageId == id {
             run.drawing = nil
             changed = true
@@ -254,18 +265,33 @@ enum BodyReferenceRemoval {
         }
         if let elements = run.rawElements {
             var kept: [RawElement] = []
+            var places: [Int: Int] = [:]
             var hit = false
-            for element in elements {
-                guard let xml = try removing(reference, from: element.xml) else { kept.append(element); continue }
-                hit = true
-                if !xml.isEmpty { kept.append(RawElement(name: element.name, xml: xml)) }
+            for (index, element) in elements.enumerated() {
+                let xml = try removing(reference, from: element.xml)
+                hit = hit || xml != nil
+                if xml?.isEmpty == true { continue }
+                places[index] = kept.count
+                kept.append(xml.map { RawElement(name: element.name, xml: $0) } ?? element)
             }
             if hit {
                 run.rawElements = kept.isEmpty ? nil : kept
+                items = items.compactMap { item in
+                    guard case .rawElement(let index) = item else { return item }
+                    return places[index].map { .rawElement($0) }
+                }
                 changed = true
             }
         }
-        return changed ? run : nil
+        guard changed else { return nil }
+        if order != nil {
+            items.removeAll { item in
+                if case .xml(_, "") = item { return true }
+                return item == .drawing && run.drawing == nil
+            }
+            run.contentOrder = RunContentOrder(items: items, run: run)
+        }
+        return run
     }
 
     private static func removing(_ reference: BodyReference, from source: Hyperlink) throws -> Hyperlink? {

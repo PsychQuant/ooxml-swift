@@ -198,6 +198,78 @@ final class Issue245DeleteReferencesTests: XCTestCase {
         XCTAssertFalse(doc.modifiedPartsView.contains("word/document.xml"))
     }
 
+    /// The order of what stays in the run is the order it had.
+    func testTheRestOfTheRunKeepsItsOrder() throws {
+        let note = "<w:footnoteReference w:id=\"1\"/>"
+        let rest = "<w:tab/><w:t>甲</w:t><w:br/><w:t>乙</w:t>"
+        for content in ["<w:tab/>\(note)<w:t>甲</w:t><w:br/><w:t>乙</w:t>", rest + note] {
+            var doc = try readAutoClosing(from: makeDocx(body: p(run(content))))
+            try doc.deleteFootnote(footnoteId: 1)
+            let xml = try XCTUnwrap(save(doc)["word/document.xml"])
+            XCTAssertTrue(xml.contains(p(run(rest))), xml)
+        }
+        var doc = try readAutoClosing(from: makeDocx(body: p(run("<w:tab/><w:t>甲</w:t>\(picture("rId4"))<w:br/><w:t>乙</w:t>"))))
+        try doc.deleteImage(imageId: "rId4")
+        let xml = try XCTUnwrap(save(doc)["word/document.xml"])
+        XCTAssertTrue(xml.contains(p(run(rest))), xml)
+    }
+
+    /// A drawing the reader cannot type is written back from its source, so
+    /// the reference has to go from there, also after an edit of the paragraph.
+    func testAPictureWithoutASizeIsRemoved() throws {
+        let unsized = picture("rId4").replacingOccurrences(of: "<wp:extent cx=\"9525\" cy=\"9525\"/>", with: "")
+        for treeBacked in [false, true] {
+            for edited in [false, true] {
+                var doc = try readAutoClosing(
+                    from: makeDocx(body: p(text("甲") + run(unsized))), wireTreeBackedViews: treeBacked)
+                if edited { XCTAssertEqual(try doc.replaceText(find: "甲", with: "乙"), 1) }
+                try doc.deleteImage(imageId: "rId4")
+                let xml = try XCTUnwrap(save(doc)["word/document.xml"])
+                XCTAssertFalse(xml.contains("rId4") || xml.contains("<w:drawing"), xml)
+                XCTAssertTrue(xml.contains(edited ? "乙" : "甲"), xml)
+            }
+        }
+    }
+
+    /// An edit of the paragraph does not lift the refusal for a group.
+    func testAPictureInsideAGroupIsRefusedAfterAnEdit() throws {
+        let member = { (id: String) in "<pic:pic><pic:blipFill><a:blip r:embed=\"\(id)\"/></pic:blipFill></pic:pic>" }
+        let group = "<w:drawing><wp:inline><wp:extent cx=\"9525\" cy=\"9525\"/><a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingGroup\"><wpg:wgp>"
+            + member("rId4") + member("rId5") + "</wpg:wgp></a:graphicData></a:graphic></wp:inline></w:drawing>"
+        for id in ["rId4", "rId5"] {
+            var doc = try readAutoClosing(from: makeDocx(body: p(text("甲") + run(group))))
+            XCTAssertEqual(try doc.replaceText(find: "甲", with: "乙"), 1)
+            XCTAssertThrowsError(try doc.deleteImage(imageId: id))
+            XCTAssertTrue(doc.images.contains { $0.id == id })
+            let xml = try XCTUnwrap(save(doc)["word/document.xml"])
+            XCTAssertTrue(xml.contains("rId4") && xml.contains("rId5"), xml)
+        }
+    }
+
+    /// A revision goes from the list with the content it marked; its id could
+    /// be given again, or its part be another one.
+    func testRevisionsOfDeletedContentAreNotListed() throws {
+        let by = "w:author=\"A\" w:date=\"2026-10-01T00:00:00Z\""
+        let body = p(text("甲") + "<w:ins w:id=\"70\" \(by)>\(run(picture("rId4")))</w:ins><w:del w:id=\"71\" \(by)>\(run("<w:footnoteReference w:id=\"1\"/>"))</w:del>")
+            + p("<w:moveFrom w:id=\"72\" \(by)>\(run(picture("rId4")))<w:r><w:t>乙</w:t></w:r></w:moveFrom>")
+        var doc = try readAutoClosing(from: makeDocx(body: body))
+        for (id, source) in [(80, RevisionSource.header(id: "rId11")), (81, .footer(id: "rId13")),
+                             (82, .footnote(id: 1)), (83, .endnote(id: 1)), (84, .header(id: "rId12"))] {
+            var revision = Revision(id: id, type: .insertion, author: "A")
+            revision.source = source
+            doc.revisions.revisions.append(revision)
+        }
+        try doc.deleteImage(imageId: "rId4")
+        try doc.deleteFootnote(footnoteId: 1)
+        try doc.deleteEndnote(endnoteId: 1)
+        try doc.deleteHeader(id: "rId11")
+        try doc.deleteFooter(id: "rId13")
+        XCTAssertEqual(doc.getRevisionsFull().map(\.id).sorted(), [72, 84])
+        let xml = try XCTUnwrap(save(doc)["word/document.xml"])
+        XCTAssertFalse(xml.contains("w:id=\"70\"") || xml.contains("w:id=\"71\""), xml)
+        XCTAssertTrue(xml.contains("w:id=\"72\""), xml)
+    }
+
     /// Ids are given again after a delete; the old text must not point at the
     /// new note.
     func testANewNoteDoesNotTakeOverOldReferences() throws {

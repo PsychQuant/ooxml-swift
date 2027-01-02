@@ -1922,6 +1922,7 @@ public struct WordDocument: Equatable {
         }
         try removeBodyReferences(.headerFooter(id))
         let fileName = headers.remove(at: index).fileName
+        revisions.revisions.removeAll { $0.source == .header(id: id) }
         _ = sectionProperties.removeHeaderFooterReference(id)
         forgetContainerPart(fileName)
     }
@@ -2001,6 +2002,7 @@ public struct WordDocument: Equatable {
         }
         try removeBodyReferences(.headerFooter(id))
         let fileName = footers.remove(at: index).fileName
+        revisions.revisions.removeAll { $0.source == .footer(id: id) }
         _ = sectionProperties.removeHeaderFooterReference(id)
         forgetContainerPart(fileName)
     }
@@ -2042,12 +2044,33 @@ public struct WordDocument: Equatable {
             children += blocks
         }
         guard changed else { return }
+        // A revision whose content was nothing but the reference is not written
+        // any more, so it is not listed either.
+        let before = Self.writtenRevisionIds(in: body.children)
+        let gone = before.subtracting(Self.writtenRevisionIds(in: children))
+        revisions.revisions.removeAll { $0.source == .body && $0.isAnchored && gone.contains($0.id) }
         body.children = children
         let tables = children.compactMap { child -> Table? in
             if case .table(let table) = child { return table }
             return nil
         }
         if tables.count == body.tables.count { body.tables = tables }
+    }
+
+    /// The ids of the insertions, deletions and moves that stand around the runs
+    /// of `children`.
+    private static func writtenRevisionIds(in children: [BodyChild]) -> Set<Int> {
+        struct Visitor: BodyChildVisitor {
+            var ids: Set<Int> = []
+            var initialState: Void { () }
+            mutating func visitParagraph(_ paragraph: inout Paragraph, state: inout Void) {
+                ids.formUnion(paragraph.runs.compactMap(\.revisionId))
+                if let id = paragraph.markRevisionId { ids.insert(id) }
+            }
+        }
+        var visitor = Visitor()
+        BodyChildWalker.walk(children, visitor: &visitor)
+        return visitor.ids
     }
 
     /// Whether `block`, unchanged since it was read, has `reference` in the
@@ -4804,6 +4827,7 @@ public struct WordDocument: Equatable {
         // 移除正文裡的腳註引用，表格、內容控制項與保留的原始 XML 裡的也算（#245）
         try removeBodyReferences(.footnote(footnoteId))
         footnotes.footnotes.remove(at: index)
+        revisions.revisions.removeAll { $0.source == .footnote(id: footnoteId) }
         markTypedDirty("word/footnotes.xml")
         markTypedDirty("word/document.xml")
     }
@@ -4861,6 +4885,7 @@ public struct WordDocument: Equatable {
         // 移除正文裡的尾註引用，表格、內容控制項與保留的原始 XML 裡的也算（#245）
         try removeBodyReferences(.endnote(endnoteId))
         endnotes.endnotes.remove(at: index)
+        revisions.revisions.removeAll { $0.source == .endnote(id: endnoteId) }
         markTypedDirty("word/endnotes.xml")
         markTypedDirty("word/document.xml")
     }
