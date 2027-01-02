@@ -241,8 +241,8 @@ enum BodyReferenceRemoval {
     private static func removing(_ reference: BodyReference, from source: Run) throws -> Run? {
         var run = source
         var changed = false
-        // The children in the order they are written. What the run does not
-        // hold otherwise (a drawing the reader could not type) is only here.
+        // The children in the order they are written, a drawing with its source.
+        var drawingXML = run.contentOrder?.source(of: run.drawing)
         let order = run.contentOrder?.items(for: run)
         var items = order ?? []
         for i in items.indices {
@@ -251,8 +251,14 @@ enum BodyReferenceRemoval {
             items[i] = .xml(name: name, xml)
             changed = true
         }
+        if let raw = drawingXML, let xml = try removing(reference, from: raw) {
+            drawingXML = xml.isEmpty ? nil : xml
+            if xml.isEmpty { run.drawing = nil }
+            changed = true
+        }
         if case .image(let id) = reference, run.drawing?.imageId == id {
             run.drawing = nil
+            drawingXML = nil
             changed = true
         }
         if let raw = run.rawXML, let xml = try removing(reference, from: raw) {
@@ -284,12 +290,13 @@ enum BodyReferenceRemoval {
             }
         }
         guard changed else { return nil }
-        if order != nil {
+        if order != nil || drawingXML != nil {
+            if order == nil { items = RunContentOrder.written(run) }
             items.removeAll { item in
                 if case .xml(_, "") = item { return true }
                 return item == .drawing && run.drawing == nil
             }
-            run.contentOrder = RunContentOrder(items: items, run: run)
+            run.contentOrder = RunContentOrder(items: items, run: run, drawingXML: drawingXML)
         }
         return run
     }

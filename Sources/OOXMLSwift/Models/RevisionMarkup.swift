@@ -162,19 +162,31 @@ extension Run {
         }
         text = allText
         rawElements = kept.isEmpty ? nil : kept
-        contentOrder = items == RunContentOrder.written(self) ? nil : RunContentOrder(items: items, run: self)
+        let drawingXML = contentOrder?.source(of: drawing)
+        contentOrder = items == RunContentOrder.written(self) && drawingXML == nil
+            ? nil : RunContentOrder(items: items, run: self, drawingXML: drawingXML)
     }
 
     /// Resolves what the run keeps raw: the earlier formatting of a run whose
     /// change is not typed (in a hyperlink or field), and text boxes.
     mutating func resolveRawRevisions(accepting: Bool) {
         properties.resolveRawFormatChange(accepting: accepting)
-        guard let raw = rawElements, raw.contains(where: { RevisionMarkup.mayHold($0.xml) }) else { return }
-        let order = contentOrder?.items(for: self)
-        rawElements = raw.map {
+        let items = contentOrder?.items(for: self)
+        let drawingXML = contentOrder?.source(of: drawing)
+        var sources = (rawElements ?? []).map(\.xml) + [drawingXML ?? ""]
+        for case .xml(_, let xml) in items ?? [] { sources.append(xml) }
+        guard sources.contains(where: RevisionMarkup.mayHold) else { return }
+        rawElements = rawElements?.map {
             RawElement(name: $0.name, xml: RevisionMarkup.resolved($0.xml, accepting: accepting))
         }
-        contentOrder = order.map { RunContentOrder(items: $0, run: self) }
+        guard items != nil || drawingXML != nil else { return }
+        let resolved = (items ?? RunContentOrder.written(self)).map { item -> RunContentOrder.Item in
+            guard case .xml(let name, let xml) = item else { return item }
+            return .xml(name: name, RevisionMarkup.resolved(xml, accepting: accepting))
+        }
+        contentOrder = RunContentOrder(
+            items: resolved, run: self,
+            drawingXML: drawingXML.map { RevisionMarkup.resolved($0, accepting: accepting) })
     }
 }
 
@@ -248,7 +260,7 @@ extension Paragraph {
     mutating func resolveRawRevisions(accepting: Bool) {
         func resolved(_ xml: String) -> String { RevisionMarkup.resolved(xml, accepting: accepting) }
 
-        if runs.contains(where: { ($0.properties.rawChildren ?? $0.rawElements) != nil }) {
+        if runs.contains(where: { ($0.properties.rawChildren ?? $0.rawElements) != nil || $0.contentOrder != nil }) {
             runs = runs.map { run in
                 var run = run
                 run.resolveRawRevisions(accepting: accepting)

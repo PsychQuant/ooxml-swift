@@ -343,7 +343,8 @@ All notable changes to ooxml-swift will be documented in this file.
   - 改底線樣式時顏色照舊；拿掉底線時一起拿掉。指派 `fontSize` 仍然同時改兩者。
   - typed 欄位放不下的值（`wavyDouble` 等底線、`12pt` 這種寫法的字級）以原來的 XML 保留，直到那個欄位被指派。
   - **行為改變**：來源只有 `<w:sz>` 時，存檔不再補上 `<w:szCs>`。
-- **run 裡的子元素依來源順序寫回**（PsychQuant/che-word-mcp#297）— 以前一律寫成圖、文字、其他元素：`<w:lastRenderedPageBreak/>` 跑到文字後面，`a<w:br/>bc` 寫成 `abc<w:br/>`，同時有圖與文字的 run 掉了文字。只改了文字、而文字原本在同一處的 run 也維持順序。
+- **run 裡的子元素依來源順序寫回**（PsychQuant/che-word-mcp#297）— 以前一律寫成圖、文字、其他元素：`<w:lastRenderedPageBreak/>` 跑到文字後面，`a<w:br/>bc` 寫成 `abc<w:br/>`。只改了文字、而文字原本在同一處的 run 也維持順序。
+  - **行為改變**：同時有圖與文字的 run 兩者都寫出；以前只寫圖，文字不見。
   - 刪除或帶格式變更紀錄的 run 現在也保留 `w:rsid*`，文字只在需要時寫 `xml:space="preserve"`。
 - **檔案裡的格式變更紀錄（`<w:rPrChange>`、`<w:pPrChange>`）在編輯同一段後仍在**（PsychQuant/che-word-mcp#279、PsychQuant/che-word-mcp#284）— 以前讀得到修訂，卻沒有接回 run 與段落，那一段重寫時紀錄就消失。插入、刪除、搬移裡的 run，以及超連結、欄位、段落標記的格式變更也保留。
   - 這個函式庫自己產生的 `<w:pPrChange>` 不再寫入段落標記的格式（`CT_PPrBase` 不允許）。
@@ -374,6 +375,10 @@ All notable changes to ooxml-swift will be documented in this file.
   - **行為改變**：`FieldParser` 回傳的 `instrText` 也是純文字，`&lt;` 還原成 `<`。以前回傳 XML 裡的寫法，所以檔案裡的 IF 欄位比較符號讀不出來。
 - **合併儲存格的範圍不成立時擲出錯誤，不再讓程序中止** — `mergeCellsHorizontal`／`mergeCellsVertical` 的結尾等於開頭，或 `mergeCellsVertical` 的欄是負數時，以前會 trap。
   - **行為改變**：垂直合併的範圍裡有一列沒有那一欄時擲出 `invalidIndex`，表格不變；以前只標記其他列。
+- **編輯一段時，圖照來源寫回** — model 放不下的圖以前在那一段重寫時遺失：沒有 `wp:extent` 的圖、圖表與文字方塊整個不見，群組只剩第一張圖，單張圖失去裁切、效果、`docPr` 編號與文繞圖距離。現在 `drawing` 的值沒有被改過，就用讀到的 XML。
+  - 不能解析成一張圖的 `<w:drawing>`，以及同一個 run 的第二個 `<w:drawing>`，現在在 `Run.rawElements` 裡。
+  - 文字方塊裡的文字計入保留空白的序號，後面的 run 不再拿錯空白。
+  - **行為改變**：圖屬於群組或文字方塊時，`updateImage` 與 `setImageStyle` 拒絕，文件不變；以前整個群組換成那一張圖。單張圖改大小或樣式時仍由 model 重寫，裁切與效果照舊遺失。
 
 ## [3.22.0] - 2026-11-10
 

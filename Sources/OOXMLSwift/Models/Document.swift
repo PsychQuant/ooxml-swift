@@ -2200,6 +2200,9 @@ public struct WordDocument: Equatable {
             if case .paragraph(var para) = body.children[i] {
                 for j in 0..<para.runs.count {
                     if var drawing = para.runs[j].drawing, drawing.imageId == imageId {
+                        guard !para.runs[j].isDrawingPartOfMore else {
+                            throw WordError.invalidFormat("Image '\(imageId)' is part of a larger drawing; changing it would drop the rest of the drawing")
+                        }
                         if let w = widthPx {
                             drawing.width = try Drawing.validatedEMU(fromPixels: w)
                         }
@@ -2230,6 +2233,9 @@ public struct WordDocument: Equatable {
             if case .paragraph(var para) = body.children[i] {
                 for j in 0..<para.runs.count {
                     if var drawing = para.runs[j].drawing, drawing.imageId == imageId {
+                        guard !para.runs[j].isDrawingPartOfMore else {
+                            throw WordError.invalidFormat("Image '\(imageId)' is part of a larger drawing; changing it would drop the rest of the drawing")
+                        }
                         if let border = hasBorder {
                             drawing.hasBorder = border
                         }

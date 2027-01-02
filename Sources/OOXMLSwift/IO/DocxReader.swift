@@ -3139,8 +3139,13 @@ public struct DocxReader {
         run.text = texts.joined()
 
         // 解析圖片 (w:drawing)
+        // `Run` holds one drawing. Any other, and one without a picture that can
+        // be typed (a chart, a shape, a picture without a size), is kept as raw
+        // XML like the other children the model does not know.
+        var typedDrawing: XMLElement?
         if let drawingElement = element.elements(forName: "w:drawing").first {
             run.drawing = try parseDrawing(from: drawingElement, relationships: relationships)
+            if run.drawing != nil { typedDrawing = drawingElement }
             // 🆕 圖片語義標註（標為 unknown，等後續分類）
             run.semantic = SemanticAnnotation.unknownImage
         }
@@ -3210,12 +3215,16 @@ public struct DocxReader {
         // up by the literal `w:` name but skipped by local name, so they are
         // neither parsed nor kept. `drawing` is lost the same way in this
         // function.
-        let recognizedRunChildren: Set<String> = ["rPr", "t", "drawing", "oMath", "oMathPara"]
+        let recognizedRunChildren: Set<String> = ["rPr", "t", "oMath", "oMathPara"]
         var collectedRawElements: [RawElement] = []
         for child in element.children ?? [] {
             guard let childElement = child as? XMLElement,
                   let localName = childElement.localName,
                   !recognizedRunChildren.contains(localName) else {
+                continue
+            }
+            if childElement === typedDrawing {
+                Self.advanceWhitespaceCounter(forSkipped: childElement)
                 continue
             }
             collectedRawElements.append(
@@ -3249,7 +3258,7 @@ public struct DocxReader {
         let formattingCount = rPr == nil ? 0 : 1
         if element.childCount > textElements.count + formattingCount {
             run.contentOrder = contentOrder(
-                of: element, in: run, texts: texts, deletedTexts: deletedTexts,
+                of: element, in: run, texts: texts, deletedTexts: deletedTexts, drawing: typedDrawing,
                 isRaw: { !recognizedRunChildren.contains($0) })
         }
 
@@ -3261,12 +3270,12 @@ public struct DocxReader {
     @inline(never)
     private static func contentOrder(
         of element: XMLElement, in run: Run, texts: [String], deletedTexts: [String],
-        isRaw: (String) -> Bool
+        drawing: XMLElement?, isRaw: (String) -> Bool
     ) -> RunContentOrder? {
         var texts = texts[...]
         var deletedTexts = deletedTexts[...]
         var rawIndex = 0
-        var hasDrawing = false
+        let drawingXML = drawing?.xmlString(options: .nodeCompactEmptyElement)
         var items: [RunContentOrder.Item] = []
         for case let child as XMLElement in element.children ?? [] {
             guard let name = child.localName else { continue }
@@ -3277,6 +3286,8 @@ public struct DocxReader {
                 } else if !text.isEmpty {
                     items.append(.text(text))
                 }
+            } else if child === drawing {
+                items.append(isPicture(child) ? .drawing : .xml(name: name, drawingXML ?? ""))
             } else if isRaw(name) {
                 let deletedText = child.name == "w:delText" ? deletedTexts.popFirst() : nil
                 if let deletedText, deletedText != child.stringValue ?? "" {
@@ -3285,14 +3296,12 @@ public struct DocxReader {
                     items.append(.rawElement(rawIndex))
                 }
                 rawIndex += 1
-            } else if name == "drawing", run.drawing != nil, !hasDrawing, child.name == "w:drawing" {
-                items.append(isPicture(child) ? .drawing : .xml(name: name, child.xmlString))
-                hasDrawing = true
             } else if name != "rPr" {
                 items.append(.xml(name: name, child.xmlString))
             }
         }
-        return items == RunContentOrder.written(run) ? nil : RunContentOrder(items: items, run: run)
+        guard drawingXML != nil || items != RunContentOrder.written(run) else { return nil }
+        return RunContentOrder(items: items, run: run, drawingXML: drawingXML)
     }
 
     // MARK: - Drawing Parsing

@@ -26,13 +26,17 @@ final class RunContentOrder {
     }
 
     let items: [Item]
+    /// The source of the run's `drawing`, which says more than the typed value:
+    /// cropping, effects, text wrapping, the other pictures of a group.
+    private let drawingXML: String?
     private let text: String
     private let rawElements: [RawElement]?
     private let rawXML: String?
     private let drawing: Drawing?
 
-    init(items: [Item], run: Run) {
+    init(items: [Item], run: Run, drawingXML: String? = nil) {
         self.items = items
+        self.drawingXML = drawingXML
         text = run.text
         rawElements = run.rawElements
         rawXML = run.rawXML
@@ -42,6 +46,11 @@ final class RunContentOrder {
     func describes(_ run: Run) -> Bool {
         text == run.text && rawElements == run.rawElements
             && rawXML == run.rawXML && drawing == run.drawing
+    }
+
+    /// The source of `drawing`, as long as it is the one that was read.
+    func source(of drawing: Drawing?) -> String? {
+        drawing == self.drawing ? drawingXML : nil
     }
 
     /// The order of the children of `run`, or nil when it cannot be told any
@@ -69,6 +78,18 @@ final class RunContentOrder {
         if !run.text.isEmpty { items.append(.text(run.text)) }
         items += (run.rawElements ?? []).indices.map { .rawElement($0) }
         return items
+    }
+}
+
+extension Run {
+    /// `drawing` is the first picture of a group or a text box: written as such
+    /// it would stand for all of it.
+    var isDrawingPartOfMore: Bool {
+        guard drawing != nil else { return false }
+        return contentOrder?.items(for: self)?.contains { item in
+            if case .xml("drawing", _) = item { return true }
+            return false
+        } ?? false
     }
 }
 

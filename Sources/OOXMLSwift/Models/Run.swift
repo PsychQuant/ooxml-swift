@@ -696,7 +696,7 @@ extension Run {
             case .text(let text):
                 xml += textXML(text)
             case .drawing:
-                xml += drawing?.toXML() ?? ""
+                xml += contentOrder?.source(of: drawing) ?? drawing?.toXML() ?? ""
             case .rawElement(let index):
                 if let raw = rawElements, raw.indices.contains(index) { xml += raw[index].xml }
             case .deletedText(let text):
