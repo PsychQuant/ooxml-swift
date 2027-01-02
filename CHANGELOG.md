@@ -101,6 +101,7 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
+- **`updateAllFields` 也更新超連結、`w:fldSimple`、`mc:AlternateContent` 與行內內容控制項裡的 SEQ**（#26）— **行為改變**：這些容器裡的 SEQ 以前不計數也不改寫，現在依文件順序一起編號，所以同一份文件後面的編號可能比以前大。`mc:AlternateContent` 只算一次；兩個分支的欄位相同時都寫入同一個號碼。`w:fldSimple` 沒有結果文字時補上一個 run，有 `\h` 的除外。超連結裡不是 run 的內容留在原位。還沒有涵蓋：超連結或內容控制項裡面的 `w:fldSimple`。
 - **取代文字後，同一段有 `mc:AlternateContent` 的文件存得了檔** — 段落裡有 `mc:AlternateContent` 時，就算它的 fallback 沒有比對到任何文字，`replaceText` 也會把它記成改過，存檔時丟出 `RoundtripError.unserializedFallbackEdit`。現在只有真的改到 fallback 才會。
 - **跨 run 的文字取代保留後面 run 的格式**（#193）— **行為改變**：比對到的文字跨越多個 run、而取代文字的字數相同時，取代文字依原本的 run 邊界切開，每個字沿用原位置那個字的格式；以前全部併進第一個 run，後面 run 的字型等格式會遺失。字數不同時仍整段沿用比對起點那個 run 的格式，規則寫在 `TextReplacementEngine` 的說明裡。正規表示式以展開後的文字計算字數。超連結、`w:fldSimple`、頁首頁尾、註腳與行內內容控制項都適用。行內內容控制項裡被改動的 `w:t` 若開頭或結尾是空白，會補上 `xml:space="preserve"`，否則 Word 會丟掉那個空白。
 - **段落裡的內容控制項不再寫成 `w:p` 包 `w:p`**（#301）— 純文字與 `updateContentControl` 的新文字現在寫成 run；`replaceContentControlContent` 給段落 XML 時取出其中的 run，段落之間換行，段落格式不保留。body 層的控制項收到只有 run 的片段時，補上一個段落。以 `<m:oMath>`、`<mc:AlternateContent>` 開頭的內容原樣寫出，以前被當成純文字跳脫。`ContentControl.toXML()` 仍輸出 body 層的形式；它的純文字現在帶 `xml:space="preserve"`。`replaceContentControlContent` 收到只有註解的 XML 時，註解不會變成看得見的文字。段落在 `w:customXml` 或 `mc:AlternateContent` 裡時也一樣取出。

@@ -45,11 +45,12 @@ extension WordDocument {
     /// holds in each mode, how heading resets behave in containers) are written
     /// up in `references/updateAllFields-isolation.md` (#47).
     ///
-    /// **Paragraph-level containers (#26)**: only SEQ fields whose runs are
-    /// direct children of their paragraph are counted and rewritten. A SEQ
-    /// inside a hyperlink, a `fldSimple`, an AlternateContent fallback or an
-    /// inline content control is reported by `FieldParser.parse(paragraph:)`
-    /// (with its `location`) but is left as it is here.
+    /// **Paragraph-level containers (#26)**: a SEQ inside a hyperlink, a
+    /// `fldSimple`, an AlternateContent fallback or an inline content control
+    /// is counted in document order and rewritten like one whose runs are
+    /// direct children of the paragraph. An AlternateContent counts once; its
+    /// choices get the same numbers when they hold the same fields. Not
+    /// covered: a `fldSimple` inside a hyperlink or a content control.
     @discardableResult
     public mutating func updateAllFields(isolatePerContainer: Bool = false) -> [String: Int] {
         var counters: [String: Int] = [:]
@@ -343,13 +344,12 @@ extension WordDocument {
         guard !fields.isEmpty else { return false }
 
         var rewroteSomething = false
-        for field in fields {
-            // PsychQuant/ooxml-swift#26: `FieldParser` also reports fields
-            // inside hyperlinks, `fldSimple`, AlternateContent fallbacks and
-            // inline content controls. Their run indices are relative to the
-            // container, not to `para.runs`, so the rewrite below must not see
-            // them. They are neither counted nor rewritten here, as before.
-            guard field.location == .paragraphRun else { continue }
+        // Inline content controls and AlternateContent hold XML: their new
+        // results are collected here, keyed by the place of the field among
+        // those reported for the same container, and written at the end.
+        var controlResults: [Int: [Int: String]] = [:]
+        var alternateResults: [Int: [Int: String]] = [:]
+        for (position, field) in fields.enumerated() {
             guard case .sequence(let seq) = field.field else { continue }
             let id = seq.identifier
 
@@ -368,85 +368,183 @@ extension WordDocument {
             counters[id, default: 0] += 1
             let newValue = counters[id]!
 
-            // Rewrite cachedResult run.
-            //
-            // Two forms (PsychQuant/che-word-mcp#271):
-            //
-            // 1. Baked form (v2.0.0 convention): `cachedResultRunIdx` points to
-            //    the SAME run that holds all 5 `<w:fldChar>` elements in its
-            //    `rawXML`. Use the regex-based `rewriteCachedResult` to splice
-            //    the new value into the embedded `<w:t>...</w:t>` between
-            //    `separate` and `end`. See `isBakedFormCachedRun(_:)` for the
-            //    discriminator invariant pinned by tests (#33).
-            //
-            // 2. Canonical 5-run form (post-roundtrip / native Word):
-            //    `cachedResultRunIdx` points to a DEDICATED run whose only
-            //    content is the cached value. After DocxReader, that run has
-            //    `rawXML == nil` and the value lives in `Run.text` (`<w:t>`
-            //    is in `recognizedRunChildren` at DocxReader.swift:1985 so it
-            //    isn't captured as raw). For native-emitted XML constructed by
-            //    hand, it may have `rawXML == "<w:t>1</w:t>"`. Either way, we
-            //    update `Run.text` directly — no regex needed.
-            if let idx = field.cachedResultRunIdx, idx < para.runs.count {
-                let cachedRun = para.runs[idx]
-                let isBakedForm = isBakedFormCachedRun(cachedRun)
-
-                if isBakedForm {
-                    let oldXML = cachedRun.rawXML ?? ""
-                    let (newXML, didMatch) = rewriteCachedResult(oldXML, newValue: "\(newValue)", matchingInstrText: field.instrText)
-                    if newXML != oldXML {
-                        para.runs[idx].rawXML = newXML
-                        rewroteSomething = true
-                    } else if !didMatch {
-                        // v0.13.5+ (#54 sub-finding #5): regex schema drift detection.
-                        // FieldParser saw a SEQ with a cached-result run, but our
-                        // rewrite regex couldn't locate the cached <w:t>...</w:t>
-                        // block. The cached value may now be stale.
-                        FileHandle.standardError.write(
-                            Data("Warning: updateAllFields could not rewrite cached value for SEQ '\(id)' (instrText: '\(field.instrText)'). Cached value may be stale; potential XML schema drift. (#54)\n".utf8)
-                        )
-                    }
-                } else {
-                    // Canonical 5-run form: dedicated cached-value run.
-                    //
-                    // The cached run can take two shapes:
-                    //
-                    // (a) Post-DocxReader: `rawXML == nil`, value lives in
-                    //     `Run.text`. Updating `text` round-trips because
-                    //     `Run.toXML()` falls through to the typed-text path.
-                    //
-                    // (b) Hand-built / native-Word emit / upstream tools:
-                    //     `rawXML == "<w:rPr>...</w:rPr><w:t>1</w:t>"` (or
-                    //     just `<w:t>1</w:t>`). `Run.toXML()` short-circuits
-                    //     on non-nil rawXML (Run.swift:246-248) — mutating
-                    //     `Run.text` alone would silently no-op the rewrite.
-                    //
-                    // Strategy: splice the new value into the embedded `<w:t>`
-                    // when rawXML is non-nil, AND keep `Run.text` in sync so
-                    // both surfaces report the new value consistently. This
-                    // matches the v0.21.10 #104 follow-up gap surfaced by
-                    // 6-AI verify — see ooxml-swift#209 (closed) and the
-                    // verify report at che-word-mcp#271.
-                    let newText = "\(newValue)"
-                    var rewrote = false
-                    if let rawXML = cachedRun.rawXML {
-                        let (newXML, didMatch) = rewriteCanonicalCachedText(rawXML, newValue: newText)
-                        if didMatch && newXML != rawXML {
-                            para.runs[idx].rawXML = newXML
-                            rewrote = true
+            let newText = "\(newValue)"
+            switch field.location {
+            case .paragraphRun:
+                var runs = para.runs
+                if rewriteResult(of: field, sequence: id, in: &runs, to: newText) {
+                    para.runs = runs
+                    rewroteSomething = true
+                }
+            case .hyperlinkRun(let index):
+                var hyperlink = para.hyperlinks[index]
+                let typedRuns = hyperlink.children.filter { if case .run = $0 { return true } else { return false } }
+                let childrenFollowRuns = typedRuns == hyperlink.runs.map { HyperlinkChild.run($0) }
+                if rewriteResult(of: field, sequence: id, in: &hyperlink.runs, to: newText) {
+                    if childrenFollowRuns {
+                        // Keep `children` equal to `runs`, or the writer moves
+                        // everything that is not a run behind the runs.
+                        var next = hyperlink.runs.makeIterator()
+                        hyperlink.children = hyperlink.children.map { child in
+                            if case .run = child, let run = next.next() { return .run(run) }
+                            return child
                         }
                     }
-                    if cachedRun.text != newText {
-                        para.runs[idx].text = newText
-                        rewrote = true
-                    }
-                    if rewrote {
-                        rewroteSomething = true
-                    }
+                    para.hyperlinks[index] = hyperlink
+                    rewroteSomething = true
                 }
+            case .fieldSimple(let index):
+                if rewriteResult(ofFieldSimple: &para.fieldSimples[index], field: field, sequence: id, to: newText) {
+                    rewroteSomething = true
+                }
+            case .contentControl(let index):
+                let ordinal = fields[..<position].filter { $0.location == field.location }.count
+                controlResults[index, default: [:]][ordinal] = newText
+            case .alternateContentFallbackRun(let index):
+                let ordinal = fields[..<position].filter { $0.location == field.location }.count
+                alternateResults[index, default: [:]][ordinal] = newText
             }
         }
+
+        for (index, results) in controlResults {
+            var control = para.contentControls[index]
+            var ordinal = 0
+            let failed = FieldParser.setResults(results, in: &control, ordinal: &ordinal)
+            if !failed.isEmpty { warnStaleResult("a content control") }
+            if control != para.contentControls[index] {
+                para.contentControls[index] = control
+                rewroteSomething = true
+            }
+        }
+        for (index, results) in alternateResults {
+            let old = para.alternateContents[index]
+            let reported = fields.filter { $0.location == .alternateContentFallbackRun(alternateContentIndex: index) }
+            guard let rawXML = FieldParser.alternateContentXML(
+                old.rawXML, instructions: reported.map(\.instrText), settingResults: results
+            ) else {
+                // The raw XML is what gets written; runs that disagree with it
+                // would make the document impossible to save.
+                warnStaleResult("an AlternateContent")
+                continue
+            }
+            guard rawXML != old.rawXML else { continue }
+            var runs = old.fallbackRuns
+            for (ordinal, text) in results {
+                _ = rewriteResult(of: reported[ordinal], sequence: "", in: &runs, to: text)
+            }
+            para.alternateContents[index] = AlternateContent(
+                rawXML: rawXML, fallbackRuns: runs, position: old.position)
+            rewroteSomething = true
+        }
         return rewroteSomething
+    }
+
+    private func warnStaleResult(_ place: String) {
+        FileHandle.standardError.write(
+            Data("Warning: updateAllFields could not rewrite the cached value of a SEQ in \(place). It may be stale.\n".utf8))
+    }
+
+    /// Set the rendered result of a `fldSimple`: every run in it is the
+    /// result, so the number goes into the first text run and the others are
+    /// emptied. Without one, a run is added, unless the field hides its result.
+    private func rewriteResult(
+        ofFieldSimple fieldSimple: inout FieldSimple, field: ParsedField, sequence id: String, to newText: String
+    ) -> Bool {
+        guard let first = field.cachedResultRunIdx else {
+            if case .sequence(let sequence) = field.field, sequence.hideResult { return false }
+            fieldSimple.runs.append(Run(text: newText))
+            return true
+        }
+        var runs = fieldSimple.runs
+        var rewrote = rewriteResult(of: field, sequence: id, in: &runs, to: newText)
+        for index in runs.indices.dropFirst(first + 1) where !runs[index].text.isEmpty && runs[index].rawXML == nil {
+            runs[index].text = ""
+            rewrote = true
+        }
+        if rewrote { fieldSimple.runs = runs }
+        return rewrote
+    }
+
+    /// Set the cached result of a field whose runs are in `runs`, the array
+    /// its `location` names. Returns whether anything changed.
+    private func rewriteResult(
+        of field: ParsedField, sequence id: String, in runs: inout [Run], to newText: String
+    ) -> Bool {
+        // Rewrite cachedResult run.
+        //
+        // Two forms (PsychQuant/che-word-mcp#271):
+        //
+        // 1. Baked form (v2.0.0 convention): `cachedResultRunIdx` points to
+        //    the SAME run that holds all 5 `<w:fldChar>` elements in its
+        //    `rawXML`. Use the regex-based `rewriteCachedResult` to splice
+        //    the new value into the embedded `<w:t>...</w:t>` between
+        //    `separate` and `end`. See `isBakedFormCachedRun(_:)` for the
+        //    discriminator invariant pinned by tests (#33).
+        //
+        // 2. Canonical 5-run form (post-roundtrip / native Word):
+        //    `cachedResultRunIdx` points to a DEDICATED run whose only
+        //    content is the cached value. After DocxReader, that run has
+        //    `rawXML == nil` and the value lives in `Run.text` (`<w:t>`
+        //    is in `recognizedRunChildren` at DocxReader.swift:1985 so it
+        //    isn't captured as raw). For native-emitted XML constructed by
+        //    hand, it may have `rawXML == "<w:t>1</w:t>"`. Either way, we
+        //    update `Run.text` directly — no regex needed.
+        if let idx = field.cachedResultRunIdx, idx < runs.count {
+            let cachedRun = runs[idx]
+            let isBakedForm = isBakedFormCachedRun(cachedRun)
+
+            if isBakedForm {
+                let oldXML = cachedRun.rawXML ?? ""
+                let (newXML, didMatch) = rewriteCachedResult(oldXML, newValue: newText, matchingInstrText: field.instrText)
+                if newXML != oldXML {
+                    runs[idx].rawXML = newXML
+                    return true
+                } else if !didMatch {
+                    // v0.13.5+ (#54 sub-finding #5): regex schema drift detection.
+                    // FieldParser saw a SEQ with a cached-result run, but our
+                    // rewrite regex couldn't locate the cached <w:t>...</w:t>
+                    // block. The cached value may now be stale.
+                    FileHandle.standardError.write(
+                        Data("Warning: updateAllFields could not rewrite cached value for SEQ '\(id)' (instrText: '\(field.instrText)'). Cached value may be stale; potential XML schema drift. (#54)\n".utf8)
+                    )
+                }
+            } else {
+                // Canonical 5-run form: dedicated cached-value run.
+                //
+                // The cached run can take two shapes:
+                //
+                // (a) Post-DocxReader: `rawXML == nil`, value lives in
+                //     `Run.text`. Updating `text` round-trips because
+                //     `Run.toXML()` falls through to the typed-text path.
+                //
+                // (b) Hand-built / native-Word emit / upstream tools:
+                //     `rawXML == "<w:rPr>...</w:rPr><w:t>1</w:t>"` (or
+                //     just `<w:t>1</w:t>`). `Run.toXML()` short-circuits
+                //     on non-nil rawXML (Run.swift:246-248) — mutating
+                //     `Run.text` alone would silently no-op the rewrite.
+                //
+                // Strategy: splice the new value into the embedded `<w:t>`
+                // when rawXML is non-nil, AND keep `Run.text` in sync so
+                // both surfaces report the new value consistently. This
+                // matches the v0.21.10 #104 follow-up gap surfaced by
+                // 6-AI verify — see ooxml-swift#209 (closed) and the
+                // verify report at che-word-mcp#271.
+                var rewrote = false
+                if let rawXML = cachedRun.rawXML {
+                    let (newXML, didMatch) = rewriteCanonicalCachedText(rawXML, newValue: newText)
+                    if didMatch && newXML != rawXML {
+                        runs[idx].rawXML = newXML
+                        rewrote = true
+                    }
+                }
+                if cachedRun.text != newText {
+                    runs[idx].text = newText
+                    rewrote = true
+                }
+                return rewrote
+            }
+        }
+        return false
     }
 
     /// Returns true for the v2.0.0 baked SEQ emission form where the parsed

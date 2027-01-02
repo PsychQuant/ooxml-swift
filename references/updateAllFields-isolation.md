@@ -5,13 +5,13 @@
 public mutating func updateAllFields(isolatePerContainer: Bool = false) -> [String: Int]
 ```
 
-實作在 `Sources/OOXMLSwift/Models/WordDocument+UpdateAllFields.swift`。計數範圍與 `\s N` 重設的兩張對照表，測試見 `Tests/OOXMLSwiftTests/UpdateAllFieldsIsolationSemanticsTests.swift` 與 `UpdateAllFieldsCounterIsolationTests.swift`；表格裡的 SEQ 與標題見 `Issue94UpdateAllFieldsContainerCoverageTests.swift`。`Heading1` 不會被認成標題、包在超連結等元素裡的 SEQ 不更新，是讀程式碼得到的，沒有測試。
+實作在 `Sources/OOXMLSwift/Models/WordDocument+UpdateAllFields.swift`。計數範圍與 `\s N` 重設的兩張對照表，測試見 `Tests/OOXMLSwiftTests/UpdateAllFieldsIsolationSemanticsTests.swift` 與 `UpdateAllFieldsCounterIsolationTests.swift`；表格裡的 SEQ 與標題見 `Issue94UpdateAllFieldsContainerCoverageTests.swift`。超連結、`w:fldSimple`、`mc:AlternateContent` 與行內內容控制項裡的 SEQ 見 `Issue26UpdateFieldsInContainersTests.swift`（#26）。`Heading1` 不會被認成標題，是讀程式碼得到的，沒有測試。
 
 ## 它做什麼
 
 重算文件裡 SEQ 欄位的快取結果（相當於 Word 的 F9，但只處理 SEQ）。其他欄位（PAGE、REF、DATE、IF…）原樣保留。
 
-走訪順序固定：本文 → 每個頁首 → 每個頁尾 → 所有註腳 → 所有章節附註。表格儲存格、巢狀表格、區塊層內容控制項裡的段落都會走到。只處理段落自己的 run 裡的 SEQ 欄位；包在超連結、`w:fldSimple`、`mc:AlternateContent` 的 fallback、行內內容控制項裡的 SEQ 不會被更新（#26）。
+走訪順序固定：本文 → 每個頁首 → 每個頁尾 → 所有註腳 → 所有章節附註。表格儲存格、巢狀表格、區塊層內容控制項裡的段落都會走到。段落自己的 run 裡的 SEQ 欄位，以及包在超連結、`w:fldSimple`、`mc:AlternateContent` 的 fallback、行內內容控制項裡的，都依文件順序計數並更新（#26）；`mc:AlternateContent` 只算一次。
 
 ## 「容器」怎麼分
 

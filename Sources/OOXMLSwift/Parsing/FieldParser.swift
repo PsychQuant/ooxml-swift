@@ -318,49 +318,153 @@ public enum FieldParser {
         _ xml: String,
         location: ParsedFieldLocation
     ) -> [ParsedField] {
-        // Group 1: `begin` or `end` of a `<w:fldChar>`. Group 2: the text of
-        // one `<w:instrText>` element.
-        let tokenPattern = #"<w:fldChar\s[^>]*?fldCharType="(begin|end)"|"# + instrTextElementPattern
+        fieldsInXML(xml).map { field in
+            ParsedField(
+                startRunIdx: -1,
+                endRunIdx: -1,
+                cachedResultRunIdx: nil,
+                instrText: field.instrText,
+                field: dispatchParse(instrText: field.instrText),
+                location: location
+            )
+        }
+    }
+
+    /// One field of an XML string, see `parseFieldsInContentControlXML`.
+    private struct XMLField {
+        /// Where it is reported, in UTF-16 units.
+        var offset: Int
+        var instrText: String
+        /// The text of each `<w:t>` between its `separate` and its `end`, a
+        /// nested field's own left out.
+        var results: [NSRange] = []
+    }
+
+    private static func fieldsInXML(_ xml: String) -> [XMLField] {
+        // Group 1: the kind of a `<w:fldChar>`. Group 2: the text of one
+        // `<w:instrText>` element. Group 3: the text of one `<w:t>`.
+        let tokenPattern = #"<w:fldChar\s[^>]*?fldCharType="(begin|separate|end)"|"# + instrTextElementPattern
+            + #"|<w:t(?:\s[^>]*)?(?<!/)>([^<]*)</w:t>"#
         guard let regex = try? NSRegularExpression(pattern: tokenPattern, options: [.dotMatchesLineSeparators]) else {
             return []
         }
 
-        typealias Piece = (offset: Int, instrText: String)
-        var found: [Piece] = []
+        struct Span {
+            var offset: Int
+            var pieces: [XMLField] = []
+            var isSeparated = false
+            var results: [NSRange] = []
+        }
+        var found: [XMLField] = []
         // Fields begun and not yet ended, innermost last.
-        var open: [(offset: Int, pieces: [Piece])] = []
+        var open: [Span] = []
 
         for match in regex.matches(in: xml, options: [], range: NSRange(xml.startIndex..., in: xml)) {
             if let kindRange = Range(match.range(at: 1), in: xml) {
-                if xml[kindRange] == "begin" {
-                    open.append((match.range.location, []))
-                } else if let span = open.popLast(), !span.pieces.isEmpty {
-                    found.append((span.offset, span.pieces.map(\.instrText).joined()))
+                switch xml[kindRange] {
+                case "begin":
+                    open.append(Span(offset: match.range.location))
+                case "separate":
+                    if !open.isEmpty { open[open.count - 1].isSeparated = true }
+                default:
+                    if let span = open.popLast(), !span.pieces.isEmpty {
+                        found.append(XMLField(
+                            offset: span.offset,
+                            instrText: span.pieces.map(\.instrText).joined(),
+                            results: span.results))
+                    }
                 }
             } else if let textRange = Range(match.range(at: 2), in: xml) {
-                let piece: Piece = (match.range.location, String(xml[textRange]))
+                let piece = XMLField(offset: match.range.location, instrText: String(xml[textRange]))
                 if open.isEmpty {
                     found.append(piece)
                 } else {
                     open[open.count - 1].pieces.append(piece)
                 }
+            } else if let span = open.last, span.isSeparated {
+                open[open.count - 1].results.append(match.range(at: 3))
             }
         }
         // A `begin` with no `end` here is not a span: one result per piece.
         for span in open {
             found.append(contentsOf: span.pieces)
         }
+        return found.sorted { $0.offset < $1.offset }
+    }
 
-        return found.sorted { $0.offset < $1.offset }.map { piece in
-            ParsedField(
-                startRunIdx: -1,
-                endRunIdx: -1,
-                cachedResultRunIdx: nil,
-                instrText: piece.instrText,
-                field: dispatchParse(instrText: piece.instrText),
-                location: location
-            )
+    // MARK: Writing results (for `WordDocument.updateAllFields`, #26)
+
+    /// `xml` with new results for the fields that `results` names by their
+    /// place in the order the parser reports them. A result split over several
+    /// `<w:t>` goes into the first one. `nil` when one of them has no result
+    /// text to replace.
+    private static func xml(_ xml: String, settingResults results: [Int: String]) -> String? {
+        let fields = fieldsInXML(xml)
+        var edits: [(range: NSRange, text: String)] = []
+        for (ordinal, text) in results {
+            guard fields.indices.contains(ordinal), !fields[ordinal].results.isEmpty else { return nil }
+            for (index, range) in fields[ordinal].results.enumerated() {
+                edits.append((range, index == 0 ? text.xmlEscaped(.text) : ""))
+            }
         }
+        var rewritten = xml
+        for edit in edits.sorted(by: { $0.range.location > $1.range.location }) {
+            guard let range = Range(edit.range, in: rewritten) else { return nil }
+            rewritten.replaceSubrange(range, with: edit.text)
+        }
+        return rewritten
+    }
+
+    /// Set results in an inline content control and the controls nested in
+    /// it. `results` is keyed by the place of a field among those reported
+    /// for the control; `ordinal` counts them along, in the same order as
+    /// `parseContentControl`. Returns the keys that could not be written.
+    static func setResults(
+        _ results: [Int: String], in control: inout ContentControl, ordinal: inout Int
+    ) -> [Int] {
+        var failed: [Int] = []
+        if control.content.contains("instrText") {
+            let first = ordinal
+            ordinal += fieldsInXML(control.content).count
+            for key in results.keys.sorted() where (first..<ordinal).contains(key) {
+                guard let text = results[key],
+                      let rewritten = xml(control.content, settingResults: [key - first: text]) else {
+                    failed.append(key)
+                    continue
+                }
+                guard rewritten != control.content else { continue }
+                // Nested controls stay where they stand in the content.
+                let order = control.contentOrder.flatMap { $0.describes(control) ? $0 : nil }
+                control.content = rewritten
+                control.contentOrder = order?.following(rewritten)
+            }
+        }
+        for index in control.children.indices {
+            failed += setResults(results, in: &control.children[index], ordinal: &ordinal)
+        }
+        return failed
+    }
+
+    /// The raw XML of an `mc:AlternateContent` with new results in its
+    /// fallback, and in its choices where those hold the same fields: the
+    /// choice is what Word shows. `instructions` are those reported for the
+    /// typed fallback runs. `nil` when the raw fallback does not match them.
+    static func alternateContentXML(
+        _ rawXML: String, instructions: [String], settingResults results: [Int: String]
+    ) -> String? {
+        guard let fallback = rawXML.range(of: "<mc:Fallback") else { return nil }
+        let before = String(rawXML[..<fallback.lowerBound])
+        let inside = String(rawXML[fallback.lowerBound...])
+        guard fieldsInXML(inside).map(\.instrText) == instructions,
+              let newInside = xml(inside, settingResults: results) else { return nil }
+        // Each choice by itself; what stands outside them holds no fields.
+        var newBefore = ""
+        for (index, part) in before.components(separatedBy: "<mc:Choice").enumerated() {
+            let sameFields = fieldsInXML(part).map(\.instrText) == instructions
+            newBefore += (index == 0 ? "" : "<mc:Choice")
+                + (sameFields ? xml(part, settingResults: results) ?? part : part)
+        }
+        return newBefore + newInside
     }
 
     /// Phase-2 walker: detect SEQ fields emitted as 5 separate `<w:r>` runs

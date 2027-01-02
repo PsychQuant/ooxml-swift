@@ -551,11 +551,41 @@ final class Issue26FieldParserNestedContainersTests: XCTestCase {
         XCTAssertEqual(paragraphs.count, 3)
         XCTAssertEqual(paragraphs[0].runs.map(\.text), letters)
         XCTAssertEqual(paragraphs[1].runs.map(\.text), letters)
-        // updateAllFields renumbers direct-run SEQ fields only (as before
-        // #26); the two nested ones are neither counted nor rewritten.
-        XCTAssertEqual(counters, ["Figure": 1])
-        XCTAssertEqual(paragraphs[2].runs.map(\.text).joined(), "Figure 1")
-        XCTAssertEqual(paragraphs[0].hyperlinks[0].runs.map(\.text).joined(), "7")
-        XCTAssertEqual(paragraphs[1].fieldSimples[0].runs.map(\.text).joined(), "8")
+        // The nested fields are numbered in their own containers.
+        XCTAssertEqual(counters, ["Figure": 3])
+        XCTAssertEqual(paragraphs[0].hyperlinks[0].runs.map(\.text).joined(), "1")
+        XCTAssertEqual(paragraphs[1].fieldSimples[0].runs.map(\.text).joined(), "2")
+        XCTAssertEqual(paragraphs[2].runs.map(\.text).joined(), "Figure 3")
+    }
+
+    /// The new numbers reach the file, and nothing else in it changes.
+    func testUpdatedNumbersInContainersAreWritten() throws {
+        func body(_ numbers: [Int]) -> [String] {
+            func field(_ index: Int) -> String {
+                fieldRuns(" SEQ Figure ", cached: String(numbers[index]))
+            }
+            let alternate = "<mc:AlternateContent><mc:Choice Requires=\"wps\">\(field(2))</mc:Choice>"
+                + "<mc:Fallback>\(field(2))</mc:Fallback></mc:AlternateContent>"
+            return [
+                textRun("a") + hyperlink(field(0)) + textRun("b") + inlineSDT(textRun("c") + field(1)),
+                textRun("d") + alternate
+                    + "<w:fldSimple w:instr=\" SEQ Figure \"><w:r><w:t>\(numbers[3])</w:t></w:r></w:fldSimple>",
+            ]
+        }
+        func written(_ doc: WordDocument) throws -> [String] {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("i26-\(UUID().uuidString).docx")
+            cleanup.append(url)
+            try DocxWriter.write(doc, to: url)
+            return try DocxReader.read(from: url).body.children.compactMap { child -> String? in
+                if case .paragraph(let paragraph) = child { return paragraph.toXML() }
+                return nil
+            }
+        }
+        var doc = try DocxReader.read(from: makeDocx(paragraphs: body([9, 9, 9, 9])))
+        XCTAssertEqual(doc.updateAllFields(), ["Figure": 4])
+        let expected = try DocxReader.read(from: makeDocx(paragraphs: body([1, 2, 3, 4])))
+        XCTAssertEqual(try written(doc), try written(expected))
+        XCTAssertNotEqual(
+            try written(doc), try written(DocxReader.read(from: makeDocx(paragraphs: body([9, 9, 9, 9])))))
     }
 }
