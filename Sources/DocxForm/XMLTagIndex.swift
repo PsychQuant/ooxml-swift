@@ -35,11 +35,15 @@ public enum XMLScanError: Error, Equatable, CustomStringConvertible {
     case tooDeep(limit: Int, at: Int)
     /// More tags than `XMLTagIndex.maxTags` (macdoc#252).
     case tooManyTags(limit: Int)
+    /// An attribute without a quoted value. XML has none, and the ones after
+    /// it could not be told apart (#253).
+    case malformedAttribute(at: Int)
 
     public var description: String {
         switch self {
         case .tooDeep(let limit, let at): return "位元組 \(at) 的元素超過 \(limit) 層巢狀，拒絕處理"
         case .tooManyTags(let limit): return "XML 標籤超過 \(limit) 個，拒絕處理"
+        case .malformedAttribute(let at): return "位元組 \(at) 的屬性沒有加引號的值"
         case .doctypeNotAllowed(let at): return "位元組 \(at) 有 DOCTYPE 宣告（OPC 封裝的 part 不允許 DTD）"
         case .unterminated(let at): return "XML 標籤在位元組 \(at) 沒有結束"
         case .unexpectedClose(let name, let at): return "位元組 \(at) 的 </\(name)> 沒有對應的開始標籤"
@@ -134,6 +138,9 @@ public struct XMLTagIndex {
             let selfClosing = !isClose && j > attrStart && b[j - 1] == slash
             let attrEnd = selfClosing ? j - 1 : j
             let end = j + 1
+            if !isClose, let at = malformedAttribute(in: attrStart..<attrEnd, of: b) {
+                throw XMLScanError.malformedAttribute(at: at)
+            }
             let index = tags.count
             if index >= maxTags { throw XMLScanError.tooManyTags(limit: maxTags) }
             // An element's depth counts itself and every open ancestor.
@@ -307,6 +314,27 @@ public struct XMLTagIndex {
             k += 1
         }
         return nil
+    }
+
+    /// Where the first attribute without `="…"` or `='…'` starts.
+    private static func malformedAttribute(in range: Range<Int>, of b: [UInt8]) -> Int? {
+        var k = range.lowerBound
+        let end = range.upperBound
+        while true {
+            while k < end, isSpace(b[k]) { k += 1 }
+            guard k < end else { return nil }
+            let start = k
+            while k < end, b[k] != UInt8(ascii: "="), !isSpace(b[k]) { k += 1 }
+            while k < end, isSpace(b[k]) { k += 1 }
+            guard k < end, b[k] == UInt8(ascii: "=") else { return start }
+            k += 1
+            while k < end, isSpace(b[k]) { k += 1 }
+            guard k < end, b[k] == dquote || b[k] == squote else { return start }
+            let quote = b[k]
+            k += 1
+            while k < end, b[k] != quote { k += 1 }
+            k += 1
+        }
     }
 
     private static func isSpace(_ c: UInt8) -> Bool {
