@@ -61,13 +61,10 @@ public struct DocxReader {
     ///   `Revision` + `previousProperties`; raw-capturing it too would
     ///   duplicate it in the writer's output (once from that revision path,
     ///   once verbatim from `rawChildren`).
-    /// - `sectPr` (mid-body section break) is not parsed by this reader at
-    ///   all today — a pre-existing, separately-tracked gap. `Paragraph`
-    ///   emits its own `<w:sectPr>` (from `sectionBreak`) after
-    ///   `ParagraphProperties.toXML()`, so a raw-captured copy would risk two
-    ///   `<w:sectPr>` in one `<w:pPr>`; a structurally significant section
-    ///   break also deserves a typed model rather than a raw blob. Left
-    ///   dropped; unchanged from pre-#168 behavior.
+    /// - `sectPr` (mid-body section break) is read into `sectionBreak` and
+    ///   `sourceSection` (#228), and `Paragraph` emits it after
+    ///   `ParagraphProperties.toXML()`; a raw-captured copy would put two
+    ///   `<w:sectPr>` in one `<w:pPr>`.
     /// - `pBdr` (border) and `shd` (shading) — v3.13.0+ (#176): typed-
     ///   extracted into `ParagraphProperties.border` / `.shading` (plus the
     ///   verbatim source element in `sourceBorder` / `sourceShading`, emitted
@@ -2522,6 +2519,15 @@ public struct DocxReader {
                 xml: shd.xmlString(options: .nodeCompactEmptyElement), projection: projection)
         }
 
+        // PsychQuant/ooxml-swift#228: a section that ends at this paragraph.
+        // It used to be skipped, so editing the paragraph dropped the break
+        // and merged the section into the next one.
+        if let sectPr = element.elements(forName: "w:sectPr").first {
+            let section = parseSectionProperties(sectPr)
+            props.sectionBreak = section.sectionBreakType ?? .nextPage
+            props.sourceSection = SourceSectionBox(section)
+        }
+
         // v0.20.2+ (#217 sub-stack D): paragraph-mark <w:rPr> direct child of
         // <w:pPr> per ECMA-376 §17.3.1.27 CT_PPrBase. Schema is identical to
         // run-level CT_RPr — reuse `parseRunProperties` verbatim so all
@@ -4616,8 +4622,9 @@ public struct DocxReader {
     /// not a missing attribute but a whole section block swapped for another
     /// document's.
     ///
-    /// Coverage is deliberately the set `SectionProperties.toXML()` can emit,
-    /// so read and write are symmetric. Both attributes this note used to
+    /// The typed fields cover the set `SectionProperties.toXML()` can emit, so
+    /// read and write are symmetric; the source children are kept next to them
+    /// (`SectionSource`, #307). Both attributes this note used to
     /// list as unexpressible — `<w:docGrid w:type>` and a non-720
     /// `<w:cols w:space>` — are now modelled and round-trip.
     /// PsychQuant/ooxml-swift#191: `ST_OnOff` string-attribute parser (as
@@ -4761,7 +4768,7 @@ public struct DocxReader {
         if let ln = element.elements(forName: "w:lnNumType").first,
            let countBy = intAttr(ln, "w:countBy") {
             let restart = ln.attribute(forName: "w:restart")?.stringValue
-                .flatMap(LineNumberRestart.init(rawValue:)) ?? .continuous
+                .flatMap(LineNumberRestart.init(rawValue:)) ?? .newPage  // the schema default
             props.lineNumbers = LineNumbers(
                 countBy: countBy, start: intAttr(ln, "w:start"), restart: restart)
         }
@@ -4773,7 +4780,7 @@ public struct DocxReader {
         }
 
         // Distinct title page.
-        props.titlePageDistinct = !element.elements(forName: "w:titlePg").isEmpty
+        props.titlePageDistinct = element.elements(forName: "w:titlePg").first.map(parseOnOff) ?? false
 
         // Document grid.
         if let grid = element.elements(forName: "w:docGrid").first,
@@ -4783,6 +4790,25 @@ public struct DocxReader {
                 charSpace: intAttr(grid, "w:charSpace"),
                 type: grid.attribute(forName: "w:type")?.stringValue)
         }
+
+        // PsychQuant/ooxml-swift#307: keep every child as it was, so a later
+        // change to one setting does not drop what the fields above cannot
+        // hold (`footnotePr`, `paperSrc`, `textDirection`, `pgSz w:code`, …).
+        var children: [SectionChild] = []
+        for case let child as XMLElement in element.children ?? [] {
+            guard let qualifiedName = child.name else { continue }
+            let name = qualifiedName.hasPrefix("w:") ? String(qualifiedName.dropFirst(2)) : qualifiedName
+            var referenceType: String?
+            if name == "headerReference" || name == "footerReference" {
+                // Any other value is read as the default reference above.
+                let type = child.attribute(forName: "w:type")?.stringValue
+                referenceType = type == "first" || type == "even" ? type : "default"
+            }
+            children.append(SectionChild(
+                name: name, referenceType: referenceType,
+                xml: child.xmlString(options: .nodeCompactEmptyElement)))
+        }
+        props.source = SectionSource(children: children, typedAtRead: props.typedChildren())
 
         return props
     }

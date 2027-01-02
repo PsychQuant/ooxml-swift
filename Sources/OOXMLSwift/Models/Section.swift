@@ -84,6 +84,10 @@ public struct SectionProperties {
     /// in a fixed canonical order, not dictionary iteration order.
     public var rsidAttributes: [String: String] = [:]
 
+    /// PsychQuant/ooxml-swift#307: what this section was read from; nil for a
+    /// section built by the caller. See `toXML()`.
+    internal var source: SectionSource?
+
     public init(pageSize: PageSize = .letter,
          pageMargins: PageMargins = .normal,
          orientation: PageOrientation = .portrait,
@@ -192,6 +196,7 @@ extension SectionProperties: Equatable {
             && lhs.columnSeparator == rhs.columnSeparator
             && lhs.individualColumnWidths == rhs.individualColumnWidths
             && lhs.pageBorders == rhs.pageBorders
+            && (lhs.source?.unmodelled ?? []) == (rhs.source?.unmodelled ?? [])
     }
 }
 
@@ -469,6 +474,88 @@ public struct PageBorders: Equatable {
     }
 }
 
+// MARK: - Source Children
+
+/// One child element of `<w:sectPr>` as text.
+internal struct SectionChild: Equatable {
+    /// Local name of a `w:` child; the qualified name of any other child.
+    let name: String
+    /// `w:type` of a header or footer reference. Up to three of each can occur
+    /// and each is its own setting.
+    var referenceType: String? = nil
+    let xml: String
+
+    /// True when both stand for the same setting of a section.
+    func isSameSetting(as other: SectionChild) -> Bool {
+        name == other.name && referenceType == other.referenceType
+    }
+
+    /// `EG_SectPrContents` and `CT_SectPr` positions. Header and footer
+    /// references share one: the schema allows them in any order, and Word
+    /// does mix them.
+    static let schemaPosition: [String: Int] = [
+        "headerReference": 1, "footerReference": 1, "footnotePr": 2, "endnotePr": 3,
+        "type": 4, "pgSz": 5, "pgMar": 6, "paperSrc": 7, "pgBorders": 8,
+        "lnNumType": 9, "pgNumType": 10, "cols": 11, "formProt": 12, "vAlign": 13,
+        "noEndnote": 14, "titlePg": 15, "textDirection": 16, "bidi": 17,
+        "rtlGutter": 18, "docGrid": 19, "printerSettings": 20, "sectPrChange": 21,
+    ]
+
+    /// Children that `SectionProperties` has typed fields for.
+    static let modelledNames: Set<String> = [
+        "headerReference", "footerReference", "type", "pgSz", "pgMar", "pgBorders",
+        "lnNumType", "pgNumType", "cols", "vAlign", "titlePg", "docGrid",
+    ]
+}
+
+/// PsychQuant/ooxml-swift#307: the children of the `<w:sectPr>` a
+/// `SectionProperties` was read from, and what the typed fields would have
+/// written for it at that moment. Comparing the latter with what they write
+/// now tells which settings have changed; only those are written from the
+/// typed fields.
+internal struct SectionSource: Equatable {
+    let children: [SectionChild]
+    let typedAtRead: [SectionChild]
+
+    /// The children no typed field holds.
+    var unmodelled: [SectionChild] {
+        children.filter { !SectionChild.modelledNames.contains($0.name) }
+    }
+
+    /// The XML of every child in schema order: the source child where the
+    /// setting is unchanged (nothing where the source had none), the typed
+    /// child where it changed. A child outside the schema stays after the
+    /// child it followed.
+    func merged(with typed: [SectionChild]) -> [String] {
+        func setting(_ child: SectionChild, in list: [SectionChild]) -> SectionChild? {
+            list.first { $0.isSameSetting(as: child) }
+        }
+        var placed: [(position: Int, xml: String)] = []
+        var written: [SectionChild] = []
+        var position = 0
+        for child in children {
+            position = SectionChild.schemaPosition[child.name] ?? position
+            let before = setting(child, in: typedAtRead)
+            let now = setting(child, in: typed)
+            if before == now {
+                placed.append((position, child.xml))
+            } else if let now, setting(now, in: written) == nil {
+                placed.append((position, now.xml))
+                written.append(now)
+            }
+        }
+        for now in typed where setting(now, in: children) == nil && setting(now, in: typedAtRead) != now {
+            placed.append((SectionChild.schemaPosition[now.name] ?? 0, now.xml))
+        }
+        let ordered = placed.enumerated().sorted { lhs, rhs in
+            lhs.element.position == rhs.element.position
+                ? lhs.offset < rhs.offset
+                : lhs.element.position < rhs.element.position
+        }
+        return ordered.map { $0.element.xml }
+    }
+}
+
 // MARK: - Section Break
 
 /// 分節符類型
@@ -523,38 +610,41 @@ extension SectionProperties {
     }
 
     /// 轉換為 XML（完整的 sectPr）
+    ///
+    /// A section that was read from a document writes back the source child
+    /// for everything that has not changed since (PsychQuant/ooxml-swift#307),
+    /// so a child or attribute the typed fields cannot hold is kept. Children
+    /// come out in `EG_SectPrContents` order (PsychQuant/ooxml-swift#200).
     func toXML() -> String {
-        var xml = "<w:sectPr\(rsidAttributesXML())>"
+        let typed = typedChildren()
+        let children = source?.merged(with: typed) ?? typed.map(\.xml)
+        return "<w:sectPr\(rsidAttributesXML())>" + children.joined() + "</w:sectPr>"
+    }
+
+    /// The children the typed fields describe, in schema order.
+    internal func typedChildren() -> [SectionChild] {
+        var children: [SectionChild] = []
+        func add(_ name: String, _ xml: String, type: String? = nil) {
+            children.append(SectionChild(name: name, referenceType: type, xml: xml))
+        }
+        func addReference(_ name: String, _ type: String, _ id: String?) {
+            guard let id else { return }
+            add(name, "<w:\(name) w:type=\"\(type)\" r:id=\"\(escapeXMLAttribute(id))\"/>", type: type)
+        }
 
         // v0.16.0+ (#44 §4): per-type header refs first, then default if no per-type set
         // v0.19.5+ (#56 R5 P0 #3): rId values are caller-controllable via
         // `set_section_header_footer_references`, route through escape.
-        if let h = headerReferences.defaultRef {
-            xml += "<w:headerReference w:type=\"default\" r:id=\"\(escapeXMLAttribute(h))\"/>"
-        } else if let h = headerReference {
-            xml += "<w:headerReference w:type=\"default\" r:id=\"\(escapeXMLAttribute(h))\"/>"
-        }
-        if let h = headerReferences.firstRef {
-            xml += "<w:headerReference w:type=\"first\" r:id=\"\(escapeXMLAttribute(h))\"/>"
-        }
-        if let h = headerReferences.evenRef {
-            xml += "<w:headerReference w:type=\"even\" r:id=\"\(escapeXMLAttribute(h))\"/>"
-        }
-        if let f = footerReferences.defaultRef {
-            xml += "<w:footerReference w:type=\"default\" r:id=\"\(escapeXMLAttribute(f))\"/>"
-        } else if let f = footerReference {
-            xml += "<w:footerReference w:type=\"default\" r:id=\"\(escapeXMLAttribute(f))\"/>"
-        }
-        if let f = footerReferences.firstRef {
-            xml += "<w:footerReference w:type=\"first\" r:id=\"\(escapeXMLAttribute(f))\"/>"
-        }
-        if let f = footerReferences.evenRef {
-            xml += "<w:footerReference w:type=\"even\" r:id=\"\(escapeXMLAttribute(f))\"/>"
-        }
+        addReference("headerReference", "default", headerReferences.defaultRef ?? headerReference)
+        addReference("headerReference", "first", headerReferences.firstRef)
+        addReference("headerReference", "even", headerReferences.evenRef)
+        addReference("footerReference", "default", footerReferences.defaultRef ?? footerReference)
+        addReference("footerReference", "first", footerReferences.firstRef)
+        addReference("footerReference", "even", footerReferences.evenRef)
 
         // v0.16.0+ (#44 §4): section break type, page number format, line numbers, vAlign, titlePg
         if let breakType = sectionBreakType {
-            xml += "<w:type w:val=\"\(breakType.rawValue)\"/>"
+            add("type", "<w:type w:val=\"\(breakType.rawValue)\"/>")
         }
 
         // 頁面大小
@@ -562,14 +652,14 @@ extension SectionProperties {
         if orientation == .landscape {
             pgSzAttrs += " w:orient=\"landscape\""
         }
-        xml += "<w:pgSz \(pgSzAttrs)/>"
+        add("pgSz", "<w:pgSz \(pgSzAttrs)/>")
 
         // 頁邊距
-        xml += "<w:pgMar w:top=\"\(pageMargins.top)\" w:right=\"\(pageMargins.right)\" w:bottom=\"\(pageMargins.bottom)\" w:left=\"\(pageMargins.left)\" w:header=\"\(pageMargins.header)\" w:footer=\"\(pageMargins.footer)\" w:gutter=\"\(pageMargins.gutter)\"/>"
+        add("pgMar", "<w:pgMar w:top=\"\(pageMargins.top)\" w:right=\"\(pageMargins.right)\" w:bottom=\"\(pageMargins.bottom)\" w:left=\"\(pageMargins.left)\" w:header=\"\(pageMargins.header)\" w:footer=\"\(pageMargins.footer)\" w:gutter=\"\(pageMargins.gutter)\"/>")
 
         // PsychQuant/ooxml-swift#191: page border. Schema position is right
         // after `pgMar` (there is no `paperSrc` field modeled between them)
-        // and before `pgNumType` — `EG_SectPrContents`' sequence is …, pgSz,
+        // and before `lnNumType` — `EG_SectPrContents`' sequence is …, pgSz,
         // pgMar, paperSrc, pgBorders, lnNumType, pgNumType, cols, ….
         if let pb = pageBorders {
             var pgBordersAttrs: [String] = []
@@ -577,23 +667,31 @@ extension SectionProperties {
             if let display = pb.display { pgBordersAttrs.append("w:display=\"\(escapeXMLAttribute(display))\"") }
             if let offsetFrom = pb.offsetFrom { pgBordersAttrs.append("w:offsetFrom=\"\(escapeXMLAttribute(offsetFrom))\"") }
             let attrsXML = pgBordersAttrs.isEmpty ? "" : " " + pgBordersAttrs.joined(separator: " ")
-            xml += "<w:pgBorders\(attrsXML)>"
+            var xml = "<w:pgBorders\(attrsXML)>"
             // CT_PageBorders sequence: top, left, bottom, right.
             if let top = pb.top { xml += top.toXML(name: "top") }
             if let left = pb.left { xml += left.toXML(name: "left") }
             if let bottom = pb.bottom { xml += bottom.toXML(name: "bottom") }
             if let right = pb.right { xml += right.toXML(name: "right") }
             xml += "</w:pgBorders>"
+            add("pgBorders", xml)
         }
 
-        // v0.16.0+ (#44 §4): pgNumType — both start and fmt go on one element
-        if let fmt = pageNumberFormat {
-            var pgNumAttrs = ""
-            if let start = pageNumberStartValue {
-                pgNumAttrs += "w:start=\"\(start)\" "
-            }
-            pgNumAttrs += "w:fmt=\"\(fmt.rawValue)\""
-            xml += "<w:pgNumType \(pgNumAttrs)/>"
+        // v0.16.0+ (#44 §4): line numbering
+        if let ln = lineNumbers {
+            var attrs = "w:countBy=\"\(ln.countBy)\""
+            if let s = ln.start { attrs += " w:start=\"\(s)\"" }
+            attrs += " w:restart=\"\(ln.restart.rawValue)\""
+            add("lnNumType", "<w:lnNumType \(attrs)/>")
+        }
+
+        // v0.16.0+ (#44 §4): pgNumType — both start and fmt go on one element.
+        // #307: a section can set the start page alone.
+        var pgNumAttrs: [String] = []
+        if let start = pageNumberStartValue { pgNumAttrs.append("w:start=\"\(start)\"") }
+        if let fmt = pageNumberFormat { pgNumAttrs.append("w:fmt=\"\(fmt.rawValue)\"") }
+        if !pgNumAttrs.isEmpty {
+            add("pgNumType", "<w:pgNumType \(pgNumAttrs.joined(separator: " "))/>")
         }
 
         // 欄設定 — attribute order w:num before w:space matches the reducer's
@@ -608,33 +706,26 @@ extension SectionProperties {
         if !columnsEqualWidth { colsAttrs += " w:equalWidth=\"0\"" }
         if columnSeparator { colsAttrs += " w:sep=\"1\"" }
         if individualColumnWidths.isEmpty {
-            xml += "<w:cols \(colsAttrs)/>"
+            add("cols", "<w:cols \(colsAttrs)/>")
         } else {
-            xml += "<w:cols \(colsAttrs)>"
+            var xml = "<w:cols \(colsAttrs)>"
             for col in individualColumnWidths {
                 var colAttrs = "w:w=\"\(col.width)\""
                 if let spacing = col.spacing { colAttrs += " w:space=\"\(spacing)\"" }
                 xml += "<w:col \(colAttrs)/>"
             }
             xml += "</w:cols>"
-        }
-
-        // v0.16.0+ (#44 §4): line numbering
-        if let ln = lineNumbers {
-            var attrs = "w:countBy=\"\(ln.countBy)\""
-            if let s = ln.start { attrs += " w:start=\"\(s)\"" }
-            attrs += " w:restart=\"\(ln.restart.rawValue)\""
-            xml += "<w:lnNumType \(attrs)/>"
+            add("cols", xml)
         }
 
         // v0.16.0+ (#44 §4): vertical alignment
         if let vAlign = verticalAlignment {
-            xml += "<w:vAlign w:val=\"\(vAlign.rawValue)\"/>"
+            add("vAlign", "<w:vAlign w:val=\"\(vAlign.rawValue)\"/>")
         }
 
         // v0.16.0+ (#44 §4): titlePg
         if titlePageDistinct {
-            xml += "<w:titlePg/>"
+            add("titlePg", "<w:titlePg/>")
         }
 
         // 文件格線
@@ -645,13 +736,12 @@ extension SectionProperties {
             if let charSpace = grid.charSpace {
                 gridAttrs += " w:charSpace=\"\(charSpace)\""
             }
-            xml += "<w:docGrid \(gridAttrs)/>"
+            add("docGrid", "<w:docGrid \(gridAttrs)/>")
         } else {
-            xml += "<w:docGrid w:linePitch=\"360\"/>"
+            add("docGrid", "<w:docGrid w:linePitch=\"360\"/>")
         }
 
-        xml += "</w:sectPr>"
-        return xml
+        return children
     }
 
     /// 轉換為分節符 XML（放在段落內）

@@ -102,6 +102,18 @@ All notable changes to ooxml-swift will be documented in this file.
 - **同一種 relationship 宣告兩次時，第二個不再無聲消失**（#201）— settings、numbering、註解、註腳、尾註的第二個關係原樣保留。styles 與 fontTable 指到兩個不同的 part 時，以既有的 `DocumentFormattingProfileError.duplicateRelationship` 拒絕寫出（PsychQuant/macdoc#196 的規則），以前第二個先被丟掉，這個檢查看不到。
 - **執行腳本時，檔案系統的錯誤改用 `ScriptPipelineError`**（#108）— 輸出資料夾不存在、沒有寫入權限、檔名太長、寫出失敗，以及腳本、範本或比對用的檔案讀不出來，以前丟出 Foundation 的原始錯誤，還指著呼叫端沒聽過的暫存檔。現在新增五個 case：`outputDirectoryMissing`、`outputDirectoryNotWritable`、`outputNameTooLong`、`outputWriteFailed`、`inputUnreadable`，訊息只寫呼叫端給的路徑。對 `ScriptPipelineError` 寫窮舉 `switch` 的呼叫端要補上。
   - 暫存檔名不再包含輸出檔名，所以檔案系統接受的檔名都能用，以前要再短 52 個字元。
+- **改一項版面設定時，`<w:sectPr>` 的其他設定原樣保留**（#307）— 以前 `addHeader`、改邊界或欄數會把整段 `sectPr` 依 typed 欄位重寫，直排（`textDirection`）、紙匣（`paperSrc`）、註腳與尾註編號（`footnotePr`、`endnotePr`）、`bidi`、`rtlGutter` 等模型沒有欄位的設定，以及 `pgSz` 的 `w:code` 這類屬性，都無聲消失。現在只重寫改過的那一項，其餘沿用來源的原文。
+  - `pageNumberStartValue` 單獨設定時也寫出 `<w:pgNumType w:start="…"/>`，以前要同時有 `pageNumberFormat`。
+  - **行為改變**：來源沒有 `<w:cols>`、`<w:docGrid>`、`<w:pgSz>` 或 `<w:pgMar>`，而且沒有改過時，不再補上預設值。
+  - **行為改變**：`<w:titlePg w:val="0"/>` 讀成關閉，以前讀成開啟。`<w:lnNumType>` 沒有 `w:restart` 時讀成 `.newPage`（schema 的預設），以前讀成 `.continuous`，重寫後行號就不再每頁重新起算。
+  - 兩個 `SectionProperties` 只差在模型沒有欄位的子元素時，現在不相等。
+  - 限制：改到的那一項整個元素重寫，它本身沒有欄位的屬性（例如 `lnNumType` 的 `w:distance`、`pgNumType` 的 `w:chapStyle`）不保留。
+- **`<w:sectPr>` 的子元素依 schema 順序寫出**（#200）— 行號、頁碼、欄的順序以前是 `pgNumType`、`cols`、`lnNumType`，現在是 `lnNumType`、`pgNumType`、`cols`。以前寫出的檔案，下次重寫這段 `sectPr` 時也會改正。
+- **編輯帶分節符的段落時，分節符與那一節的版面設定不再消失**（#228）— reader 以前略過段落層的 `<w:pPr><w:sectPr>`，那一段一經 typed 輸出，該節就併入下一節，紙張方向、邊界、頁首頁尾參照與欄數都遺失。整份重寫時（#241 的情況）也一樣保留。
+  - **行為改變**：`ParagraphProperties.sectionBreak` 讀檔時會有值，以前一律是 nil；來源沒有 `<w:type>` 時是 `.nextPage`。改成別的類型時只改類型，設成 nil 時整個分節符連同版面設定一起移除。
+  - **行為改變**：讀進來的段落值被複製、插入到別處時，分節符跟著複製，和其他屬性一樣。只想沿用格式時，先把 `sectionBreak` 設成 nil。
+  - `applyParagraphPropertiesAsRevision` 的新屬性沒有分節符時，保留原有的：`<w:pPrChange>` 無法記錄分節符被移除。
+- **重寫 `<w:document>` 開始標籤時，屬性維持來源的順序**（#87）— 以前一律排成 `xmlns:w`、`xmlns:r`、其餘依字母序。來源沒有的屬性接在後面，順序照舊。
 - **段落裡的內容控制項不再寫成 `w:p` 包 `w:p`**（#301）— 純文字與 `updateContentControl` 的新文字現在寫成 run；`replaceContentControlContent` 給段落 XML 時取出其中的 run，段落之間換行，段落格式不保留。body 層的控制項收到只有 run 的片段時，補上一個段落。以 `<m:oMath>`、`<mc:AlternateContent>` 開頭的內容原樣寫出，以前被當成純文字跳脫。`ContentControl.toXML()` 仍輸出 body 層的形式；它的純文字現在帶 `xml:space="preserve"`。`replaceContentControlContent` 收到只有註解的 XML 時，註解不會變成看得見的文字。段落在 `w:customXml` 或 `mc:AlternateContent` 裡時也一樣取出。
 - **行內控制項裡巢狀的控制項留在原位**（#302）— 改同一段的文字再存檔時，原本在文字前面的巢狀控制項以前會跑到文字後面。刪掉其中一個巢狀控制項時，其餘的也留在原位。
 - **`updateContentControl` 與 `replaceContentControlContent` 換掉整個內容**（#303）— 行內控制項裡巢狀的控制項以前會留在新內容後面，現在照說明一併移除，和 body 層的控制項一致。
