@@ -166,11 +166,11 @@ final class Issue130SizeLimitsTests: XCTestCase {
     /// Build a package, then rewrite its central directory to declare
     /// `uncompressedSize` for the one entry. The archive's real bytes are
     /// untouched; only the declaration changes.
-    private func packageDeclaring(_ declared: UInt64, actualBytes: Int) throws -> Data {
+    private func packageDeclaring(_ declared: UInt64, actualBytes: Int, stored: Bool = false) throws -> Data {
         let archive = try Archive(accessMode: .create)
         let payload = Data(repeating: 0x41, count: actualBytes)
         try archive.addEntry(with: "word/document.xml", type: .file, uncompressedSize: Int64(payload.count),
-                             compressionMethod: .deflate,
+                             compressionMethod: stored ? .none : .deflate,
                              provider: { pos, size in payload.subdata(in: Int(pos)..<Int(pos) + size) })
         var raw = [UInt8](archive.data ?? Data())
 
@@ -217,6 +217,55 @@ final class Issue130SizeLimitsTests: XCTestCase {
         XCTAssertThrowsError(try ZipHelper.unzip(data: data, namespace: ns, limits: limits())) { error in
             XCTAssertTrue(String(describing: error).contains("over the"), String(describing: error))
         }
+    }
+
+    /// The same size fields when no limit catches them (PR #154). ZIPFoundation
+    /// converts both to `Int64` without a check and traps, so a small forged
+    /// package ended the process: a forged compressed size under the default
+    /// limits, a forged uncompressed size when the caller asks for no limit.
+    func testASizeThatDoesNotFitInInt64IsRefusedWhateverTheLimits() throws {
+        func refusal(_ data: Data, _ limits: ZipHelper.Limits) {
+            let ns = "i130-\(UUID().uuidString)"
+            defer { cleanupNamespace(ns) }
+            XCTAssertThrowsError(try ZipHelper.unzip(data: data, namespace: ns, limits: limits)) { error in
+                XCTAssertTrue(String(describing: error).contains("larger than this library can represent"),
+                              String(describing: error))
+            }
+        }
+        refusal(try packageDeclaringCompressedSize(.max, uncompressed: 64), ZipHelper.defaultLimits)
+        let unlimited = limits(entry: .max, total: .max, ratio: .infinity)
+        refusal(try packageDeclaring(.max, actualBytes: 32), unlimited)
+        refusal(try packageDeclaring(.max, actualBytes: 32, stored: true), unlimited)
+    }
+
+    /// A package whose ZIP64 record declares an honest uncompressed size and a
+    /// forged compressed one.
+    private func packageDeclaringCompressedSize(_ compressed: UInt64, uncompressed: UInt64) throws -> Data {
+        let archive = try Archive(accessMode: .create)
+        let payload = Data(repeating: 0x41, count: 64)
+        try archive.addEntry(with: "word/document.xml", type: .file, uncompressedSize: Int64(payload.count),
+                             compressionMethod: .deflate,
+                             provider: { pos, size in payload.subdata(in: Int(pos)..<Int(pos) + size) })
+        var raw = [UInt8](archive.data ?? Data())
+        guard let r = raw.firstRange(of: Array("PK\u{01}\u{02}".utf8)) else { XCTFail("no central directory"); return Data() }
+        let base = r.lowerBound
+        func u16(_ at: Int) -> Int { Int(raw[at]) | Int(raw[at + 1]) << 8 }
+        let nameLen = u16(base + 28), extraLen = u16(base + 30)
+        for k in 0..<4 { raw[base + 20 + k] = 0xFF }        // csize → ZIP64
+        for k in 0..<4 { raw[base + 24 + k] = 0xFF }        // usize → ZIP64
+        var extra: [UInt8] = [0x01, 0x00, 0x10, 0x00]       // header 0x0001, 16 bytes
+        for k in 0..<8 { extra.append(UInt8((uncompressed >> (8 * UInt64(k))) & 0xFF)) }
+        for k in 0..<8 { extra.append(UInt8((compressed   >> (8 * UInt64(k))) & 0xFF)) }
+        raw.insert(contentsOf: extra, at: base + 46 + nameLen + extraLen)
+        let ne = extraLen + extra.count
+        raw[base + 30] = UInt8(ne & 0xFF); raw[base + 31] = UInt8((ne >> 8) & 0xFF)
+        if let e = raw.firstRange(of: Array("PK\u{05}\u{06}".utf8), in: base..<raw.count) {
+            let at = e.lowerBound + 12
+            let size = Int(raw[at]) | Int(raw[at+1]) << 8 | Int(raw[at+2]) << 16 | Int(raw[at+3]) << 24
+            let grown = size + extra.count
+            for k in 0..<4 { raw[at + k] = UInt8((grown >> (8 * k)) & 0xFF) }
+        }
+        return Data(raw)
     }
 
     /// An archive that UNDERSTATES its entry is caught by measuring the tree,
