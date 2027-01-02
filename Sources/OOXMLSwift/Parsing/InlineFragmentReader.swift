@@ -132,6 +132,8 @@ struct InlineFragmentReader {
         add(paragraph.customXmlBlocks, \.position) { .raw(name: "customXml", xml: $0.rawXML) }
         add(paragraph.bidiOverrides, \.position) { .raw(name: $0.element.rawValue, xml: $0.rawXML) }
         add(paragraph.unrecognizedChildren, \.position) { .raw(name: $0.name, xml: $0.rawXML) }
+        add(paragraph.footnoteIds, { paragraph.notePositions.footnotes[$0] }) { .reference(.footnote, $0) }
+        add(paragraph.endnoteIds, { paragraph.notePositions.endnotes[$0] }) { .reference(.endnote, $0) }
 
         // Not `sort`: it is not guaranteed to keep the runs of one `w:ins`,
         // which share a position, in order.
@@ -140,8 +142,6 @@ struct InlineFragmentReader {
             .map(\.element.item)
         return positioned
             + entries.filter { $0.position <= 0 }.map(\.item)
-            + paragraph.footnoteIds.map { .reference(.footnote, $0) }
-            + paragraph.endnoteIds.map { .reference(.endnote, $0) }
     }
 
     private mutating func read(_ item: Item, in paragraph: Paragraph) {

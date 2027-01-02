@@ -537,6 +537,7 @@ extension WordDocument {
         positions += para.hyperlinks.compactMap { $0.position }
         positions += para.fieldSimples.compactMap { $0.position }
         positions += para.alternateContents.compactMap { $0.position }
+        positions += para.notePositions.all
         return positions
     }
 
@@ -621,6 +622,16 @@ extension WordDocument {
         for i in para.unrecognizedChildren.indices where (para.unrecognizedChildren[i].position ?? 0) == 0 {
             next += 1
             para.unrecognizedChildren[i].position = next
+        }
+        // References of notes added through the API are bare ids without a
+        // position of their own (#205).
+        for id in para.footnoteIds where para.notePositions.footnotes[id] == nil {
+            next += 1
+            para.notePositions.footnotes[id] = next
+        }
+        for id in para.endnoteIds where para.notePositions.endnotes[id] == nil {
+            next += 1
+            para.notePositions.endnotes[id] = next
         }
 
         return next
