@@ -1393,46 +1393,14 @@ extension Paragraph {
         if let rawXML = run.rawXML { return rawXML }
         if let rawXML = run.properties.rawXML { return rawXML }
 
-        let formatRevision: Revision? = {
-            guard let id = run.formatChangeRevisionId else { return nil }
-            return paragraphRevisions.first { $0.id == id }
-        }()
-
-        if !asDelText && formatRevision == nil {
-            return run.toXML()
+        var formatChange = ""
+        if let id = run.formatChangeRevisionId,
+           let revision = paragraphRevisions.first(where: { $0.id == id }) {
+            formatChange = revision.toOpeningXML()
+                + (revision.previousFormat ?? RunProperties()).toChangeXML()
+                + revision.toClosingXML()
         }
-
-        var xml = "<w:r>"
-
-        let propsXML = run.properties.toXML()
-        if !propsXML.isEmpty || formatRevision != nil {
-            xml += "<w:rPr>\(propsXML)"
-            if let revision = formatRevision, let prev = revision.previousFormat {
-                xml += revision.toOpeningXML()
-                xml += prev.toChangeXML()
-                xml += revision.toClosingXML()
-            }
-            xml += "</w:rPr>"
-        }
-
-        if let drawing = run.drawing {
-            xml += drawing.toXML()
-        } else if !run.text.isEmpty || (run.rawElements?.isEmpty ?? true) {
-            if asDelText {
-                xml += "<w:delText xml:space=\"preserve\">\(escapeRunText(run.text))</w:delText>"
-            } else {
-                xml += "<w:t xml:space=\"preserve\">\(escapeRunText(run.text))</w:t>"
-            }
-        }
-
-        if let rawElements = run.rawElements {
-            for raw in rawElements {
-                xml += raw.xml
-            }
-        }
-
-        xml += "</w:r>"
-        return xml
+        return run.writtenXML(formatChange: formatChange, deleted: asDelText)
     }
 
     fileprivate static func escapeRunText(_ string: String) -> String {

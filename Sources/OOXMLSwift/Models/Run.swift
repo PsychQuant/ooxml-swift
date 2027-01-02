@@ -92,7 +92,8 @@ public struct Run {
     public var rsidAttributes: [String: String] = [:]
 
     /// PsychQuant/ooxml-swift#290: source order of the run's children, for
-    /// `Paragraph.inlineFragments()`. Not part of `==`, not written.
+    /// `Paragraph.inlineFragments()` and the writer (PsychQuant/che-word-mcp#297).
+    /// Not part of `==`.
     internal var contentOrder: RunContentOrder?
 
     public init(text: String, properties: RunProperties = RunProperties()) {
@@ -664,47 +665,51 @@ extension Run {
             return rawXML
         }
 
+        return writtenXML()
+    }
+
+    /// The `<w:r>` element. `formatChange` is the `<w:rPrChange>` to put into
+    /// its `<w:rPr>`; `deleted` writes the text as `<w:delText>`.
+    ///
+    /// A run read from a file keeps the order of its children
+    /// (PsychQuant/che-word-mcp#297); otherwise a drawing comes first, then
+    /// the text, then the raw elements.
+    func writtenXML(formatChange: String = "", deleted: Bool = false) -> String {
         var xml = Run.openingRTag(rsidAttributes: rsidAttributes)
 
-        // Run Properties
-        let propsXML = properties.toXML()
+        let propsXML = properties.toXML() + formatChange
         if !propsXML.isEmpty {
             xml += "<w:rPr>\(propsXML)</w:rPr>"
         }
 
-        // Drawing (圖片) - 如果有圖片，優先輸出圖片
-        if let drawing = drawing {
-            xml += drawing.toXML()
-        } else if !text.isEmpty || (rawElements?.isEmpty ?? true) {
-            // v0.14.0+ (che-word-mcp#52): when a Run carries only rawElements
-            // (e.g., VML watermark with no text child), suppress the synthetic
-            // empty <w:t> emission. Empty <w:t> + <w:pict> would inject a
-            // spurious empty text node into Word output. Only emit <w:t> when
-            // we have actual text OR when there are no rawElements to emit.
-            //
-            // PsychQuant/ooxml-swift#5 (F13): autosense `xml:space="preserve"`.
-            // Pre-fix this attribute was emitted unconditionally — harmless
-            // but non-canonical for runs with empty / single-internal-space
-            // text. Post-fix the attribute appears only when text contains
-            // semantically significant whitespace (leading / trailing /
-            // 2+ consecutive whitespace chars). Single internal whitespace
-            // is XML-normalised so the flag adds noise; empty text needs no
-            // protection at all.
-            let needsPreserve = Self.needsXMLSpacePreserve(text)
-            let openTag = needsPreserve ? "<w:t xml:space=\"preserve\">" : "<w:t>"
-            xml += "\(openTag)\(escapeXML(text))</w:t>"
+        func textXML(_ text: String) -> String {
+            if deleted { return "<w:delText xml:space=\"preserve\">\(escapeXML(text))</w:delText>" }
+            // PsychQuant/ooxml-swift#5 (F13): `xml:space="preserve"` only when
+            // the text has whitespace XML would not keep.
+            let space = Self.needsXMLSpacePreserve(text) ? " xml:space=\"preserve\"" : ""
+            return "<w:t\(space)>\(escapeXML(text))</w:t>"
         }
 
-        // v0.14.0+ (che-word-mcp#52): emit preserved unknown elements in
-        // source-document order, after typed children but before </w:r>.
-        if let rawElements = rawElements {
-            for raw in rawElements {
-                xml += raw.xml
+        let items = contentOrder?.items(for: self) ?? RunContentOrder.written(self)
+        for item in items {
+            switch item {
+            case .text(let text):
+                xml += textXML(text)
+            case .drawing:
+                xml += drawing?.toXML() ?? ""
+            case .rawElement(let index):
+                if let raw = rawElements, raw.indices.contains(index) { xml += raw[index].xml }
+            case .deletedText(let text):
+                xml += "<w:delText xml:space=\"preserve\">\(escapeXML(text))</w:delText>"
+            case .xml(_, let source):
+                xml += source
             }
         }
+        // v0.14.0+ (che-word-mcp#52): an empty text element only in a run
+        // that holds nothing else.
+        if items.isEmpty { xml += textXML("") }
 
         xml += "</w:r>"
-
         return xml
     }
 

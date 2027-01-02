@@ -325,6 +325,8 @@ All notable changes to ooxml-swift will be documented in this file.
   - 改底線樣式時顏色照舊；拿掉底線時一起拿掉。指派 `fontSize` 仍然同時改兩者。
   - typed 欄位放不下的值（`wavyDouble` 等底線、`12pt` 這種寫法的字級）以原來的 XML 保留，直到那個欄位被指派。
   - **行為改變**：來源只有 `<w:sz>` 時，存檔不再補上 `<w:szCs>`。
+- **run 裡的子元素依來源順序寫回**（PsychQuant/che-word-mcp#297）— 以前一律寫成圖、文字、其他元素：`<w:lastRenderedPageBreak/>` 跑到文字後面，`a<w:br/>bc` 寫成 `abc<w:br/>`，同時有圖與文字的 run 掉了文字。只改了文字、而文字原本在同一處的 run 也維持順序。
+  - 刪除或帶格式變更紀錄的 run 現在也保留 `w:rsid*`，文字只在需要時寫 `xml:space="preserve"`。
 
 ## [3.22.0] - 2026-11-10
 

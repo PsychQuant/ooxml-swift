@@ -3,7 +3,8 @@ import Foundation
 // Source order that the typed model has no room for, recorded by
 // `DocxReader` for `Paragraph.inlineFragments()` (PsychQuant/ooxml-swift#290).
 //
-// None of it takes part in `==`, and no writer reads it. Each record keeps a
+// None of it takes part in `==`. Only the order of a run's children is used
+// for writing (PsychQuant/che-word-mcp#297). Each record keeps a
 // copy of the values it describes and is used only while the model still
 // holds those values, so an edit makes it void instead of wrong.
 
@@ -43,7 +44,24 @@ final class RunContentOrder {
             && rawXML == run.rawXML && drawing == run.drawing
     }
 
-    /// The order in which `run` is written.
+    /// The order of the children of `run`, or nil when it cannot be told any
+    /// more. After an edit of the text alone, a run that has its text in one
+    /// place still has it there.
+    func items(for run: Run) -> [Item]? {
+        if describes(run) { return items }
+        guard rawElements == run.rawElements, rawXML == run.rawXML, drawing == run.drawing else { return nil }
+        let texts = items.indices.filter { index in
+            if case .text = items[index] { return true }
+            return false
+        }
+        guard texts.count == 1 else { return nil }
+        var edited = items
+        edited[texts[0]] = .text(run.text)
+        if run.text.isEmpty { edited.remove(at: texts[0]) }
+        return edited
+    }
+
+    /// The order in which `run` is written without one.
     static func written(_ run: Run) -> [Item] {
         if let rawXML = run.rawXML ?? run.properties.rawXML { return [.xml(name: "r", rawXML)] }
         var items: [Item] = []

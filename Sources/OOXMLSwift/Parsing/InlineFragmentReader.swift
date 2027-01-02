@@ -237,8 +237,7 @@ struct InlineFragmentReader {
         }
         defer { semantic = nil }
         let formatting = run.properties
-        let order = run.contentOrder.flatMap { $0.describes(run) ? $0.items : nil }
-        for item in order ?? RunContentOrder.written(run) {
+        for item in run.contentOrder?.items(for: run) ?? RunContentOrder.written(run) {
             switch item {
             case .text(let text), .deletedText(let text):
                 appendText(text, formatting)
