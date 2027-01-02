@@ -1619,7 +1619,7 @@ public struct DocxReader {
         let holder = XmlNode.element(
             prefix: root.prefix, localName: root.localName, namespaceURI: root.namespaceURI,
             attributes: declarations, children: nodes)
-        let xml = try ProfileXML.string(holder)
+        let xml = try ProfileXML.string(wordPrefixed(holder))
         let document = try XMLDocument(xmlString: xml, options: [])
         guard let element = document.rootElement() else { return [] }
         var collection = RelationshipsCollection()

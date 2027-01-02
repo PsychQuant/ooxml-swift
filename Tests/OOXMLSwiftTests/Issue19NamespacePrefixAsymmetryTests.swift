@@ -114,6 +114,21 @@ final class Issue19NamespacePrefixAsymmetryTests: XCTestCase {
         XCTAssertFalse(try BodyFixture.savedDocumentXML(accepted).contains("tblGridChange"))
     }
 
+    /// A content control an operation changed is read again, and written from
+    /// the typed model by a later edit: its other paragraphs kept only text.
+    func testAContentControlReadAgainAfterAnOperationKeepsItsFormatting() throws {
+        let body = #"<w:p/><w:sdt><w:sdtPr><w:id w:val="5"/></w:sdtPr><w:sdtContent><w:p w14:paraId="00000001"><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="36"/></w:rPr><w:t>甲</w:t></w:r></w:p><w:p w14:paraId="00000002"><w:r><w:t>乙</w:t></w:r></w:p></w:sdtContent></w:sdt><w:p/>"#
+        for prefix in ["w", "ns0"] {
+            var document = try read(prefix: prefix, content: body)
+            try document.setParagraphText(id: ElementID(rawString: "w14:paraId=00000002"), "新乙")
+            try document.applyStyle(at: 0, style: "Title")
+            let xml = try BodyFixture.savedDocumentXML(document)
+            for kept in ["新乙", "w:val=\"center\"", "<w:sz w:val=\"36\"/>"] {
+                XCTAssertTrue(xml.contains(kept), "\(prefix): \(kept) in \(xml)")
+            }
+        }
+    }
+
     /// `w` bound to something else: nothing is renamed.
     func testAPartThatBindsWToSomethingElseStillReads() throws {
         let url = try BodyFixture.makeDocx(body: "")
