@@ -48,6 +48,23 @@ internal struct ContentTypesOverlay {
         )
     }
 
+    /// The part names the original declares an `<Override>` for.
+    var declaredPartNames: [String] { originalOverrides.keys.sorted() }
+
+    /// The content type the original's `<Override>` gives `partName`.
+    func contentType(of partName: String) -> String? { originalOverrides[partName] }
+
+    /// Whether the original has an `<Override>` for `partName`. OPC compares
+    /// part names without regard to ASCII case.
+    func declares(_ partName: String) -> Bool {
+        originalOverrides.keys.contains { $0.lowercased() == partName.lowercased() }
+    }
+
+    /// Whether the original has a `<Default>` for `ext`.
+    func declaresDefault(forExtension ext: String) -> Bool {
+        originalDefaults.keys.contains { $0.lowercased() == ext.lowercased() }
+    }
+
     /// Compute the merged `[Content_Types].xml` body for the supplied typed
     /// parts. Returns a complete XML document (including the `<?xml?>`
     /// prologue and the `<Types>` root).
@@ -114,6 +131,18 @@ internal struct ContentTypesOverlay {
         keyAttr: String
     ) -> [String: String] {
         var result: [String: String] = [:]
+        // Read the part with the XML parser. The text scan below reads only
+        // double-quoted attributes, so it returned nothing for a part written
+        // with single quotes, and the merge then wrote a file without any of
+        // the source's declarations. It stays for input that does not parse.
+        if let root = try? XmlTreeReader.parse(Data(xml.utf8)).root {
+            for node in root.children where node.kind == .element && node.localName == tag {
+                guard let key = node.attributeValue(prefix: nil, localName: keyAttr),
+                      let contentType = node.attributeValue(prefix: nil, localName: "ContentType") else { continue }
+                result[key] = contentType
+            }
+            return result
+        }
         // Match `<Tag ... KeyAttr="..." ... ContentType="..." .../>` or with
         // attributes in either order. We use two narrow patterns to avoid an
         // overly permissive regex.

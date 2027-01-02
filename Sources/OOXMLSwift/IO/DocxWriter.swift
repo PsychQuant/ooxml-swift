@@ -240,6 +240,18 @@ public struct DocxWriter {
         // XmlTreeWriter.serialize. Collect the paths as branches run.
         var typedWrittenParts: [String] = []
 
+        // A comments / footnotes / endnotes part is written when the typed
+        // model holds entries for it. An empty list in overlay mode means one
+        // of two things: the model emptied the part (the last comment was
+        // deleted), so the entries still in the source have to go, or the
+        // model never read anything from it (a notes part with separators
+        // only), so the source part stays as it is.
+        func writesCollection(_ part: String, entry: String, isEmpty: Bool) -> Bool {
+            guard overlayMode else { return !isEmpty }
+            guard dirty.contains(part) else { return false }
+            return !isEmpty || archivedPart(part, hasEntries: entry, in: document)
+        }
+
         // v0.13.0+: in overlay mode every typed-part writer is gated by the
         // corresponding part path appearing in `dirty`. Scratch mode (no
         // archiveTempDir) writes everything unconditionally to preserve prior
@@ -368,8 +380,7 @@ public struct DocxWriter {
                 try writeImages(document.images, to: tempDir)
             }
         }
-        if !document.comments.comments.isEmpty,
-           !overlayMode || dirty.contains("word/comments.xml") {
+        if writesCollection("word/comments.xml", entry: "comment", isEmpty: document.comments.comments.isEmpty) {
             if !document.treeFreshParts.contains("word/comments.xml") {
                 try writeComments(document.comments, to: tempDir)
                 typedWrittenParts.append(contentsOf: ["word/comments.xml"])
@@ -377,20 +388,18 @@ public struct DocxWriter {
             try finalizePartFromTree("word/comments.xml", document: &document, tempDir: tempDir)
         }
         if let extXML = document.comments.toExtendedXML(),
-           !overlayMode || dirty.contains("word/commentsExtended.xml") {
+           !overlayMode || overlayWrites("word/commentsExtended.xml", document) {
             try writeCommentsExtended(extXML, to: tempDir)
             typedWrittenParts.append(contentsOf: ["word/commentsExtended.xml"])
         }
-        if !document.footnotes.footnotes.isEmpty,
-           !overlayMode || dirty.contains("word/footnotes.xml") {
+        if writesCollection("word/footnotes.xml", entry: "footnote", isEmpty: document.footnotes.footnotes.isEmpty) {
             if !document.treeFreshParts.contains("word/footnotes.xml") {
                 try writeFootnotes(document.footnotes, to: tempDir)
                 typedWrittenParts.append(contentsOf: ["word/footnotes.xml", "word/_rels/footnotes.xml.rels"])
             }
             try finalizePartFromTree("word/footnotes.xml", document: &document, tempDir: tempDir)
         }
-        if !document.endnotes.endnotes.isEmpty,
-           !overlayMode || dirty.contains("word/endnotes.xml") {
+        if writesCollection("word/endnotes.xml", entry: "endnote", isEmpty: document.endnotes.endnotes.isEmpty) {
             if !document.treeFreshParts.contains("word/endnotes.xml") {
                 try writeEndnotes(document.endnotes, to: tempDir)
                 typedWrittenParts.append(contentsOf: ["word/endnotes.xml", "word/_rels/endnotes.xml.rels"])
@@ -467,34 +476,112 @@ public struct DocxWriter {
         }
     }
 
-    /// True when the typed model contains parts not declared in the source
-    /// archive's `[Content_Types].xml` — for example, a freshly added header
-    /// (`addHeader` produces a new `word/headerN.xml`) or a new media file
-    /// from `insertImage`. Used to gate `writeContentTypes` in overlay mode.
+    /// True when this save writes a part the source archive's
+    /// `[Content_Types].xml` does not declare. Used to gate
+    /// `writeContentTypes` in overlay mode.
+    ///
+    /// PsychQuant/ooxml-swift#203: compared against the list of parts the
+    /// writer is about to write (`typedPartDescriptors`, limited to the dirty
+    /// ones), not against a hand-kept list of part kinds. The list used to
+    /// name headers, footers and images only, so the first comment, footnote,
+    /// endnote or list definition was written without a content type unless
+    /// the mutator had marked `[Content_Types].xml` itself. A part that is not
+    /// dirty is not a reason to rewrite: an untouched package stays
+    /// byte-identical even when its own declarations are incomplete.
     private static func hasNewTypedParts(_ document: WordDocument) -> Bool {
         guard let tempDir = document.archiveTempDir else { return false }
-        let originalCT: String
+        let original: ContentTypesOverlay
         do {
-            originalCT = try String(contentsOf: tempDir.appendingPathComponent("[Content_Types].xml"), encoding: .utf8)
+            original = ContentTypesOverlay(originalContentTypesXML: try String(
+                contentsOf: tempDir.appendingPathComponent("[Content_Types].xml"), encoding: .utf8))
         } catch {
             return true  // Original missing — must rewrite Content_Types
         }
-        for header in document.headers
-        where !originalCT.contains("/word/\(header.fileName)") {
-            return true
+        let containers = Set(document.headers.map { "/word/\($0.fileName)" } + document.footers.map { "/word/\($0.fileName)" })
+        for part in typedPartDescriptors(for: document, overlayMode: true) where !original.declares(part.partName) {
+            if containers.contains(part.partName) { return true }
+            if overlayWrites(String(part.partName.dropFirst()), document) { return true }
         }
-        for footer in document.footers
-        where !originalCT.contains("/word/\(footer.fileName)") {
-            return true
-        }
-        for image in document.images
-        where !originalCT.contains("/word/media/\(image.fileName)") {
+        for image in document.images where !original.declares("/word/media/\(image.fileName)") {
             // Media additions trigger via Default extension, but if the
             // extension is new (e.g., first .webp), Content_Types must update.
-            let ext = (image.fileName as NSString).pathExtension.lowercased()
-            if !originalCT.contains("Extension=\"\(ext)\"") { return true }
+            if !original.declaresDefault(forExtension: (image.fileName as NSString).pathExtension) { return true }
         }
         return false
+    }
+
+    /// Whether an overlay save writes `part`, a path like `word/comments.xml`
+    /// whose content the typed model holds. `commentsExtended.xml` describes
+    /// the comments, so it is written whenever they are.
+    private static func overlayWrites(_ part: String, _ document: WordDocument) -> Bool {
+        if document.modifiedParts.contains(part) { return true }
+        return part == "word/commentsExtended.xml" && document.modifiedParts.contains("word/comments.xml")
+    }
+
+    /// Whether the package an overlay save produces has `part`: this save
+    /// writes it, or the source has it.
+    private static func overlayPackageWillContain(_ part: String, _ document: WordDocument) -> Bool {
+        if let singleton = singletonParts(of: document).first(where: { $0.path == part }) {
+            if singleton.isPresent && overlayWrites(part, document) { return true }
+        } else if document.modifiedParts.contains(part) {
+            return true
+        }
+        guard let archive = document.archiveTempDir else { return false }
+        return FileManager.default.fileExists(atPath: archive.appendingPathComponent(part).path)
+    }
+
+    /// Whether the source's copy of `part` holds at least one `entry` element
+    /// (`comment`, `footnote`, `endnote`) that is not a separator note.
+    private static func archivedPart(_ part: String, hasEntries entry: String, in document: WordDocument) -> Bool {
+        guard let archive = document.archiveTempDir,
+              let data = try? Data(contentsOf: archive.appendingPathComponent(part)),
+              let root = try? XmlTreeReader.parse(data).root else { return false }
+        return root.children.contains { node in
+            guard node.kind == .element, node.localName == entry else { return false }
+            let type = node.attributes.first { $0.localName == "type" }?.value
+            return type == nil || type == "normal"
+        }
+    }
+
+    /// The parts besides headers, footers, images and hyperlinks whose
+    /// relationship from the main part the writer adds: one per type.
+    private struct SingletonPart {
+        var path: String
+        var type: String
+        /// The typed model holds content for the part.
+        var isPresent: Bool
+        var target: String { String(path.dropFirst("word/".count)) }
+    }
+
+    /// The ids the writer gives the fixed-identity parts when they are free.
+    private static let fixedSlotLiterals = [
+        "word/styles.xml": "rId1", "word/settings.xml": "rId2",
+        "word/fontTable.xml": "rId3", "word/numbering.xml": "rId4",
+    ]
+
+    private static func singletonParts(of document: WordDocument) -> [SingletonPart] {
+        [
+            SingletonPart(path: "word/styles.xml", type: RelationshipType.styles.rawValue, isPresent: true),
+            SingletonPart(path: "word/settings.xml", type: RelationshipType.settings.rawValue, isPresent: true),
+            SingletonPart(path: "word/fontTable.xml", type: RelationshipType.fontTable.rawValue, isPresent: true),
+            SingletonPart(path: "word/numbering.xml", type: RelationshipType.numbering.rawValue,
+                          isPresent: !document.numbering.abstractNums.isEmpty),
+            SingletonPart(path: "word/comments.xml", type: CommentsCollection.relationshipType,
+                          isPresent: !document.comments.comments.isEmpty),
+            SingletonPart(path: "word/commentsExtended.xml", type: CommentsCollection.extendedRelationshipType,
+                          isPresent: document.comments.hasExtendedComments),
+            SingletonPart(path: "word/footnotes.xml", type: FootnotesCollection.relationshipType,
+                          isPresent: !document.footnotes.footnotes.isEmpty),
+            SingletonPart(path: "word/endnotes.xml", type: EndnotesCollection.relationshipType,
+                          isPresent: !document.endnotes.endnotes.isEmpty),
+        ]
+    }
+
+    /// Whether a source header or footer relationship is one `DocxReader`
+    /// skips because of its target, so the typed model never listed it. Its
+    /// absence from the model is then not a deletion.
+    private static func readerSkipsContainerRelationship(target: String, targetMode: String?) -> Bool {
+        !isSafeRelativeOOXMLPath(target) || targetMode == "External"
     }
 
     /// True when the typed model has relationships not declared in the source
@@ -531,6 +618,18 @@ public struct DocxWriter {
         }
         for hyperlinkRef in document.hyperlinkReferences
         where !declaredIds.contains(hyperlinkRef.relationshipId) {
+            return true
+        }
+        // PsychQuant/ooxml-swift#203: the parts Word finds by relationship
+        // type. Only a part this save writes counts, as in `hasNewTypedParts`.
+        let declared = PackageInspector.scanRelsDescriptors(originalRelsData, part: "word/_rels/document.xml.rels").descriptors
+        let declaredParts = Set(declared.filter { $0.targetMode != "External" }
+            .map { ProfileXML.normalizedRelationshipTarget($0.target) })
+        for part in singletonParts(of: document)
+        where part.isPresent && overlayWrites(part.path, document) && !declaredParts.contains("/" + part.path) {
+            // These keep the source's relationship whatever it targets (see
+            // `resolveSlot`), so a rewrite would change nothing.
+            if fixedSlotLiterals[part.path] != nil, declared.contains(where: { $0.type == part.type }) { continue }
             return true
         }
         return false
@@ -663,17 +762,50 @@ public struct DocxWriter {
             encoding: .utf8
         )) ?? ""
         let overlay = ContentTypesOverlay(originalContentTypesXML: originalCT)
+        // A part the source already declares keeps the content type it has
+        // there: the main part of a template or a macro-enabled document has
+        // another one than the typed list names.
+        var parts = typedPartDescriptors(for: document, overlayMode: true).map {
+            PartDescriptor(partName: $0.partName, contentType: overlay.contentType(of: $0.partName) ?? $0.contentType)
+        }
+        // A part the typed model reads as empty (a notes part with only
+        // separators) or never read (a header behind an absolute Target) is
+        // not a deleted part: while it is in the package it keeps its
+        // declaration (PsychQuant/ooxml-swift#203).
+        let unreadContainers = unreadContainerParts(originalCTSource: archiveTempDir)
+        let emitted = Set(parts.map(\.partName))
+        for partName in overlay.declaredPartNames where !emitted.contains(partName) {
+            let isSingleton = singletonParts(of: document).contains { "/" + $0.path == partName }
+            guard isSingleton || unreadContainers.contains(partName),
+                  overlayPackageWillContain(String(partName.dropFirst()), document),
+                  let contentType = overlay.contentType(of: partName) else { continue }
+            parts.append(PartDescriptor(partName: partName, contentType: contentType))
+        }
         let merged = overlay.merge(
-            typedParts: typedPartDescriptors(for: document),
+            typedParts: parts,
             typedManagedPatterns: typedManagedPatternsForOverlay(document)
         )
         let url = baseURL.appendingPathComponent("[Content_Types].xml")
         try merged.write(to: url, atomically: true, encoding: .utf8)
     }
 
+    /// The header and footer parts of the source that `DocxReader` skips
+    /// because of their relationship's target.
+    private static func unreadContainerParts(originalCTSource archive: URL) -> Set<String> {
+        let part = "word/_rels/document.xml.rels"
+        guard let data = try? Data(contentsOf: archive.appendingPathComponent(part)) else { return [] }
+        let containerTypes = [Header.relationshipType, Footer.relationshipType]
+        return Set(PackageInspector.scanRelsDescriptors(data, part: part).descriptors
+            .filter { containerTypes.contains($0.type) && $0.targetMode != "External"
+                && readerSkipsContainerRelationship(target: $0.target, targetMode: $0.targetMode) }
+            .map { ProfileXML.normalizedRelationshipTarget($0.target) })
+    }
+
     /// Compute the PartDescriptors the writer is about to emit (typed model
-    /// state). Used by overlay-mode Content_Types merge.
-    private static func typedPartDescriptors(for document: WordDocument) -> [PartDescriptor] {
+    /// state). In overlay mode a part besides a header or footer is listed
+    /// only when the written package will contain it: the source may have no
+    /// font table, and the writer does not add one.
+    private static func typedPartDescriptors(for document: WordDocument, overlayMode: Bool) -> [PartDescriptor] {
         var parts: [PartDescriptor] = [
             PartDescriptor(partName: "/word/document.xml",
                            contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"),
@@ -715,7 +847,11 @@ public struct DocxWriter {
             parts.append(PartDescriptor(partName: "/word/endnotes.xml",
                                         contentType: EndnotesCollection.contentType))
         }
-        return parts
+        guard overlayMode else { return parts }
+        let containers = Set(document.headers.map { "/word/\($0.fileName)" } + document.footers.map { "/word/\($0.fileName)" })
+        return parts.filter {
+            containers.contains($0.partName) || overlayPackageWillContain(String($0.partName.dropFirst()), document)
+        }
     }
 
     /// PartName patterns the typed model owns. Overlay drops original Overrides
@@ -981,27 +1117,49 @@ public struct DocxWriter {
         // historical slot). None of these four types is ever referenced by
         // id from `word/document.xml` (Word finds each by relationship
         // Type), so renumbering one changes nothing else.
-        func resolveFixedSlot(type: String, literalDefault: String, defaultTarget: String) -> RelationshipDescriptor {
-            if let found = originalDescriptors.first(where: { $0.type == type }) {
+        //
+        // PsychQuant/ooxml-swift#203: comments, commentsExtended, footnotes
+        // and endnotes resolve the same way, so a source relationship keeps
+        // its id instead of getting a new one on every rewrite. They have no
+        // historical literal.
+        func resolveSlot(_ part: SingletonPart, literalDefault: String?) -> RelationshipDescriptor? {
+            guard part.isPresent else { return nil }
+            let sameType = originalDescriptors.filter { $0.type == part.type }
+            func namesPart(_ row: (id: String, type: String, target: String, targetMode: String?)) -> Bool {
+                row.targetMode != "External" && ProfileXML.normalizedRelationshipTarget(row.target) == "/" + part.path
+            }
+            if let found = sameType.first(where: namesPart) ?? sameType.first {
                 reservedIds.insert(found.id)
                 allocator.reserve(found.id)
-                return RelationshipDescriptor(id: found.id, type: type, target: found.target, targetMode: found.targetMode)
+                // The fixed slots and numbering keep the source's target. The
+                // others are read and written at a fixed path, so their
+                // relationship has to name it.
+                let keepsTarget = literalDefault != nil || namesPart(found)
+                return RelationshipDescriptor(id: found.id, type: part.type,
+                                              target: keepsTarget ? found.target : part.target,
+                                              targetMode: keepsTarget ? found.targetMode : nil)
             }
-            let id = reservedIds.contains(literalDefault) ? allocator.allocate() : literalDefault
+            if document.archiveTempDir != nil {
+                // Declared under another type (the strict namespace), or not
+                // part of the package this save produces: nothing to add.
+                if originalDescriptors.contains(where: namesPart) { return nil }
+                guard overlayPackageWillContain(part.path, document) else { return nil }
+            }
+            let id: String
+            if let literalDefault, !reservedIds.contains(literalDefault) { id = literalDefault } else { id = allocator.allocate() }
             reservedIds.insert(id)
             allocator.reserve(id)
-            return RelationshipDescriptor(id: id, type: type, target: defaultTarget, targetMode: nil)
+            return RelationshipDescriptor(id: id, type: part.type, target: part.target, targetMode: nil)
         }
-        let stylesRel = resolveFixedSlot(type: RelationshipType.styles.rawValue, literalDefault: "rId1", defaultTarget: "styles.xml")
-        let settingsRel = resolveFixedSlot(type: RelationshipType.settings.rawValue, literalDefault: "rId2", defaultTarget: "settings.xml")
-        let fontTableRel = resolveFixedSlot(type: RelationshipType.fontTable.rawValue, literalDefault: "rId3", defaultTarget: "fontTable.xml")
-        let numberingRel: RelationshipDescriptor? = document.numbering.abstractNums.isEmpty ? nil :
-            resolveFixedSlot(type: RelationshipType.numbering.rawValue, literalDefault: "rId4", defaultTarget: "numbering.xml")
+        let singletons = singletonParts(of: document)
+        let fixedRels = singletons.compactMap { part in
+            fixedSlotLiterals[part.path].flatMap { resolveSlot(part, literalDefault: $0) }
+        }
+        let collectionRels = singletons.filter { fixedSlotLiterals[$0.path] == nil }
+            .compactMap { resolveSlot($0, literalDefault: nil) }
 
         let typedRels = buildTypedRelationships(
-            document: document, allocator: allocator,
-            stylesRel: stylesRel, settingsRel: settingsRel, fontTableRel: fontTableRel, numberingRel: numberingRel
-        )
+            document: document, sourceRels: originalDescriptors, fixedRels: fixedRels, collectionRels: collectionRels)
 
         // #139: OPC scopes relationship ids per part, so `word/_rels/document.xml.rels`
         // may not declare one twice. Refuse loudly instead of emitting a package
@@ -1021,7 +1179,7 @@ public struct DocxWriter {
         // any other duplicate can only be a model id meeting a writer slot.
         // The two causes are not exclusive: two images both using rId1 are a
         // model duplicate AND a slot collision, and both are reported.
-        let fixedSlotIds = Set([stylesRel, settingsRel, fontTableRel].map(\.id) + (numberingRel.map { [$0.id] } ?? []))
+        let fixedSlotIds = Set(fixedRels.map(\.id))
         var modelIds: [String] = []
         for header in document.headers { modelIds.append(header.id) }
         for footer in document.footers { modelIds.append(footer.id) }
@@ -1141,10 +1299,32 @@ public struct DocxWriter {
             // #246: a hyperlink relationship read from the source is listed
             // by the typed model as an id and a URL only; while that URL is
             // unchanged the source row itself is kept.
+            // The same holds for the other types: a row whose target the
+            // typed model still names is kept as the source wrote it.
+            let singletons = singletonParts(of: document)
             xml = overlay.merge(
                 typedRels: typedRels,
                 typedManagedTypes: Self.typedManagedRelationshipTypes,
-                targetOnlyTypes: [Hyperlink.relationshipType]
+                targetOnlyTypes: Self.typedManagedRelationshipTypes,
+                keepsUnclaimed: { row in
+                    // A managed row the typed model does not claim is a
+                    // deletion only if the model ever listed it
+                    // (PsychQuant/ooxml-swift#201, #203).
+                    switch row.type {
+                    case Header.relationshipType, Footer.relationshipType:
+                        return readerSkipsContainerRelationship(target: row.target, targetMode: row.targetMode)
+                    case RelationshipType.image.rawValue:
+                        return document.imageTargetContainmentFailures[row.id] != nil
+                    default:
+                        // A second row of a type the model claims once, or a
+                        // part it reads as empty. Dropped only when the part
+                        // is gone from the package.
+                        guard let part = singletons.first(where: { $0.type == row.type }) else { return false }
+                        if part.isPresent || row.targetMode == "External" { return true }
+                        let path = ProfileXML.normalizedRelationshipTarget(row.target).dropFirst()
+                        return overlayPackageWillContain(String(path), document)
+                    }
+                }
             )
         } else {
             // Scratch mode (no source archive): emit fresh rels from typed model only.
@@ -1156,22 +1336,18 @@ public struct DocxWriter {
     /// Collect all rels the typed model wants to emit. Used by both overlay
     /// merge (where these go through `RelationshipsOverlay`) and scratch mode.
     ///
-    /// `stylesRel`/`settingsRel`/`fontTableRel`/`numberingRel` are resolved by
-    /// the caller (`documentRelationshipsXML`) — PsychQuant/ooxml-swift#83/
-    /// #140/#149: these four ids are no longer hardcoded literals here, so
-    /// this function stays a pure "what does the typed model want" collector.
+    /// `fixedRels` (styles / settings / fontTable / numbering) and
+    /// `collectionRels` (comments / commentsExtended / footnotes / endnotes)
+    /// are resolved by the caller (`documentRelationshipsXML`), so this
+    /// function stays a pure "what does the typed model want" collector
+    /// (PsychQuant/ooxml-swift#83/#140/#149/#203).
     private static func buildTypedRelationships(
         document: WordDocument,
-        allocator: RelationshipIdAllocator,
-        stylesRel: RelationshipDescriptor,
-        settingsRel: RelationshipDescriptor,
-        fontTableRel: RelationshipDescriptor,
-        numberingRel: RelationshipDescriptor?
+        sourceRels: [(id: String, type: String, target: String, targetMode: String?)],
+        fixedRels: [RelationshipDescriptor],
+        collectionRels: [RelationshipDescriptor]
     ) -> [RelationshipDescriptor] {
-        var rels: [RelationshipDescriptor] = [stylesRel, settingsRel, fontTableRel]
-        if let numberingRel {
-            rels.append(numberingRel)
-        }
+        var rels = fixedRels
         for header in document.headers {
             rels.append(RelationshipDescriptor(
                 id: header.id, type: Header.relationshipType,
@@ -1185,10 +1361,16 @@ public struct DocxWriter {
             ))
         }
         for image in document.images {
+            // The typed model keeps a file name only. A source row whose
+            // target ends in that name is the same image wherever its media
+            // folder is, so its target stays.
+            let type = RelationshipType.image.rawValue
+            let source = sourceRels.first {
+                $0.id == image.id && $0.type == type && ($0.target as NSString).lastPathComponent == image.fileName
+            }
             rels.append(RelationshipDescriptor(
-                id: image.id,
-                type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
-                target: "media/\(image.fileName)", targetMode: nil
+                id: image.id, type: type,
+                target: source?.target ?? "media/\(image.fileName)", targetMode: source?.targetMode
             ))
         }
         for hyperlinkRef in document.hyperlinkReferences {
@@ -1197,30 +1379,7 @@ public struct DocxWriter {
                 target: hyperlinkRef.url, targetMode: "External"
             ))
         }
-        if !document.comments.comments.isEmpty {
-            rels.append(RelationshipDescriptor(
-                id: allocator.allocate(), type: CommentsCollection.relationshipType,
-                target: "comments.xml", targetMode: nil
-            ))
-        }
-        if document.comments.hasExtendedComments {
-            rels.append(RelationshipDescriptor(
-                id: allocator.allocate(), type: CommentsCollection.extendedRelationshipType,
-                target: "commentsExtended.xml", targetMode: nil
-            ))
-        }
-        if !document.footnotes.footnotes.isEmpty {
-            rels.append(RelationshipDescriptor(
-                id: allocator.allocate(), type: FootnotesCollection.relationshipType,
-                target: "footnotes.xml", targetMode: nil
-            ))
-        }
-        if !document.endnotes.endnotes.isEmpty {
-            rels.append(RelationshipDescriptor(
-                id: allocator.allocate(), type: EndnotesCollection.relationshipType,
-                target: "endnotes.xml", targetMode: nil
-            ))
-        }
+        rels.append(contentsOf: collectionRels)
         return rels
     }
 

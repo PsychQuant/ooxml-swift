@@ -93,6 +93,12 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
+- **第一次新增註解、註腳、尾註、清單定義或設定時，存檔會登記這個 part**（#203、PsychQuant/che-word-mcp#301）— 從檔案讀入的文件以前只在新增頁首、頁尾、圖片、超連結，或呼叫端自己標記時，才重寫 `[Content_Types].xml` 與 `word/_rels/document.xml.rels`。所以第一個註解會寫出 `word/comments.xml`，卻沒有 Override 與 relationship，Word 顯示空白的註解。現在比對的是這次實際寫出的 part。
+  - 重寫這兩個檔時不再當成刪除：只有分隔線的註腳與尾註、沒有回覆或已解決註解的 `commentsExtended.xml`、以絕對路徑指到的頁首頁尾、外部連結的圖片。它們以前會失去登記，檔案卻還在。
+  - 來源沒有的 `fontTable.xml`、`settings.xml`、`docProps/*` 不再被登記成不存在的 part；範本與含巨集文件的主 part 保留原本的 content type；圖片的 `Target` 與註解、註腳、尾註的 relationship id 保留來源的寫法；用單引號寫的 `[Content_Types].xml` 不再遺失原有的宣告。
+  - 刪掉最後一個註解、註腳或尾註後存檔，舊內容不再留在檔案裡。
+  - **行為改變**：來源的 rels 不合規時（例如同一個 id 宣告兩次、含 XML 註解），第一次新增上述 part 的存檔會以具名錯誤拒絕。以前存得出去，但新的 part 沒有登記。
+- **同一種 relationship 宣告兩次時，第二個不再無聲消失**（#201）— settings、numbering、註解、註腳、尾註的第二個關係原樣保留。styles 與 fontTable 指到兩個不同的 part 時，以既有的 `DocumentFormattingProfileError.duplicateRelationship` 拒絕寫出（PsychQuant/macdoc#196 的規則），以前第二個先被丟掉，這個檢查看不到。
 - **段落裡的內容控制項不再寫成 `w:p` 包 `w:p`**（#301）— 純文字與 `updateContentControl` 的新文字現在寫成 run；`replaceContentControlContent` 給段落 XML 時取出其中的 run，段落之間換行，段落格式不保留。body 層的控制項收到只有 run 的片段時，補上一個段落。以 `<m:oMath>`、`<mc:AlternateContent>` 開頭的內容原樣寫出，以前被當成純文字跳脫。`ContentControl.toXML()` 仍輸出 body 層的形式；它的純文字現在帶 `xml:space="preserve"`。`replaceContentControlContent` 收到只有註解的 XML 時，註解不會變成看得見的文字。段落在 `w:customXml` 或 `mc:AlternateContent` 裡時也一樣取出。
 - **行內控制項裡巢狀的控制項留在原位**（#302）— 改同一段的文字再存檔時，原本在文字前面的巢狀控制項以前會跑到文字後面。刪掉其中一個巢狀控制項時，其餘的也留在原位。
 - **`updateContentControl` 與 `replaceContentControlContent` 換掉整個內容**（#303）— 行內控制項裡巢狀的控制項以前會留在新內容後面，現在照說明一併移除，和 body 層的控制項一致。
