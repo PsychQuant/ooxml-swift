@@ -13,6 +13,16 @@ import Foundation
 /// so callers can mark the correct part dirty in `WordDocument.modifiedParts`
 /// instead of blanket-marking `word/document.xml`.
 internal enum DocumentWalker {
+    private struct PartParagraphVisitor: BodyChildVisitor {
+        typealias State = String
+
+        let initialState: String
+        let visit: (Paragraph, _ partKey: String) -> Void
+
+        mutating func visitParagraph(_ paragraph: inout Paragraph, state: inout String) {
+            visit(paragraph, state)
+        }
+    }
 
     // MARK: - Part-key constants
 
@@ -70,28 +80,15 @@ internal enum DocumentWalker {
         }
     }
 
-    private static func walkBodyChildren(_ children: [BodyChild], partKey: String, visit: (Paragraph, _ partKey: String) -> Void) {
-        for child in children {
-            switch child {
-            case .paragraph(let p):
-                visit(p, partKey)
-            case .table(let t):
-                walkTable(t, partKey: partKey, visit: visit)
-            case .contentControl(_, let inner):
-                walkBodyChildren(inner, partKey: partKey, visit: visit)
-            case .bookmarkMarker, .rawBlockElement:
-                // Body-level markers contain no paragraphs to visit (#212).
-                continue
-            }
-        }
-    }
-
-    private static func walkTable(_ table: Table, partKey: String, visit: (Paragraph, _ partKey: String) -> Void) {
-        for row in table.rows {
-            for cell in row.cells {
-                for para in cell.paragraphs { visit(para, partKey) }
-                for nested in cell.nestedTables { walkTable(nested, partKey: partKey, visit: visit) }
-            }
+    private static func walkBodyChildren(
+        _ children: [BodyChild],
+        partKey: String,
+        visit: (Paragraph, _ partKey: String) -> Void
+    ) {
+        // The visitor stores `visit`, but does not outlive this call.
+        withoutActuallyEscaping(visit) { visit in
+            var visitor = PartParagraphVisitor(initialState: partKey, visit: visit)
+            BodyChildWalker.walk(children, visitor: &visitor)
         }
     }
 

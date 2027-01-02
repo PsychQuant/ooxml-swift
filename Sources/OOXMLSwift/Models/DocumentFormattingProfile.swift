@@ -316,6 +316,15 @@ internal enum ProfileXML {
         for item in walk(copy) { item.sourceRange = nil }
         return String(decoding: try XmlTreeWriter.serialize(.synthesized(root: copy)), as: UTF8.self)
     }
+    /// `node` as a Foundation element. `XMLElement(xmlString:)` on Linux yields
+    /// an empty element when the string starts with an XML declaration (#289).
+    static func element(_ node: XmlNode) throws -> XMLElement {
+        var xml = try string(node)
+        if xml.hasPrefix("<?xml"), let end = xml.range(of: "?>") {
+            xml.removeSubrange(..<end.upperBound)
+        }
+        return try XMLElement(xmlString: xml.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
     static func walk(_ node: XmlNode) -> [XmlNode] { [node] + node.children.flatMap(walk) }
     static func child(_ node: XmlNode, _ name: String, ns: String = w) -> XmlNode? {
         node.children.first { $0.kind == .element && $0.namespaceURI == ns && $0.localName == name }

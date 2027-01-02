@@ -18,7 +18,10 @@ enum ContainerRootTag {
     /// fallback when `attributes` is empty (API-built parts that never went
     /// through the Reader). Headers / footers need the VML namespace family
     /// (`v`/`o`/`w10`) for watermarks; footnotes / endnotes only need the
-    /// core wordprocessingml + relationships pair.
+    /// core wordprocessingml + relationships pair. A prefix the content
+    /// uses beyond the template (a caller-preset `w14:paraId`) is declared
+    /// by `NamespaceDeclarationRepair` when the part is serialized
+    /// (PsychQuant/ooxml-swift#90), so the template itself stays minimal.
     static func defaultAttributes(for elementName: String) -> [(String, String)] {
         switch elementName {
         case "w:hdr", "w:ftr":

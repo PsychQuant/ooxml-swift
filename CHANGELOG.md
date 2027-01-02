@@ -10,6 +10,23 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Added
 
+- **`Paragraph.inlineFragments(showing:)`：把段落展開成依來源順序的片段，只供讀取**（#290）。typed model 把行內內容依種類分開存，同一個 run 裡的文字也接成一段，所以 `a<w:br/>bc` 和 `ab<w:br/>c` 讀起來一樣；含有 run 以外內容的 `w:ins`（例如別人在插入的文字裡又刪了字）整段留在 raw XML，從 `runs` 取文字會漏掉。
+  - 片段種類：文字、換行／分頁／分欄、定位字元、符號、公式、圖片、註腳與註解標記、欄位代碼。讀不懂的元素以 `.unsupported(name:xml:)` 列出，不會無聲略過；圖表、形狀、文字方塊與群組也是，即使裡面有圖片。沒有內容的標記（書籤、`w:proofErr` 等）不列，名單寫在 API 文件裡。
+  - 每個片段帶 run 的格式、外層的超連結／欄位／內容控制項／注音，以及由外到內的修訂（種類、作者、日期、id）。
+  - `semantic`：呼叫端標在 run 上的 `Run.semantic`（例如行內程式碼），只放在文字片段。
+  - `RevisionView`：`.accepted`（全部接受）、`.original`（全部拒絕）、`.all`。追蹤的格式變更不套用。
+  - `Paragraph.markRevisions` 與 `isMarkVisible(in:)`：段落標記本身的修訂。段落標記被刪除時，內容接到下一段。
+  - `[BodyChild].blocks(showing:)`：依指定的修訂檢視列出段落與表格，標記不在該檢視裡的段落接到下一段（`BodyBlock`），中間夾著書籤或註解範圍的標記時也一樣。表格列的插入與刪除不套用。
+  - raw XML 裡只有空白的 `w:t`，讀取介面會還原；寫出的 raw XML 不變，仍是 #249。行內 `w:sdt` 之後的空白仍受 #249 的形態 2a 影響。
+  - 讀檔時多記下 run、`w:fldSimple`、巢狀內容控制項的子元素順序。這些紀錄不參與 `==`，也不寫出；對應的內容被改過之後就不再使用。寫檔與接受／拒絕修訂的行為不變。
+- **`DocxForm`：回報缺少的段落 ID、字級推定的依據，並可預覽表格選取**（macdoc#373、#374、#375）。`classify` 的順序與回傳型別、字級的推定方式都不變。
+  - `FormClassifier.classificationReport(documentXML:numberingXML:withCells:)` 回傳 `ClassificationReport`：分類結果，加上讀不到 `w14:paraId` 的段落數。
+  - `FormResult.fieldSizeEvidence`（`FieldSizeEvidence`）：推定字級時的填寫段落數、有明確字級的段落數與實際採用的樣本數。沒有寫明、從樣式繼承的字級仍不解析。
+  - `FormPlan.previewTableDefaults(in:)` 列出 `apply` 會選取或略過的儲存格（`TableCellPreview`：座標、原因、段落 ID、前 30 字），不改檔案。
+- **`DocxForm`：`FormComparison.compare` 比對兩份填好的同一張表**（macdoc#333）。同一層的表格依文字相同的儲存格與格線配對並維持順序，巢狀表格在配對到的儲存格裡各自配對；找不到對應的表回報為只有一份有。儲存格依格線位置配對，回報文字（含清單項目符號、舊式核取方塊與下拉欄位的狀態）、`w:highlight`、`w:shd`、`w:sym` 的字型、垂直合併延續格裡的文字，以及 `docProps/core.xml` 作者與最後修改者的不同；兩份都有的內容不列出，追蹤修訂刪除或移走的文字不算。列數、欄數或合併方式不同的表、格線無法判讀的表各只回報一次，不逐格比。表格以外的段落、文字方塊、圖片、自動編號、字色、底線、刪除線、整段或整格的底色，以及來自樣式的螢光與底色都不比。主文件的根元素不是 `w:document` 時丟出 `FormComparisonError`。只讀，不寫任何檔案。
+- **可以在 Linux 上編譯與測試**（#289）— `OOXMLSwift` 在 Linux 用 swift-crypto 取代 CryptoKit；macOS 的相依套件不變。CI 現在在 macOS 與 Linux 都實際執行測試，以前只在 macOS 編譯（#235）。
+  - Linux 的 Foundation 有幾處和 macOS 不同，會無聲讀錯、刪檔或當掉，都改成兩邊一致：`XMLParser.parse()` 對中途截斷的 XML 回報成功；`attribute(forName:)` 找不到預設命名空間元素的屬性；`localName`、`prefix`、`uri` 對沒有前綴的節點會讀到無效的記憶體；`replaceItemAt` 失敗時會刪掉既有的檔案。
+  - 套件裡的 `XMLElement` 是 `FoundationXML` 的型別，Linux 上的呼叫端要自己 `import FoundationXML`。
 - **`<w:rFonts>` 帶 `w:cs` 的文件可以升級成 typed 腳本，不再整份落 raw**（#260）：reverse 讀到 run 或段落標記的 `<w:rFonts>` 帶 `w:cs`（或 `w:cstheme`）時，原本以 `rFonts-attr` 放棄整個 `word/document.xml`。typed model 的 writer 設字型時寫出的正是四個屬性都有的 `<w:rFonts w:ascii=… w:hAnsi=… w:eastAsia=… w:cs=…/>`，所以 che-word-mcp 自己產生、只設過字型的文件，匯出的腳本只剩一行 JSON。
   - `RunPayload` 新增三個選填欄位：`fontCs`（`w:cs`）、`fontCsTheme`（`w:cstheme`）、`fontAttributeOrder`（`<w:rFonts>` 屬性在來源裡的順序）。三者都放在 `init` 參數的最後、預設 `nil`，既有呼叫端不必改。
   - 只加欄位不夠：typed writer 的屬性順序是 `ascii hAnsi eastAsia cs`，reducer 固定寫 `ascii eastAsia hAnsi …`（Word 的順序），重建後位元組不同，文件會改以 `byte-mismatch` 落 raw。所以 reverse 在來源順序與 reducer 的固定順序不同時，把來源順序記進 `fontAttributeOrder`，reducer 照這個順序寫回；順序相同時不記。
@@ -19,12 +36,34 @@ All notable changes to ooxml-swift will be documented in this file.
   - **行為改變**：`<w:rFonts>` 屬性順序和 reducer 不同、但不帶 `w:cs` 的文件（例如 `ascii hAnsi eastAsia`），以前是 `byte-mismatch`，現在也會升級。
   - 範圍：記錄的只有 `<w:rFonts>` 的屬性順序，`<w:rPr>` 子元素的順序仍須與 reducer 相同。九個屬性以外的 `<w:rFonts>` 屬性照舊以 `rFonts-attr` 落 raw。`appendParagraph` 的 op 快速路徑沒有改：帶 `rFonts.cs` 或 `rFonts.csTheme` 的 run 仍走 typed 路徑，寫出的位元組與以前相同。
 
+- **`word/settings.xml` 的 `<w:documentProtection>` 有了型別模型，可以讀取、設定、移除**（#113）：以前這個元素只留在原樣保存的設定樹裡，呼叫端看不到文件有沒有限制編輯，也沒有 API 能加上或拿掉限制。新增 `WordDocument.documentProtection: DocumentProtection?`（`nil` 表示沒有這個元素）與值型別 `DocumentProtection`，欄位是 `edit`（`none`／`readOnly`／`comments`／`trackedChanges`／`forms`，不認得的值以 `.unknown(原字串)` 保留）、`formatting`、`enforcement`；其餘屬性（密碼雜湊用的 `w:hashValue`、`w:saltValue`、`w:spinCount`、`w:algorithmName`，以及舊式的 `w:hash`、`w:salt`、`w:crypt*`）依原順序放在唯讀的 `preservedAttributes`，寫回時原樣輸出。
+  - 讀：依元素的 local name 比對，Strict 命名空間的設定檔一樣讀得到；開關值 `1`／`true`／`on` 與 `0`／`false`／`off` 都認得。屬性不存在時 `edit` 是 `.none`，`formatting` 與 `enforcement` 是 false。讀取不會把 `settings.xml` 標成已修改。
+  - 寫：值沒有變就不動這個元素。沒有動到設定的存檔，`settings.xml` 逐位元組不變；因為其他設定（追蹤修訂、`evenAndOddHeaders`）而重寫時，元素的屬性、順序與值照舊。值有變時只改有變的屬性，密碼雜湊留著。原本沒有元素時，插在 `CT_Settings` 規定的位置（`doNotTrackFormatting` 之後、`autoFormatOverride` 之前）。設為 `nil` 時移除元素。
+  - 不計算也不驗證密碼雜湊：`DocumentProtection(edit:formatting:enforcement:)` 建出來的保護沒有密碼。把這樣的值指定給有密碼的文件，會換掉整個元素，雜湊也一併拿掉。`hasPasswordHash` 可以查元素是否帶有雜湊。
+
 ### Changed
 
 - **DocxForm：`rewriteDocument` 可指定讀取上限與暫存目錄前綴**（#240 的其中兩項）— `DocxPackage.rewriteDocument` 新增三個有預設值的參數：`limit` 與 `maxEntries` 原樣傳給 `read`（與 `read`／`readParts` 相同，預設仍是 512 MB 與 10,000 個 entry），路徑由模型提供的呼叫端可以收更低的上限；`stagingPrefix` 決定輸出檔旁那個私有暫存目錄的名稱前綴。預設前綴由 `.macdoc-form-` 改為 `.docx-form-`（`DocxPackage.defaultStagingPrefix`），不再帶單一呼叫端的名字。前綴為空、超過 64 個位元組、或含 `/`、`\`、控制字元（U+0000 到 U+001F、U+007F 到 U+009F，含 NUL）時，在讀寫任何東西之前就以 `writeFailed` 拒絕；其他檔案系統不接受的前綴（例如 APFS 不收未指派的字碼）要到建立暫存目錄時才會失敗，不留下任何輸出，訊息會指出是哪個前綴。`DocxPackageError.tooLarge` 的訊息改為寫出實際套用的上限：不是整數 MB 時改用 KB 或位元組（以前 2999 個位元組的上限會寫成 0 MB，1.5 MB 會寫成 1 MB），整數 MB 的訊息不變；`read` 與 `readParts` 的訊息相同。既有呼叫不需要改。訊息裡的 CLI 旗標名稱（#240 第一項）這次沒有動，要與 macdoc 的 CLI 測試一起調整。
 
+- **內部重構：走訪 `BodyChild` 的共用機制 `BodyChildVisitor`／`BodyChildWalker`，`DocumentWalker.walkAllParagraphs` 先改用它**（#28 的第一步）。各個手寫的 walker 各自決定要不要進表格儲存格、巢狀表格與 content control；現在由 visitor 的三個屬性寫明，預設都進入。沒有公開 API，走訪的順序與範圍都和以前相同。
+  - 分成唯讀與可修改兩個版本，耗時都與表格列數成正比。`Table.rows`、`TableRow.cells`、`TableCell.paragraphs` 是計算屬性，以 `table.rows[r].cells[c].paragraphs[p]` 逐段傳成 `inout` 時，每一段都會複製整個 `rows` 陣列，耗時隨列數平方成長。每次讀檔的書籤 id 校正都會走訪全文，所以兩個版本都不用這種寫法，並各有一個列數 1000 對 4000 的比例測試。
+  - 可修改的版本寫回儲存格時不改變段落與巢狀表格的數量，所以儲存格的區塊順序紀錄（#248）仍然有效。
+  - 其餘 walker 還沒有改用：取代文字、文字搜尋、修訂傳遞、欄位更新各需要能擲出錯誤的 visit、提早結束、列欄位置或是否在 body 頂層的資訊，目前的 protocol 沒有提供。
+- **`Endnote` 與 `EndnotesCollection` 搬到自己的檔案**（#46）：`Models/Footnote.swift` 原本同時放了註腳與章節附註兩組型別，現在拆成 `Footnote.swift`（`Footnote`、`FootnotesCollection`、`FootnoteError`）與 `Endnote.swift`（`Endnote`、`EndnotesCollection`、`EndnoteError`）。純搬移，宣告內容與行為都沒有改變。
+
+- **`updateAllFields(isolatePerContainer:)` 的語意寫成文件，並整理標題計數的宣告位置**（#47、#49、#50）：新增 `references/updateAllFields-isolation.md`，說明兩種模式下計數器的範圍、回傳值、標題重設在容器裡的行為，以及哪些 part 會被標成已修改；函式的 doc comment 連到這份文件，並新增 `UpdateAllFieldsIsolationSemanticsTests` 逐列對應。程式行為沒有改變：註腳與章節附註的標題計數基準改為整組宣告一次（和它們的計數器一致），並在四個容器迴圈與走訪函式上註明這個 `inout` 參數在容器端不會被寫入。
+
 ### Fixed
 
+- **讀 Strict 格式（ISO/IEC 29500-1）的 .docx 時，內文文字、字元格式與表格屬性不再消失**（#308）。Strict 文件的 `w:` 綁在 `http://purl.oclc.org/ooxml/wordprocessingml/main`；reader 有五處以命名空間比對時只認得 Transitional 的 URI，找不到 `w:t`、`w:rPr`、`w:tblPr` 的子元素，文字讀成空字串而不報錯。文字與字元格式從 v3.8.0 開始，表格屬性從 v2.0.0 就讀不到。
+  - 這五處改用 `isWordprocessingMLNamespace`，兩個 URI 都接受（清單沿用 `PackageInspector.wordprocessingNamespaces`）。其他命名空間的 `t`、`rPr` 仍然不當成 WordprocessingML。
+  - 編輯 Strict 文件的內文再存檔，文字留在原處，`word/document.xml` 的 `w:` 維持原本的 Strict URI。
+  - 還沒有涵蓋的（#309）：Strict 專用的寫法讀不到，例如帶單位的長度（`w:w="250pt"`、`"100%"`）、`start`／`end` 對齊與縮排，被編輯到的段落或表格存檔後會少掉這些值；樣式、頁首頁尾、圖片與超連結的關聯也還沒有支援 Strict。
+- **填寫 `// @slot-raw` 的段落時，表單標籤不再跟著套上待填空格的底線**（macdoc#343）。以前整段套用最長的 run 的格式，待填空格比標籤長時，標籤也加了底線。
+  - 主要格式改取有可見文字的 run 中最長的一個；只有空白或 `_` 的 run 不算，除非整段都是。
+  - 範本有帶底線、只含空白的 run 時，填入值裡連續 3 個以上的半形空格另成一個 run，套用最長的待填空格的格式；段首的空格當成縮排，不拆。全形空格與不斷行空格不在此列。所以填完的段落可以有好幾個 run，以前固定是一個。
+- **slot 的填寫值含換行或 tab 時報錯，不再無聲寫成別的內容**（macdoc#325）。DSL、`appendParagraph`、`setRuns` 與 `// @slot-raw` 四種寫法都檢查 LF、CR 與 tab，錯誤指出 slot 名稱與行號，不附填寫的內容。沒有改過的預設值照樣可以重播：原文有換行或 tab 的段落，匯出時改用 `// @slot` 指示行並保留原文。
+  - 解碼字串跳脫時逐 Unicode scalar 處理，`\n`、`\t` 後面接組合符號或 ZWJ 時不再變成一般文字（#285 的一部分；以組合符號開頭的字串仍無法匯入，但會報錯）。
 - **`WordDSLSwift` 寫出的文字，頭尾有空白時 `<w:t>` 帶 `xml:space="preserve"`**（#259）。以前 DSL 建的 run 都不帶這個屬性，Word 會把 `<w:t>` 頭尾的空白去掉，所以段落裡格式不同的文字相鄰時（一般字接斜體、斜體接超連結）交界處的空格不見，字黏在一起。
   - DSL 建 run 的每一處（一般段落、Tab／換行／書籤所在的段落、超連結、表格儲存格）現在依 typed serializer 的同一條規則（頭或尾是空白，或有連續兩個空白）設定 `RunPayload.preserveSpace`。
   - **行為改變**：只有純文字、而文字符合上面那條規則的 DSL 段落（例如 `Paragraph { "  indented" }`、`Paragraph { "a  b" }`），op log 從一個 `appendParagraph(text:)` 變成 `appendParagraph(text: "")` 加一個只有一個 run 的 `setRuns`。這與 `ReverseExtractor` 對同一種 run 的寫法相同；`appendParagraph` 的 `text` 寫出的 `<w:t>` 沒有辦法帶屬性。不符合規則的段落（頭尾沒有空白，中間也沒有連續兩個空白）不變。空白的判定是 Swift 的 `Character.isWhitespace`。`setRuns` 以段落的 id 找段落，所以 id 是空字串、或與前面的段落重複時，仍用 `appendParagraph(text:)`：文字留在原來的段落，但沒有 `xml:space="preserve"`，頭尾的空白在 Word 裡一樣會被去掉。
@@ -48,10 +87,11 @@ All notable changes to ooxml-swift will be documented in this file.
     - slot 不會綁到已經被 undo 的 `setRuns`。
     - 無法填入的 slot 改丟 `slotDesignationFailure`：同一個 paraId 有兩個以上的頂層段落（以前會把第一段的文字寫進每一段，不填值也會；先刪除再以同一個 paraId 新增的段落只算新的那一個）、段落沒有可替換的文字、最後的內容來自後面的 `setText`／`setParagraphContent`（例如帶書籤的段落）或段落後來被刪除、paraId 是空字串、slot 名稱或 paraId 有指示行寫不進去的內容（頭尾空白、任何換行或控制字元；單獨的 `\r` 也會結束 `//` 註解，後面的字會變成腳本裡的程式碼）。
     - 沒有指定 slot 時，匯出結果不變。
-  - **以前匯出的腳本**：沒有 slot 的，以及 `ReverseExtractor` 產生的 log（`macdoc word reverse`、`export_script` 的預設路徑）匯出的帶 slot 腳本，照常可以匯入。下列三種帶 slot 的腳本現在會被拒絕，要重新匯出；前兩種的 slot 本來就沒有作用，填什麼都不會進到文件；第三種會蓋掉其他段落的文字：
+  - **以前匯出的腳本**：沒有 slot 的，以及 `ReverseExtractor` 產生的 log（`macdoc word reverse`、`export_script` 的預設路徑）匯出的帶 slot 腳本，照常可以匯入。下列四種帶 slot 的腳本現在會被拒絕，要重新匯出；前兩種的 slot 本來就沒有作用，填什麼都不會進到文件；第三種會蓋掉其他段落的文字；第四種分不出換行是原文還是填寫的內容（macdoc#325）：
     - 用 3.22.0 或更早版本，從 `source: .word` 的 log（例如 `apply(operations:source: .word)` 或同等的 sidecar）對單純段落指定 slot 匯出的腳本。
     - 用 3.22.0 或更早版本，從後面還有 op 蓋掉同一段落的 log 匯出、而且內文引用的預設值不是空字串的腳本。
     - `// @slot` 指到的 paraId 有兩個以上段落的腳本。內文引用同一個 slot 的兩個段落（`Paragraph(…) { slot }` 寫兩次）仍然可以匯入，兩段都套用同一個值。
+    - slot 寫在 `Paragraph` 內文、預設值含換行或 tab 的腳本，即使沒有改過值。
 - **XML 空白的判定改成逐 Unicode scalar，不再漏掉 CRLF**（#256、#257）。Swift 把 CR LF 當成一個 `Character`，它不等於 `" "`、`"\t"`、`"\n"`、`"\r"` 中的任何一個，逐 `Character` 比對這四個會漏掉它（與 #163 同一個成因）。新增內部的 `Character.isXMLWhitespace`（U+0020、U+0009、U+000A、U+000D，逐 scalar），下列三處改用它：
   - `OperationReducer.setFragmentText`：`setRunFormatInRange` 拆開 run 之後，頭或尾是 CRLF 的片段現在也帶 `xml:space="preserve"`（#256）。頭尾改看第一個與最後一個 scalar，所以「空格加組合符號」開頭的片段也算。
   - `WhitespaceOverlay`：`<w:t`、`<w:delText` 後面直接接 CRLF 時現在被認成標籤名稱的邊界。以前這個元素不被計數，同一個 part 裡它之後的保留空白序號都錯位一格（#257）。
@@ -63,9 +103,67 @@ All notable changes to ooxml-swift will be documented in this file.
   - 同一個寫法的另外兩處一併處理：讀檔時校正書籤計數器（書籤 id 是 `Int.max` 的檔案以前一讀就 trap，現在略過這種 id，計數器從一般範圍的最大 id 之後開始），以及 `rId` 配號（`rId9223372036854775807`；寫檔時與編輯時新增關聯都經過同一個配號器）。
   - `addHeaderOfType`、`cloneHeaderForSection` 用檔名 `headerN.xml` 的 `N` 算下一個索引，也改用同一條規則。
 
-### Changed
-
-- **`updateAllFields(isolatePerContainer:)` 的語意寫成文件，並整理標題計數的宣告位置**（#47、#49、#50）：新增 `references/updateAllFields-isolation.md`，說明兩種模式下計數器的範圍、回傳值、標題重設在容器裡的行為，以及哪些 part 會被標成已修改；函式的 doc comment 連到這份文件，並新增 `UpdateAllFieldsIsolationSemanticsTests` 逐列對應。程式行為沒有改變：註腳與章節附註的標題計數基準改為整組宣告一次（和它們的計數器一致），並在四個容器迴圈與走訪函式上註明這個 `inout` 參數在容器端不會被寫入。
+- **`wrapCaptionSequenceFields(insertBookmark: true)` 的書籤標記跟著 SEQ 欄位走**（#24）。包住 SEQ 欄位的 `<w:bookmarkStart>`／`<w:bookmarkEnd>` 兩個 run 原本沒有繼承來源 run 的 `position`。從檔案讀進來的段落，run 都帶 `position`，寫出時依它排序，沒有 `position` 的標記會被排到段落最後，書籤就不再包住欄位（與 PsychQuant/che-word-mcp#267 修掉的 SEQ run 問題同一類）。現在兩個標記 run 與 SEQ run 一樣繼承來源 run 的 `position`。
+  - 程式建立的段落（run 沒有 `position`）輸出不變。
+- **tree／op-log 路徑改顏色時，一併移除 `<w:color>` 上的 theme 色**（#225）。`.setRunFormat` 的顏色原本只改既有 `<w:color>` 的 `w:val`，節點上的 `w:themeColor`／`w:themeTint`／`w:themeShade` 留著；Word 以 theme 色優先，所以原本帶 theme 色的 run 改色後畫面上沒有變化。現在設 `w:val` 時移除這三個屬性，與 typed 路徑 `RunProperties.color` 的規則（#223）一致。
+  - `<w:u>` 上底線自己的 theme 色不受影響；不改顏色的 `.setRunFormat` 也不動 theme 色。
+- **追蹤修訂的設定改用 `<w:trackRevisions/>` 讀寫**（#227）。以前讀寫的是 `<w:trackChanges/>`，WordprocessingML 沒有這個元素（設定是 `w:trackRevisions`，ECMA-376 Part 1 §17.15.1.90）。結果是兩個方向都看不到對方：Word 存成審閱模式的文件讀進來是「沒有追蹤」，`enableTrackChanges()` 之後存的檔案在 Word 裡追蹤修訂是關的。
+  - 讀：`<w:trackRevisions>` 存在時由它的值決定（`w:val="0"`／`false`／`off` 是關）；不存在時才看舊的 `<w:trackChanges>`，所以舊版存的檔案仍讀成有追蹤。
+  - 寫：寫 `<w:trackRevisions/>`，放在 `CT_Settings` 規定的位置（`revisionView` 之後、`doNotTrackMoves` 之前）。`trackRevisions` 排序用的後繼元素表依 `wml.xsd` 補齊；以前 66 個裡少了 28 個，來源檔裡旗標之後第一個出現的元素不在表裡時會插錯位置。`evenAndOddHeaders` 的那張表這次沒有動。
+  - **行為改變**：Word 存成審閱模式的文件，`isTrackChangesEnabled()` 現在是 true；以前因為讀成 false 而丟出 `trackChangesNotEnabled` 的操作，現在會執行並產生 revision。這種文件沒有呼叫過 `enableTrackChanges(author:)`，revision 的作者是預設的 `Unknown`。
+  - 舊檔的轉換：只有 `<w:trackChanges/>` 的檔案，`settings.xml` 下一次被重寫時（改追蹤設定或 `evenAndOddHeaders`）會換成 `<w:trackRevisions/>`。用 `DocxWriter.write(_:to:)` 存檔而沒有動到設定時不會重寫，舊元素留著；`DocxWriter.writeData(_:)` 每次都重寫所有 part，舊元素一律換掉。`settings.xml` 被重寫而追蹤是關的時候，明寫為關的 `<w:trackRevisions w:val="0"/>` 會被拿掉（沒有這個元素就是關）。
+- **`getImages()` 回報表格、區塊層內容控制項、超連結、簡單功能變數裡圖片的實際尺寸**（#136）。尺寸查找原本只看頂層 body 段落的 run，表格儲存格（含巢狀表格）、區塊層內容控制項、超連結、`<w:fldSimple>` 裡的圖片一律是 `0x0`，和 body 沒有引用的圖片分不出來。現在先走訪一次 `word/document.xml` 的所有段落建索引再查表。
+  - header／footer／註腳不在走訪範圍：它們有各自的 rels，同一個 rId 指的是別的東西。
+  - 同一張圖被引用多次時的取法不變（段落內取第一個，段落之間取文件順序最後一個）。
+  - 還沒有涵蓋的：段落層內容控制項與 `<mc:AlternateContent>` 裡的圖片（內容是原始 XML 字串，沒有 `Drawing`），以及 tree-backed 讀法（`wireTreeBackedViews: true`）下段落的 `runs` 不帶 `drawing`，這幾種尺寸仍是 `0x0`。
+  - `updateImage`、`setImageStyle`、`deleteImage` 找圖片的範圍這次沒有動。
+- **byte-mismatch 的診斷字串不再帶文件內容**（#94）。`ReverseExtractor.byteMismatchLocator` 原本把來源與重建結果在第一個差異點前後各 24 bytes 原樣放進 `FormGap.xmlPath`，測試失敗訊息也會印出來，私有文件的文字可能因此進到 log。現在只回報結構：`byte@<offset> src-len=<n> out-len=<m> src=<元素路徑> (<位置種類>) out=<元素路徑> (<位置種類>)`。
+  - 元素路徑由元素名稱與同名兄弟的序號組成（例如 `/w:document[1]/w:body[1]/w:p[3]/w:r[2]/w:t[1]`），差異落在屬性裡時加上屬性名稱（`/@w:val`）。位置種類是 `text`、`start-tag`、`attribute-value`、`end-tag`、`comment`、`cdata`、`processing-instruction`、`declaration`、`markup-boundary`、`end-of-data` 之一。
+  - 文字、屬性值、註解、CDATA、處理指令的內容都不會出現。名稱只要含 `A-Z a-z 0-9 _ . : -` 以外的字元，或長度超過 64 bytes，就寫成 `?`。
+  - **行為改變**：`xmlPath` 仍以 `byte@<offset>` 開頭，但後面不再有 `src=…` `out=…` 的原文片段；解析這個字串的呼叫端需要調整。
+- **讀進來的原樣 XML（OMath 等）重新輸出時，空元素不再被展開成長形式**（#220）：reader 用 `XMLElement.xmlString` 擷取原樣保留的子樹，Foundation 會把 `<w:rFonts …/>`、`<w:i/>` 這類空元素寫成 `<w:rFonts …></w:rFonts>`。含 OMath 的段落只要被重新序列化，數學式裡的每個空元素都變成長形式，檔案變大，也和 Word 的輸出不一致。現在所有原樣擷取（OMath、smartTag、customXml、內容控制項內容、未辨識的子元素等）都以 `.nodeCompactEmptyElement` 輸出，空元素維持自閉合。有內容的元素不受影響。反過來，來源裡寫成 `<a></a>` 的空元素，在段落被重新序列化時會變成 `<a/>`（以前是 `<a/>` 變成 `<a></a>`）；沒有被改動的段落走位元組保留的路徑，不受影響。
+  - 讀公式文字的 `OMMLParser` 一併調整，`<m:sub/>` 與 `<m:sub></m:sub>` 都讀成空欄位。它以前只認得長形式，遇到自閉合的空欄位會拿到內層公式的同名欄位：隱藏上下限的 `∑xᵢ` 會讀成 `∑ixi`，全文擷取、文字定位與取代都受影響。現在每個欄位只取自己的直接子元素，根號也只看自己的 `m:radPr` 有沒有標 `m:degHide`。
+  - 順帶的行為改變：巢狀下標 `(xᵢ)ⱼ` 的文字從 `xii` 變成 `xij`；檔案裡標了 `<m:degHide m:val="1"/>` 但仍留著內容的根次，不再出現在公式文字裡。
+- **`XmlTreeReader` 接受 XML 1.0 允許的非 ASCII 名稱字元**（#126）：元素名稱、屬性名稱、命名空間前綴與 PI target 以前只認 ASCII，遇到合法的 Unicode 名稱（例如 `<é.math:oMath xmlns:é.math="…">`）就在第一個 UTF-8 位元組丟出 `unexpectedCharacter`。`document.xml` 內文含這種名稱的檔案，`DocxReader.read` 讀不進來，存檔時 writer 重新剖析序列化結果也會失敗。
+  - reader 現在在名稱裡逐一解碼 UTF-8 scalar，依 XML 1.0 第五版的 `NameStartChar`、`NameChar` 範圍判斷。ASCII 名稱走原本的路徑，行為不變。位移與 `sourceRange` 仍以位元組計；名稱存成解碼後的字串，重新輸出時與來源位元組相同。
+  - 仍然會被拒絕的：不在上述範圍內的字元（例如 `×`、全形空白）；只能出現在非首位的字元放在名稱開頭（例如組合符號 U+0301、`·`）；名稱裡不合法的 UTF-8（沒有前導位元組的 continuation byte、截斷、overlong、surrogate、超過 U+10FFFF）。
+  - 名稱改為逐碼位比較：結尾標籤必須與起始標籤逐碼位相同，命名空間前綴也逐碼位區分。Swift 的 `String ==` 把 `é` 的合成形（U+00E9）與分解形（U+0065 U+0301）視為相等，XML 不這樣比。前綴與 local name 改以 `:` 這個碼位切分；原本以 `Character` 找冒號，冒號後面接 U+200D 這類會併入同一個字位的名稱字元時找不到。
+  - **行為改變**：名稱裡出現不合法的 UTF-8 時，`unexpectedCharacter` 回報的字元是 U+FFFD，位移指向第一個出錯的位元組，`errorDescription` 會寫明可能是 UTF-8 編碼的問題。以前回報的是把該位元組當成 Latin-1 讀出來的字元（例如 `Ã`）。其他位置遇到非 ASCII 字元時，回報的是整個字元，不再是它的第一個位元組。PI target 後面不留空白、直接接不合法 UTF-8 的 PI，以前會被接受，現在是錯誤。
+  - 已知限制：非 ASCII 前綴宣告在 part 根元素（`<w:document>`、頁首、頁尾、註腳、尾註的根）上時，`DocxReader.read` 仍然拒絕。根元素屬性名稱另有一道只收 ASCII 的檢查（`DocxReader.validateAttrName`，XML 強化時加的），這次沒有動。宣告在內層元素上的可以讀。
+  - 範圍：只改 reader 讀名稱的部分。文字節點與屬性值裡不合法的 UTF-8 仍以 U+FFFD 取代。`XmlNode`、`XmlAttribute` 上以 `String ==` 比對名稱的查詢（例如 `attributeValue(prefix:localName:)`）仍然不分合成形與分解形。
+- **`replaceContentControlContent` 依 namespace 判斷結構元素，並拒絕解析不了的片段**（#254）：寫入前的檢查原本是對內容原文找 `<w:sdt`、`<w:body`、`<w:sectPr` 三個子字串，看的是 prefix 的文字。以 `<w:` 開頭的內容會被 writer 原樣寫進 `<w:sdtContent>`；這種片段只要在後面改用另一個綁到 WordprocessingML namespace 的 prefix（例如 `<w:p/><x:sdt xmlns:x="…/wordprocessingml/2006/main">`），或用預設 namespace，結構元素就能寫進去；標籤不平衡的片段（例如 `<w:p/></w:p><w:p>`）也照樣寫入，`document.xml` 因此不是 well-formed。
+  - 檢查跟著 writer 的分法走，兩邊共用同一個判斷（`ContentControl.isMarkupContent`）：以 `<w:` 開頭的內容是 XML 片段，會原樣寫入；其餘是純文字，由 writer 跳脫後包成 `<w:p><w:r><w:t>`。
+  - 片段放進一個合成的外層元素再做 namespace-aware 解析。外層的 namespace 宣告取自 writer 替這份文件寫出的 `<w:document>` open tag：`documentRootAttributes` 裡所有的 `xmlns` 與 `xmlns:*`，加上 root 沒有宣告時 writer 一定會補的 `w`（transitional 的 WordprocessingML namespace）與 `r`。
+  - 結構元素是 local name 為 `sdt`、`body`、`sectPr`，而且符合下列任一條件的元素：namespace 是 WordprocessingML（transitional 或 strict），不論用哪個 prefix；或者字面上寫成 `w:` prefix，不論 `w` 綁到哪個 namespace。這種元素不論在哪一層都丟 `WordError.disallowedElement`。保留字面 `w:` 這一條，是因為本套件的 reader 只看 local name 辨認元素，`<w:sdt xmlns:w="urn:…">` 寫進去之後，下次讀回來就是一個巢狀的內容控制項。錯誤裡的名稱維持 `w:sdt`、`w:body`、`w:sectPr`，回報的是文件順序上的第一個。開頭的 XML 宣告仍然回 `disallowedElement("<?xml")`。
+  - 片段解析失敗丟既有的 `WordError.parseError`，沒有新增 error case：不平衡的標籤、寫出後的 root 與片段都沒有宣告的 prefix、不合法的限定名稱（例如 `w:a:b`）、片段中間的 XML 宣告、未定義的 entity。prefix 沒有宣告時，訊息會寫出是哪一個 prefix，呼叫端要在片段裡自己宣告。
+  - 純文字不做 XML 解析：`Tom & Jerry`、`a < b` 這類內容和以前一樣收下，寫出時由 writer 跳脫。文字裡出現 `<w:sdt`、`<w:body`、`<w:sectPr` 字樣時，和以前一樣回 `disallowedElement`。不是以 `<w:` 開頭的標記（開頭有空白、第一個元素用別的 prefix）對 writer 來說也是文字，會被跳脫成看得見的文字，不會破壞 `document.xml`，所以照舊收下；要寫入標記，內容必須以 `<w:` 開頭。唯一的例外是以結束標籤開頭的內容（例如 `</w:p><w:p>`）：那只可能是切錯位置的片段，現在回 `parseError`，不再被當成文字寫進去。
+  - **行為改變**（只發生在以 `<w:` 開頭的片段）：
+    - `w:sdtPr`、`w:sdtContent`、`w:sdtEndPr`、`w:bodyDiv` 這類只是名稱開頭相同的元素不再被誤擋；註解、CDATA、文字、屬性值裡出現的 `<w:sdt` 也不再被當成元素。
+    - 過去會被收下的不平衡片段與未宣告 prefix 的片段現在被拒絕，那種片段寫進文件本來就不是 well-formed。
+    - 先看整個片段能不能解析，再回報結構元素：沒有關閉的 `<w:sdt>` 以前回 `disallowedElement("w:sdt")`，現在回 `parseError`。
+  - 程式建立的文件（`documentRootAttributes` 是空的）以 writer 實際寫出的 root open tag 當作 namespace 脈絡，所以 `r:`、`w14:` 這些 writer 會宣告的 prefix 在片段裡可以直接使用。從檔案讀進來的文件，root 沒有宣告 `r` 時片段同樣可以直接用 `r:`；`w14` 只有在文件的段落帶 `w14:paraId` 時 writer 才會補宣告，所以不算在內，片段要用就得自己宣告。
+  - doc comment 原本把這項檢查稱為 whitelist，改成實際的規則：只擋三個結構元素的禁止清單，加上片段必須能解析。
+- **`FieldParser.parse(paragraph:)` 現在也回報超連結、`w:fldSimple`、`mc:AlternateContent` 的 fallback、行內內容控制項（SDT）裡的欄位**（#26）：以前只掃段落的直屬 run，這四種位置裡的欄位（例如包在超連結裡的 `SEQ`，或 `<w:fldSimple w:instr=" SEQ Table \* ARABIC ">`）完全不會出現在結果裡。
+  - 新增 `ParsedFieldLocation`（`.paragraphRun`、`.hyperlinkRun(hyperlinkIndex:)`、`.fieldSimple(index:)`、`.alternateContentFallbackRun(alternateContentIndex:)`、`.contentControl(index:)`）與 `ParsedField.location`。`ParsedField` 的初始化式多一個參數 `location`，預設值是 `.paragraphRun`，既有呼叫端不用改。
+  - **呼叫端要注意**：`startRunIdx`、`endRunIdx`、`cachedResultRunIdx` 是相對於 `location` 所指的 run 陣列，只有 `.paragraphRun` 的索引才能拿去索引 `Paragraph.runs`。`fldSimple` 沒有 `fldChar` run，起訖索引是 `-1`，`cachedResultRunIdx` 指向 `fieldSimples[index].runs` 裡第一個有文字的 run；內容控制項的內容是 XML 字串而不是 run，起訖索引是 `-1`，`cachedResultRunIdx` 是 `nil`。
+  - 回傳順序是 `Paragraph.toXML()` 輸出子元素的順序：reader 記了來源位置的子元素依位置排，由 API 建立、沒有位置的排在後面。只有直屬 run 的段落，結果與以前相同。
+  - `mc:Choice` 不解析：它與 fallback 是同一份內容，兩邊都回報會把一個欄位算成兩個。巢狀在行內內容控制項裡的內容控制項也會掃，回報的是外層控制項的索引。
+  - `updateAllFields` 的結果不變：只有直屬 run 的 `SEQ` 會計數與改寫，這四種位置裡的 `SEQ` 仍然不計數、不改寫。以前是解析不到，現在是解析到之後略過，避免把容器內的索引當成段落直屬 run 的索引去改寫。
+  - 還沒有涵蓋的：超連結或 `fldSimple` 裡不是 run 的子元素（例如超連結裡的 `w:fldSimple`），以及內容控制項內容裡的 `w:fldSimple`。
+  - 行內內容控制項的內容裡，一個欄位的指令被 Word 拆成多個 `w:instrText` run 時，現在合併成一個欄位回報（以 `fldChar` 的 begin 到對應的 end 為界，巢狀欄位各自獨立）；不在任何 begin 到 end 範圍內的 `w:instrText` 仍是一個元素一筆。
+  - 自我結束的 `<w:instrText/>` 不再被當成起始標籤而把後面的內容吞成指令。這一項也影響段落直屬 run 的欄位（#26 之前就有的路徑）。
+- **讀進來的文件重寫 `word/_rels/document.xml.rels` 時，保留來源的超連結關係**（#246）：以前只要這個 rels part 被重寫（刪圖、插圖、加頁首頁尾、把它標成 dirty，或用 `DocxWriter.writeData` 輸出），來源的超連結關係會全部消失，`document.xml` 裡的 `<w:hyperlink r:id="…">` 卻還指著它們，變成懸空參照。原因是 writer 把超連結型別當成自己管理的型別，typed model 沒列出的列一律丟掉，而 reader 從來不填 `WordDocument.hyperlinkReferences`。
+  - reader 現在把來源的超連結關係填進 `hyperlinkReferences`。目標沒有改變的來源列照原樣輸出，屬性順序、跳脫寫法、有沒有 `TargetMode` 都不變；用 `updateHyperlink` 改過網址的列才依 typed model 重寫。
+  - 用 `deleteHyperlink` 刪掉來源的超連結時，對應的關係列跟著移除；同一個關係還有其他正文超連結在用時則保留。
+  - 新增超連結的關係 id 改由頁首、頁尾、圖片共用的配號器產生，不會撞到來源已經用掉的 id。從零建立、沒有頁首頁尾與圖片的文件，第一個超連結仍是 `rId4`（有編號定義時是 `rId5`）；刪過超連結之後再新增，或中途才加入編號定義時，拿到的 id 可能和以前不同。
+  - `addHeaderOfType` 與 `cloneHeaderForSection` 也改用同一個配號器。以前固定給 `rId(1000 + 頁首序號)`、不檢查是否已被使用；超連結改用配號器之後，在兩次加頁首之間插入的超連結會拿到下一個頁首要用的 id，存檔時因 id 重複而失敗。**行為改變**：這兩個方法給的頁首 id 不再從 `rId1001` 起跳；從零建立的文件，`addHeaderOfType` 加的第一個頁首是 `rId4`（有編號定義時是 `rId5`）。
+  - **行為改變**：讀檔後 `hyperlinkReferences` 不再是空陣列，`WordDocument` 的 `==` 也會比到它。對讀進來的文件刪除頁首、頁尾、註腳、尾註裡的超連結時，不再順帶清掉 `hyperlinkReferences` 裡同 id 的項目；那個項目是正文自己的關係，各 part 的 id 互不相干。
+  - 已知限制：strict 命名空間的超連結關係不列入 `hyperlinkReferences`，照舊原樣保留，`updateHyperlink` 改不到它的網址。多個超連結共用同一個關係時，對其中一個改網址，其他的會一起改。刪除超連結時只看其他正文超連結有沒有在用同一個關係；如果還有原樣保留的 raw 元素（例如包在 `w:ins` 裡的超連結）在用，關係列仍會被移除。
+- **寫出的 part 用到 `w14:` 這類前綴、根元素卻沒有宣告時，寫出前在根元素補上 `xmlns` 宣告**（#90）：來源的 `document.xml` 根元素沒有 `xmlns:w14`（pandoc、python-docx、LibreOffice 產生的檔案常見）時，`appendParagraph` 走 op-log 路徑新增的段落帶 `w14:paraId`，存出的 `document.xml` 命名空間不合法（expat 回報 unbound prefix）。以 `golden-corpus/vml-rich.docx` 重現：讀檔、`appendParagraph`、存檔，新段落有 `w14:paraId`，根元素沒有宣告。同一類問題另有三處：API 建立的頁首、頁尾放進帶 `w14:paraId` 的段落；文件根元素的補宣告判斷看不到巢狀表格裡的段落；也看不到 raw block element 的 XML。
+  - 現在由同一個 helper（`NamespaceDeclarationRepair`）在寫出前檢查序列化後的內容：元素名或屬性名用到的前綴，在使用處沒有任何宣告，而且是 `WordDocument.standardWordNamespaces` 已知的前綴（`w14`、`w15`、`mc`、`wp`、`a`、`pic`、`m`、`v`、`o`、`w10` 等）時，在根元素最後一個 `xmlns` 宣告後面補上。套用位置：`DocxWriter` 在這次存檔重寫的 XML part（typed writer 的輸出、保留來源根元素的 surgical writer、op-log 更新過的 tree 都從 tree 序列化，經過同一處；原樣保留的 part 與媒體檔不經過）；`writeAuthoringPackage` 的 `document.xml`、`styles.xml`、`comments.xml`；`Header`、`Footer`、`FootnotesCollection`、`EndnotesCollection` 的 `toXML()`。
+  - 判斷依解析後的結構，不是字串比對：文字內容、屬性值、註解裡的「w14:」不算使用；前綴已在較內層元素宣告（surgical writer 與 graft 路徑宣告在段落本身）也不算缺漏。沒有缺漏的 part 位元組不變；根元素已有宣告時不會重複加；`mc:Ignorable` 不新增也不修改。
+  - **行為改變**：來源檔本身就有未宣告的前綴時，該 part 被重寫的那次存檔會順帶補上宣告。overlay 模式下沒有改動的 part 仍原樣保留。
+  - 已知限制：表裡沒有的前綴（`w16cid`、`w16se`、`wp14` 等）不會補；宣告只加在寫出的位元組上，記憶體中的 tree 不變；`getAllParagraphs()` 的走訪範圍不變（仍不進巢狀表格）。
 
 ## [3.22.0] - 2026-11-10
 

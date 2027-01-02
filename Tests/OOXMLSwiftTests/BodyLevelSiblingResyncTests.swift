@@ -172,8 +172,6 @@ final class BodyLevelSiblingResyncTests: XCTestCase {
     /// open, and fails loudly the moment someone closes it — so #106 cannot be
     /// marked done on the strength of the bookmark half alone.
     func testUnknownBodyLevelElementSurvivesTypedSetter() throws {
-        XCTExpectFailure("#106 residue: needs node-level XML serialization before resync can re-type this")
-
         let url = try bodyLevelSiblingDocx(
             extraBodyXML: "<w:moveFromRangeStart w:id=\"7\" w:name=\"mv\"/>")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -183,7 +181,9 @@ final class BodyLevelSiblingResyncTests: XCTestCase {
         let id = try XCTUnwrap(firstAddressableParagraph(doc))
         try doc.setParagraphText(id: id, "probe text")
 
-        XCTAssertEqual(kinds(doc), before,
-                       "resync SHALL preserve body children it has no typed case for")
+        XCTExpectFailure("#106 residue: needs node-level XML serialization before resync can re-type this") {
+            XCTAssertEqual(kinds(doc), before,
+                           "resync SHALL preserve body children it has no typed case for")
+        }
     }
 }

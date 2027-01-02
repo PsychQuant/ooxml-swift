@@ -74,12 +74,25 @@ public struct CleanupSkip: Equatable {
     }
 }
 
+/// Coverage of automatic field-size selection in the original document
+/// (macdoc#374). A field is one distinct paragraph after table expansion.
+public struct FieldSizeEvidence: Equatable {
+    public let totalFields: Int
+    /// Fields contributing at least one explicit size to the mode.
+    public let fieldsWithExplicitSize: Int
+    /// Number of votes, including multiple sized text runs in a single field.
+    /// A field without text can contribute its paragraph mark instead.
+    public let sampleCount: Int
+}
+
 public struct FormResult {
     public let documentXML: [UInt8]
     /// The size applied to `--field` paragraphs, when any were named.
     public let fieldSize: FieldSize?
     /// True when the size was derived from the fields rather than given.
-    public let fieldSizeWasDerived: Bool
+    public var fieldSizeWasDerived: Bool { fieldSizeEvidence != nil }
+    /// Nil for a caller-specified size or a plan with no fields.
+    public let fieldSizeEvidence: FieldSizeEvidence?
     /// Runs holding a box glyph that were left alone because they carry other content.
     public let skippedCheckboxRuns: Int
     /// Fields whose cell cleanup was skipped, in plan order.
@@ -126,8 +139,14 @@ public struct FormPlan: Equatable {
 
     /// Every paragraph id the plan names, without duplicates, in plan order.
     var namedIds: [String] {
-        unique(fields + tableDefaults.map(\.anchor) + tickList + insertions.map(\.anchor) + removals + removedTables
-            + (truncateFrom.map { [$0] } ?? []))
+        var ids = fields
+        ids += tableDefaults.map(\.anchor)
+        ids += tickList
+        ids += insertions.map(\.anchor)
+        ids += removals
+        ids += removedTables
+        if let truncateFrom { ids.append(truncateFrom) }
+        return unique(ids)
     }
 
     public func apply(toDocumentXML input: [UInt8]) throws -> FormResult {
@@ -162,22 +181,28 @@ public struct FormPlan: Equatable {
         _ = try FormOperations.checkDeletions(removals, tables: tables, truncateFrom: truncateFrom, in: editor.index)
 
         var size: FieldSize?
-        var derived = false
+        var evidence: FieldSizeEvidence?
         if !fields.isEmpty {
             if let given = fieldSize {
                 size = given
             } else {
-                guard let half = FormOperations.mode(try FormOperations.collectFieldSizes(fields, in: editor.index)) else {
+                let samples = try FormOperations.collectFieldSizes(fields, in: editor.index)
+                guard let half = FormOperations.mode(samples.sizes) else {
                     throw FormError.noFieldSize
                 }
                 size = FieldSize(halfPoints: half)
-                derived = true
+                evidence = samples.evidence
             }
         }
 
         // 2. Run the operations in the fixed order. A --table-defaults anchor
         // only says which table is meant, so it is not kept from cleanup.
-        let protected = Set(fields + ticks + insertions.map(\.anchor) + removals + tables + (truncateFrom.map { [$0] } ?? []))
+        var protected = Set(fields)
+        protected.formUnion(ticks)
+        protected.formUnion(insertions.map(\.anchor))
+        protected.formUnion(removals)
+        protected.formUnion(tables)
+        if let truncateFrom { protected.insert(truncateFrom) }
         var cleanupSkips: [CleanupSkip] = []
         if let size {
             for id in fields {
@@ -199,7 +224,7 @@ public struct FormPlan: Equatable {
 
         // 3. The result must be well-formed XML.
         try Self.checkWellFormed(editor.bytes)
-        return FormResult(documentXML: editor.bytes, fieldSize: size, fieldSizeWasDerived: derived,
+        return FormResult(documentXML: editor.bytes, fieldSize: size, fieldSizeEvidence: evidence,
                           skippedCheckboxRuns: skipped, skippedCleanups: cleanupSkips,
                           addedFinalParagraph: addedFinalParagraph, tableDefaultsReports: expansion.reports)
     }
@@ -229,8 +254,13 @@ public struct FormPlan: Equatable {
         // A paragraph another operation names inside a removed table would
         // vanish with it while the command reports success (macdoc#250).
         // A --table-defaults anchor comes first, so a conflict names the id the caller wrote.
-        let others = unique(tableDefaults.map(\.anchor) + fields + ticks + insertions.map(\.anchor) + removals
-            + (truncateFrom.map { [$0] } ?? []))
+        var otherTargets = tableDefaults.map(\.anchor)
+        otherTargets += fields
+        otherTargets += ticks
+        otherTargets += insertions.map(\.anchor)
+        otherTargets += removals
+        if let truncateFrom { otherTargets.append(truncateFrom) }
+        let others = unique(otherTargets)
         for tableId in unique(removedTables) {
             let range = index.elementRange(try FormOperations.tableToRemove(tableId, in: index))
             for id in others where range.contains(index.tags[try FormOperations.locate(id, in: index)].start) {
@@ -252,7 +282,7 @@ public struct FormPlan: Equatable {
     static func checkWellFormed(_ bytes: [UInt8]) throws {
         let parser = XMLParser(data: Data(bytes))
         parser.shouldProcessNamespaces = false
-        if !parser.parse() {
+        if !parser.parseWholeDocument() {
             let detail = parser.parserError.map { String(describing: $0.localizedDescription) } ?? "unknown"
             throw FormError.malformedResult("line \(parser.lineNumber): \(detail)")
         }

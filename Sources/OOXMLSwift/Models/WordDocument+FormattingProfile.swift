@@ -197,7 +197,7 @@ extension WordDocument {
             next.treeFreshParts.insert("word/document.xml")
         }
         let section = try ProfileXML.checked(profile.sectionXML!, root: "sectPr")
-        let parsedSection = DocxReader.parseSectionProperties(try XMLElement(xmlString: ProfileXML.string(section)))
+        let parsedSection = DocxReader.parseSectionProperties(try ProfileXML.element(section))
         next.sectionProperties.pageSize = parsedSection.pageSize
         next.sectionProperties.pageMargins = parsedSection.pageMargins
         next.sectionProperties.orientation = parsedSection.orientation
@@ -239,7 +239,7 @@ extension WordDocument {
         let sectionForParsing = final.deepClone()
         sectionForParsing.attributes.append(XmlAttribute(prefix: "xmlns", localName: "w", value: ProfileXML.w))
         sectionForParsing.attributes.append(XmlAttribute(prefix: "xmlns", localName: "r", value: "http://schemas.openxmlformats.org/officeDocument/2006/relationships"))
-        next.sectionProperties = DocxReader.parseSectionProperties(try XMLElement(xmlString: ProfileXML.string(sectionForParsing)))
+        next.sectionProperties = DocxReader.parseSectionProperties(try ProfileXML.element(sectionForParsing))
         next.markTypedDirty("word/document.xml")
         next.treeFreshParts.insert("word/document.xml")
         // Metadata remains authoritative until the finalizer merges the

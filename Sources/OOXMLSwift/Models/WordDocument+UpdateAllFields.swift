@@ -44,6 +44,12 @@ extension WordDocument {
     /// The full semantics of the flag (what is isolated, what the return value
     /// holds in each mode, how heading resets behave in containers) are written
     /// up in `references/updateAllFields-isolation.md` (#47).
+    ///
+    /// **Paragraph-level containers (#26)**: only SEQ fields whose runs are
+    /// direct children of their paragraph are counted and rewritten. A SEQ
+    /// inside a hyperlink, a `fldSimple`, an AlternateContent fallback or an
+    /// inline content control is reported by `FieldParser.parse(paragraph:)`
+    /// (with its `location`) but is left as it is here.
     @discardableResult
     public mutating func updateAllFields(isolatePerContainer: Bool = false) -> [String: Int] {
         var counters: [String: Int] = [:]
@@ -338,6 +344,12 @@ extension WordDocument {
 
         var rewroteSomething = false
         for field in fields {
+            // PsychQuant/ooxml-swift#26: `FieldParser` also reports fields
+            // inside hyperlinks, `fldSimple`, AlternateContent fallbacks and
+            // inline content controls. Their run indices are relative to the
+            // container, not to `para.runs`, so the rewrite below must not see
+            // them. They are neither counted nor rewritten here, as before.
+            guard field.location == .paragraphRun else { continue }
             guard case .sequence(let seq) = field.field else { continue }
             let id = seq.identifier
 

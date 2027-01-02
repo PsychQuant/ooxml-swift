@@ -77,12 +77,7 @@ public struct DocxWriter {
         // POSIX `rename(2)` (same volume) or copy+delete fallback (cross-volume).
         // Atomic at the kernel level: external observers see either the original
         // bytes or the new bytes at `url`, never an intermediate state.
-        _ = try FileManager.default.replaceItemAt(
-            url,
-            withItemAt: tempURL,
-            backupItemName: nil,
-            options: []
-        )
+        try FileManager.default.replaceFile(at: url, with: tempURL)
         // Return the digest of the bytes we prepared and renamed. Re-reading
         // the live URL here would let a post-rename external replacement be
         // mistaken for this writer's generation by rollback code.
@@ -415,7 +410,7 @@ public struct DocxWriter {
             let fileURL = tempDir.appendingPathComponent(part)
             try FileManager.default.createDirectory(
                 at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try XmlTreeWriter.serialize(tree).write(to: fileURL)
+            try NamespaceDeclarationRepair.serialize(tree).write(to: fileURL)
         }
         // Use the caller's freshness flags: the local typed-to-tree bridge
         // above must not disguise a typed style edit as an authoritative op.
@@ -430,7 +425,14 @@ public struct DocxWriter {
     ///   (parse -> xmlTrees[part] -> mark fresh) and re-emit from the tree.
     /// Either way the bytes that reach the package come out of
     /// XmlTreeWriter.serialize and the local document copy's tree matches
-    /// what was written.
+    /// what was written, except for the one thing
+    /// `NamespaceDeclarationRepair` adds on the way out
+    /// (PsychQuant/ooxml-swift#90): an `xmlns:*` declaration on the root
+    /// start tag for a prefix the part uses and nothing binds. This is the
+    /// chokepoint for every part written here, whichever path produced it:
+    /// the typed writers, the surgical document writer (source root tag
+    /// kept) and a reducer-refreshed tree (an appended paragraph carries
+    /// `w14:paraId` whether or not the source root declared `w14`).
     private static func finalizePartFromTree(
         _ part: String, document: inout WordDocument, tempDir: URL
     ) throws {
@@ -438,7 +440,7 @@ public struct DocxWriter {
         if document.treeFreshParts.contains(part), let tree = document.xmlTrees[part] {
             try FileManager.default.createDirectory(
                 at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try XmlTreeWriter.serialize(tree).write(to: fileURL)
+            try NamespaceDeclarationRepair.serialize(tree).write(to: fileURL)
             return
         }
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
@@ -446,7 +448,7 @@ public struct DocxWriter {
         let tree = try XmlTreeReader.parse(bytes)
         document.xmlTrees[part] = tree
         document.treeFreshParts.insert(part)
-        try XmlTreeWriter.serialize(tree).write(to: fileURL)
+        try NamespaceDeclarationRepair.serialize(tree).write(to: fileURL)
     }
 
     /// v1.0 task 6.2 — the tree is the ONLY write path. Every XML part a
@@ -461,7 +463,7 @@ public struct DocxWriter {
             guard FileManager.default.fileExists(atPath: fileURL.path) else { continue }
             let bytes = try Data(contentsOf: fileURL)
             let tree = try XmlTreeReader.parse(bytes)
-            try XmlTreeWriter.serialize(tree).write(to: fileURL)
+            try NamespaceDeclarationRepair.serialize(tree).write(to: fileURL)
         }
     }
 
@@ -883,7 +885,7 @@ public struct DocxWriter {
         let parser = XMLParser(data: Data(("<x a=" + quote + raw + quote + "/>").utf8))
         parser.delegate = grab
         parser.shouldResolveExternalEntities = false
-        return parser.parse() ? grab.value : nil
+        return parser.parseWholeDocument() ? grab.value : nil
     }
 
     /// A raw spelling or a decoded id as it may appear in an error message —
@@ -1136,9 +1138,13 @@ public struct DocxWriter {
             // Overlay mode: merge typed rels into original to preserve unknown
             // types (theme / webSettings / people / customXml / etc.).
             let overlay = RelationshipsOverlay(originalRelsXML: originalRelsXML)
+            // #246: a hyperlink relationship read from the source is listed
+            // by the typed model as an id and a URL only; while that URL is
+            // unchanged the source row itself is kept.
             xml = overlay.merge(
                 typedRels: typedRels,
-                typedManagedTypes: Self.typedManagedRelationshipTypes
+                typedManagedTypes: Self.typedManagedRelationshipTypes,
+                targetOnlyTypes: [Hyperlink.relationshipType]
             )
         } else {
             // Scratch mode (no source archive): emit fresh rels from typed model only.
@@ -1307,6 +1313,11 @@ public struct DocxWriter {
         // authoring chokepoints now stamp w14:paraId — emitting that without
         // the declaration reproduces the v3.12.0 "unbound prefix" failure
         // mode. Augment the declaration only; paragraphs are never backfilled.
+        // This guard only sees paragraphs `getAllParagraphs()` reaches (not
+        // nested tables, not raw block elements; PsychQuant/ooxml-swift#90).
+        // It stays because it puts the declaration in the tag's sorted
+        // position for the case it sees; whatever it misses is declared by
+        // `NamespaceDeclarationRepair` in `finalizePartFromTree`.
         var rootAttrs = document.documentRootAttributes
         if !rootAttrs.isEmpty, rootAttrs["xmlns:w14"] == nil,
            document.getAllParagraphs().contains(where: { $0.w14ParaId != nil || $0.w14TextId != nil }) {
@@ -1579,7 +1590,11 @@ public struct DocxWriter {
     /// lists the schema successors of one flag; when none is present the flag
     /// is appended at the end of `<w:settings>` (Word tolerates trailing
     /// position better than a wrong mid-sequence position).
-    private static let trackChangesSuccessors: Set<String> = [
+    ///
+    /// The track-changes flag is `w:trackRevisions` (ECMA-376 Part 1
+    /// §17.15.1.90). This is every `CT_Settings` child that follows it, in
+    /// the order of the ISO/IEC 29500-4 transitional `wml.xsd`.
+    private static let trackRevisionsSuccessors: Set<String> = [
         "doNotTrackMoves", "doNotTrackFormatting", "documentProtection",
         "autoFormatOverride", "styleLockTheme", "styleLockQFSet",
         "defaultTabStop", "autoHyphenation", "consecutiveHyphenLimit",
@@ -1587,13 +1602,31 @@ public struct DocxWriter {
         "summaryLength", "clickAndTypeStyle", "defaultTableStyle",
         "evenAndOddHeaders", "bookFoldRevPrinting", "bookFoldPrinting",
         "bookFoldPrintingSheets", "drawingGridHorizontalSpacing",
-        "drawingGridVerticalSpacing", "doNotShadeFormData",
+        "drawingGridVerticalSpacing", "displayHorizontalDrawingGridEvery",
+        "displayVerticalDrawingGridEvery",
+        "doNotUseMarginsForDrawingGridOrigin", "drawingGridHorizontalOrigin",
+        "drawingGridVerticalOrigin", "doNotShadeFormData",
         "noPunctuationKerning", "characterSpacingControl", "printTwoOnOne",
-        "savePreviewPicture", "updateFields", "hdrShapeDefaults",
-        "footnotePr", "endnotePr", "compat", "rsids", "mathPr",
-        "themeFontLang", "clrSchemeMapping", "shapeDefaults",
-        "decimalSymbol", "listSeparator",
+        "strictFirstAndLastChars", "noLineBreaksAfter", "noLineBreaksBefore",
+        "savePreviewPicture", "doNotValidateAgainstSchema", "saveInvalidXml",
+        "ignoreMixedContent", "alwaysShowPlaceholderText",
+        "doNotDemarcateInvalidXml", "saveXmlDataOnly", "useXSLTWhenSaving",
+        "saveThroughXslt", "showXMLTags", "alwaysMergeEmptyNamespace",
+        "updateFields", "hdrShapeDefaults", "footnotePr", "endnotePr",
+        "compat", "docVars", "rsids", "mathPr", "attachedSchema",
+        "themeFontLang", "clrSchemeMapping", "doNotIncludeSubdocsInStats",
+        "doNotAutoCompressPictures", "forceUpgrade", "captions",
+        "readModeInkLockDown", "smartTagType", "schemaLibrary",
+        "shapeDefaults", "doNotEmbedSmartTags", "decimalSymbol",
+        "listSeparator",
     ]
+
+    /// `w:documentProtection` (ECMA-376 Part 1 §17.15.1.29) comes right
+    /// after `doNotTrackMoves` and `doNotTrackFormatting`, which are the only
+    /// elements between it and `trackRevisions`.
+    private static let documentProtectionSuccessors: Set<String> =
+        trackRevisionsSuccessors.subtracting(
+            ["doNotTrackMoves", "doNotTrackFormatting", "documentProtection"])
 
     private static let evenAndOddHeadersSuccessors: Set<String> = [
         "bookFoldRevPrinting", "bookFoldPrinting", "bookFoldPrintingSheets",
@@ -1610,19 +1643,32 @@ public struct DocxWriter {
     /// settings.xml is tree-backed. When the document carries a parsed
     /// settings tree, dirty-settings serialization starts from that tree —
     /// preserving every child the typed model does not understand — and only
-    /// syncs the two typed flags (`<w:trackChanges/>`,
-    /// `<w:evenAndOddHeaders/>`) whose mutation APIs are the only way
+    /// syncs the typed settings (`<w:trackRevisions/>`,
+    /// `<w:evenAndOddHeaders/>`, and since PsychQuant/ooxml-swift#113
+    /// `<w:documentProtection>`) whose mutation APIs are the only way
     /// settings.xml becomes dirty. Scratch mode (no source archive, hence no
     /// tree) falls back to the minimal template plus the enabled flags.
+    ///
+    /// PsychQuant/ooxml-swift#227: the track-changes flag used to be written
+    /// as `<w:trackChanges/>`, which is not a WordprocessingML element; Word
+    /// ignored it and the document opened with Track Changes off. A legacy
+    /// `<w:trackChanges>` left by an earlier version is removed whenever the
+    /// part is rewritten: the reader already folded it into the typed flag
+    /// (`settingsTrackRevisionsEnabled`), so the canonical element written
+    /// here carries the same state.
     private static func writeSettings(_ document: WordDocument, to baseURL: URL) throws {
         let url = baseURL.appendingPathComponent("word/settings.xml")
 
         if let tree = document.xmlTrees["word/settings.xml"] {
             let copy = tree.deepCopy()
+            if copy.root.children.contains(where: Self.isLegacyTrackChangesElement) {
+                copy.root.children.removeAll(where: Self.isLegacyTrackChangesElement)
+            }
             syncSettingsFlag(
-                on: copy.root, localName: "trackChanges",
+                on: copy.root, localName: "trackRevisions",
                 enabled: document.revisions.settings.enabled,
-                successors: trackChangesSuccessors)
+                successors: trackRevisionsSuccessors)
+            syncDocumentProtection(on: copy.root, protection: document.documentProtection)
             syncSettingsFlag(
                 on: copy.root, localName: "evenAndOddHeaders",
                 enabled: document.evenAndOddHeaders,
@@ -1632,13 +1678,22 @@ public struct DocxWriter {
             return
         }
 
-        let trackChangesLine = document.revisions.settings.enabled
-            ? "\n    <w:trackChanges/>" : ""
+        let trackRevisionsLine = document.revisions.settings.enabled
+            ? "\n    <w:trackRevisions/>" : ""
         let evenAndOddLine = document.evenAndOddHeaders
             ? "\n    <w:evenAndOddHeaders/>" : ""
+        // #113: serialized by the tree writer, the same code that emits the
+        // element on the tree-backed path above (attribute escaping included).
+        let documentProtectionLine = try document.documentProtection.map { protection -> String in
+            let element = protection.makeSettingsElement(
+                prefix: "w", namespaceURI: wordprocessingMLNamespace, attributePrefix: "w")
+            let data = try XmlTreeWriter.serialize(
+                XmlTree(root: element, sourceBytes: Data(), synthesizedProlog: []))
+            return "\n    " + String(decoding: data, as: UTF8.self)
+        } ?? ""
         let xml = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">\(trackChangesLine)
+        <w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">\(trackRevisionsLine)\(documentProtectionLine)
             <w:defaultTabStop w:val="720"/>\(evenAndOddLine)
             <w:characterSpacingControl w:val="doNotCompress"/>
             <w:compat>
@@ -1648,6 +1703,13 @@ public struct DocxWriter {
         """
 
         try xml.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    /// The pre-#227 spelling of the track-changes flag. Not a
+    /// WordprocessingML element; only files saved by an earlier ooxml-swift
+    /// carry it.
+    private static func isLegacyTrackChangesElement(_ node: XmlNode) -> Bool {
+        node.kind == .element && node.localName == "trackChanges"
     }
 
     /// Idempotent flag sync on a `<w:settings>` root: presence-with-true ↔
@@ -1668,7 +1730,7 @@ public struct DocxWriter {
             if let idx = existingIdx {
                 let node = root.children[idx]
                 if !node.settingsOnOffValue {
-                    // e.g. <w:trackChanges w:val="false"/> → drop val so bare
+                    // e.g. <w:trackRevisions w:val="false"/> → drop val so bare
                     // presence means enabled.
                     node.attributes.removeAll { $0.localName == "val" }
                 }
@@ -1686,6 +1748,54 @@ public struct DocxWriter {
             }
         } else if let idx = existingIdx {
             root.children.remove(at: idx)
+        }
+    }
+
+    private static let wordprocessingMLNamespace =
+        "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+    /// PsychQuant/ooxml-swift#113: brings `<w:documentProtection>` on a
+    /// `<w:settings>` root in line with the typed value.
+    ///
+    /// - Same value as the element already holds: nothing is touched.
+    /// - Different value: the element is updated where it stands; attributes
+    ///   that did not change (the password hash, in particular) stay as read.
+    /// - No element yet: one is inserted at its `CT_Settings` position.
+    /// - `nil`: the element is removed.
+    private static func syncDocumentProtection(on root: XmlNode, protection: DocumentProtection?) {
+        func isProtection(_ node: XmlNode) -> Bool {
+            node.kind == .element && node.localName == DocumentProtection.settingsElementName
+        }
+        guard let protection else {
+            if root.children.contains(where: isProtection) {
+                root.children.removeAll(where: isProtection)
+            }
+            return
+        }
+
+        // The part's own binding of the WordprocessingML namespace: the root
+        // element's prefix (`w` in practice), which is also what the
+        // attributes of its children are qualified with. A root in the
+        // default namespace has no prefix; attributes cannot use the default
+        // namespace, so look for a prefix declared for the same URI.
+        let attributePrefix = root.prefix
+            ?? root.attributes.first {
+                $0.prefix == "xmlns" && $0.value == root.namespaceURI
+            }?.localName
+            ?? "w"
+
+        if let existing = root.children.first(where: isProtection) {
+            protection.update(settingsElement: existing, attributePrefix: attributePrefix)
+            return
+        }
+        let element = protection.makeSettingsElement(
+            prefix: root.prefix, namespaceURI: root.namespaceURI, attributePrefix: attributePrefix)
+        if let insertAt = root.children.firstIndex(where: {
+            $0.kind == .element && documentProtectionSuccessors.contains($0.localName)
+        }) {
+            root.children.insert(element, at: insertAt)
+        } else {
+            root.children.append(element)
         }
     }
 
@@ -1863,5 +1973,20 @@ extension XmlNode {
             return !(val == "false" || val == "0" || val == "off")
         }
         return true
+    }
+
+    /// On a `<w:settings>` root: whether the document tracks changes.
+    ///
+    /// The element is `w:trackRevisions` (ECMA-376 Part 1 §17.15.1.90), what
+    /// Word writes. When it is present its value decides. `w:trackChanges`
+    /// is read only when the canonical element is absent: ooxml-swift wrote
+    /// that name before PsychQuant/ooxml-swift#227, so a file saved by an
+    /// earlier version still reads as tracked.
+    var settingsTrackRevisionsEnabled: Bool {
+        let elements = children.filter { $0.kind == .element }
+        if let canonical = elements.first(where: { $0.localName == "trackRevisions" }) {
+            return canonical.settingsOnOffValue
+        }
+        return elements.contains { $0.localName == "trackChanges" && $0.settingsOnOffValue }
     }
 }

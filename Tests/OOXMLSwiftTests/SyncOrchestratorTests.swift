@@ -121,7 +121,7 @@ final class SyncOrchestratorTests: XCTestCase {
                     out.subdata(in: Int(position)..<(Int(position) + size))
                 })
         }
-        _ = try FileManager.default.replaceItemAt(docxURL, withItemAt: tmpURL)
+        try FileManager.default.replaceFile(at: docxURL, with: tmpURL)
     }
 
     // MARK: - 4.7 Bootstrap

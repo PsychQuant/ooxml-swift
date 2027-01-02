@@ -173,6 +173,65 @@ final class OMMLParserTests: XCTestCase {
         XCTAssertTrue(unknown.rawXML.contains("<m:borderBox>"))
     }
 
+    // MARK: Slots are direct children (#220)
+
+    /// Checks the text of `xml` as written and with every empty element in the
+    /// long form (`<m:sub></m:sub>`): captured math arrives in either form.
+    private func assertVisibleText(
+        _ xml: String, _ expected: String, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let longForm = xml.replacingOccurrences(
+            of: #"<([A-Za-z:]+)([^<>]*)/>"#, with: "<$1$2></$1>", options: .regularExpression)
+        XCTAssertFalse(longForm.contains("/>"), longForm, file: file, line: line)
+        XCTAssertEqual(OMMLParser.parse(xml: xml).visibleText, expected, xml, file: file, line: line)
+        XCTAssertEqual(OMMLParser.parse(xml: longForm).visibleText, expected, longForm, file: file, line: line)
+    }
+
+    private func mathRun(_ text: String) -> String { MathRun(text: text).toOMML() }
+
+    private func squareRoot(of radicand: String) -> String {
+        #"<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg/>"# + "<m:e>\(radicand)</m:e></m:rad>"
+    }
+
+    func testEmptySlotIsNotFilledFromANestedElement() {
+        let sumPr = #"<m:naryPr><m:chr m:val="∑"/></m:naryPr>"#
+        let xSubI = "<m:sSub><m:e>\(mathRun("x"))</m:e><m:sub>\(mathRun("i"))</m:sub></m:sSub>"
+        let xSquared = "<m:sSup><m:e>\(mathRun("x"))</m:e><m:sup>\(mathRun("2"))</m:sup></m:sSup>"
+        assertVisibleText("<m:oMath><m:nary>\(sumPr)<m:sub/><m:sup/><m:e>\(xSubI)</m:e></m:nary></m:oMath>", "∑xi")
+        assertVisibleText(
+            "<m:oMath><m:nary>\(sumPr)<m:sub>\(mathRun("k"))</m:sub><m:sup/><m:e>\(xSquared)</m:e></m:nary></m:oMath>",
+            "∑kx2")
+        assertVisibleText(
+            "<m:oMath><m:f><m:num/><m:den><m:f><m:num>\(mathRun("a"))</m:num><m:den>\(mathRun("b"))</m:den></m:f></m:den></m:f></m:oMath>",
+            "ab")
+    }
+
+    /// The outer slot itself holds an empty slot of the same name.
+    func testSlotHoldingAnEmptySlotOfTheSameName() {
+        let sumOverY = "<m:nary><m:sub/><m:sup/><m:e>\(mathRun("y"))</m:e></m:nary>"
+        assertVisibleText(
+            "<m:oMath><m:sSub><m:e>\(mathRun("x"))</m:e><m:sub>\(sumOverY)</m:sub></m:sSub>\(mathRun("z"))</m:oMath>", "x∑yz")
+    }
+
+    func testSlotIsNotTakenFromAnEarlierNestedSlot() {
+        let xSubI = "<m:sSub><m:e>\(mathRun("x"))</m:e><m:sub>\(mathRun("i"))</m:sub></m:sSub>"
+        assertVisibleText("<m:oMath><m:sSub><m:e>\(xSubI)</m:e><m:sub>\(mathRun("j"))</m:sub></m:sSub></m:oMath>", "xij")
+    }
+
+    func testDegreeIsKeptWhenOnlyANestedRadicalHidesItsOwn() {
+        assertVisibleText(
+            "<m:oMath><m:rad><m:deg>\(mathRun("3"))</m:deg><m:e>\(squareRoot(of: mathRun("x")))</m:e></m:rad></m:oMath>", "3x")
+        assertVisibleText("<m:oMath>\(squareRoot(of: mathRun("x")))</m:oMath>", "x")
+    }
+
+    /// `<m:degHide>` hides a degree that is still in the file.
+    func testHiddenDegreeIsLeftOut() {
+        assertVisibleText(
+            #"<m:oMath><m:rad><m:radPr><m:degHide m:val="1"/></m:radPr>"#
+                + "<m:deg>\(mathRun("2"))</m:deg><m:e>\(mathRun("x"))</m:e></m:rad></m:oMath>",
+            "x")
+    }
+
     // MARK: Empty input
 
     func testEmptyOMMLReturnsEmpty() {

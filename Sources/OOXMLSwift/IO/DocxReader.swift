@@ -102,6 +102,10 @@ public struct DocxReader {
         /// `<w:delText>` elements (DOM walks them via separate `forName: "w:delText"`
         /// query, not interleaved with `<w:t>`).
         var delTextCounter: Int = 0
+        /// PsychQuant/ooxml-swift#290: raw fragments of the paragraph being
+        /// parsed that lost whitespace-only text when they were captured, with
+        /// that text put back. See `RawInlineNotes.restoredXML`.
+        var restoredXML: [String: String] = [:]
         init(overlay: WhitespaceOverlay) { self.overlay = overlay }
     }
 
@@ -162,6 +166,7 @@ public struct DocxReader {
     ///   - `parseParagraph` unrecognized-child catch-all (line ~1200)
     internal static func advanceWhitespaceCounter(forSkippedXML xml: String, includeDelText: Bool = true) {
         guard let ctx = currentWhitespaceContext else { return }
+        if includeDelText { noteLostWhitespace(in: xml) }
         ctx.counter += WhitespaceOverlay.countWtElements(in: xml)
         // v0.19.11+ (#59 B-CONT P1): also advance delText counter — raw-captured
         // wrappers can contain `<w:delText>` elements (e.g., `<w:del>` with
@@ -174,6 +179,71 @@ public struct DocxReader {
         if includeDelText {
             ctx.delTextCounter += WhitespaceOverlay.countDelTextElements(in: xml)
         }
+    }
+
+    /// The same for an element, serialized as the raw-capture sites serialize
+    /// it. `restoredXML` is looked up by the captured text, and Foundation
+    /// writes an element without content as `<w:t></w:t>` unless it is asked
+    /// for the compact form, so the two have to ask for the same form.
+    private static func advanceWhitespaceCounter(forSkipped element: XMLElement, includeDelText: Bool = true) {
+        advanceWhitespaceCounter(
+            forSkippedXML: element.xmlString(options: .nodeCompactEmptyElement), includeDelText: includeDelText)
+    }
+
+    /// The same for an inline content control, whose raw text is kept in
+    /// pieces around its nested controls.
+    private static func advanceWhitespaceCounter(forSkipped control: ContentControl) {
+        let pieces = control.contentOrder?.pieces ?? [control.content]
+        for (index, piece) in pieces.enumerated() {
+            advanceWhitespaceCounter(forSkippedXML: piece)
+            if index < control.children.count { advanceWhitespaceCounter(forSkipped: control.children[index]) }
+        }
+    }
+
+    /// Records `xml`, a raw fragment starting at the current counters, in
+    /// `restoredXML` if it lost whitespace. The raw copy itself stays as
+    /// captured, because the writer emits it (PsychQuant/ooxml-swift#249).
+    private static func noteLostWhitespace(in xml: String) {
+        guard let ctx = currentWhitespaceContext,
+              let restored = ctx.overlay.restoringWhitespace(
+                in: xml, textIndex: ctx.counter, deletedTextIndex: ctx.delTextCounter),
+              ctx.restoredXML[xml] == nil else { return }
+        ctx.restoredXML[xml] = restored
+    }
+
+    private static let relationshipIdPattern = try! NSRegularExpression(
+        pattern: #"<w:hyperlink\b[^>]*?\br:id="([^"]+)""#)
+
+    /// See `Paragraph.rawInlineNotes`; nil when there is nothing to note.
+    @inline(never)
+    private static func rawInlineNotes(
+        for paragraph: Paragraph, relationships: RelationshipsCollection
+    ) -> RawInlineNotes? {
+        func contents(_ control: ContentControl) -> [String] {
+            [control.content] + control.children.flatMap(contents)
+        }
+        var raw = paragraph.unrecognizedChildren.map(\.rawXML)
+        raw += paragraph.smartTags.map(\.rawXML)
+        raw += paragraph.customXmlBlocks.map(\.rawXML)
+        raw += paragraph.bidiOverrides.map(\.rawXML)
+        raw += paragraph.alternateContents.map(\.rawXML)
+        raw += paragraph.contentControls.flatMap(contents)
+        for child in paragraph.fieldSimples.flatMap({ $0.content?.children ?? [] }) {
+            if case .rawXML(let xml) = child { raw.append(xml) }
+        }
+        var targets: [String: String] = [:]
+        for xml in raw where xml.contains("<w:hyperlink") {
+            let source = xml as NSString
+            for match in relationshipIdPattern.matches(
+                in: xml, range: NSRange(location: 0, length: source.length)) {
+                let id = source.substring(with: match.range(at: 1))
+                targets[id] = relationships.relationships
+                    .first { $0.id == id && $0.type == .hyperlink }?.target
+            }
+        }
+        let restored = currentWhitespaceContext?.restoredXML ?? [:]
+        guard !targets.isEmpty || !restored.isEmpty else { return nil }
+        return RawInlineNotes(restoredXML: restored, hyperlinkTargets: targets)
     }
 
     /// 讀取 .docx 檔案並解析為 WordDocument
@@ -329,6 +399,19 @@ public struct DocxReader {
 
         document.images = imageExtraction.images
         document.imageTargetContainmentFailures = imageExtraction.containmentFailures
+
+        // PsychQuant/ooxml-swift#246: the writer owns every relationship of
+        // the hyperlink type (`DocxWriter.typedManagedRelationshipTypes`) and
+        // drops a source row of an owned type the typed model does not list.
+        // This list used to stay empty for a document read from disk, so the
+        // first rewrite of `word/_rels/document.xml.rels` removed every
+        // hyperlink relationship of the source while `word/document.xml` kept
+        // pointing at them. `hyperlinkRelationships` matches the exact type
+        // string the writer owns: a strict-namespace hyperlink row is not
+        // owned by the writer and is preserved by the merge as it always was.
+        document.hyperlinkReferences = relationships.hyperlinkRelationships.map {
+            HyperlinkReference(relationshipId: $0.id, url: $0.target)
+        }
 
         // v0.19.4+ (#56 R3-NEW-5): nextBookmarkId calibration moved AFTER
         // all parts (body + headers + footers + footnotes + endnotes) load.
@@ -499,12 +582,19 @@ public struct DocxReader {
             // the source document — possibly Word itself — already enabled,
             // instead of silently reverting flags the typed model never saw.
             if let settingsRoot = document.xmlTrees["word/settings.xml"]?.root {
-                document.revisions.settings.enabled = settingsRoot.children.contains {
-                    $0.kind == .element && $0.localName == "trackChanges" && $0.settingsOnOffValue
-                }
+                // #227: `w:trackRevisions` is the WordprocessingML element
+                // (what Word writes); the legacy `w:trackChanges` spelling is
+                // tolerated. See `settingsTrackRevisionsEnabled`.
+                document.revisions.settings.enabled = settingsRoot.settingsTrackRevisionsEnabled
                 document.evenAndOddHeaders = settingsRoot.children.contains {
                     $0.kind == .element && $0.localName == "evenAndOddHeaders" && $0.settingsOnOffValue
                 }
+                // #113: `<w:documentProtection>` is read into the typed
+                // model. Through the storage, not the public setter: reading
+                // must not mark settings.xml dirty.
+                document.documentProtectionStorage = settingsRoot.children
+                    .first { $0.kind == .element && $0.localName == DocumentProtection.settingsElementName }
+                    .map(DocumentProtection.init(settingsElement:))
             }
         }
     }
@@ -1729,13 +1819,13 @@ public struct DocxReader {
                 // raw XML so they round-trip byte-equivalent. Architectural
                 // pattern: same as `Run.rawElements` (v0.14.0+, #52).
                 children.append(.rawBlockElement(
-                    RawElement(name: el.localName ?? "unknown", xml: el.xmlString)
+                    RawElement(name: el.localName ?? "unknown", xml: el.xmlString(options: .nodeCompactEmptyElement))
                 ))
                 // v0.19.11+ (#59 B-CONT P0-B): scanner counted any `<w:t>`
                 // inside this raw-captured body-level element during pre-scan,
                 // but parseRun won't visit them (we never descend into raw
                 // block elements). Advance counter to keep parser+scanner in sync.
-                Self.advanceWhitespaceCounter(forSkippedXML: el.xmlString)
+                Self.advanceWhitespaceCounter(forSkipped: el)
             }
         }
         return children
@@ -1756,6 +1846,7 @@ public struct DocxReader {
     ) throws -> Paragraph {
         var paragraph = Paragraph()
         let isoFormatter = ISO8601DateFormatter()
+        currentWhitespaceContext?.restoredXML = [:]
 
         // v0.20.3+ (#218 sub-stack E): extract w14:paraId / w14:textId on the
         // <w:p> opening tag — Word's revision-tracking GUIDs (8-char hex,
@@ -1932,13 +2023,13 @@ public struct DocxReader {
                 // hyperlink insertions silently lost the hyperlink on round-trip.
                 if Self.hasNonRunChild(childElement) {
                     paragraph.unrecognizedChildren.append(
-                        UnrecognizedChild(name: "ins", rawXML: childElement.xmlString, position: childPosition)
+                        UnrecognizedChild(name: "ins", rawXML: childElement.xmlString(options: .nodeCompactEmptyElement), position: childPosition)
                     )
                     // v0.19.11+ (#59 B-CONT P0-B): scanner counted any `<w:t>`
                     // inside this raw-captured wrapper during pre-scan, but
                     // parseRun won't visit them. Advance counter so the next
                     // real `parseRun` query stays in sync with scanner index.
-                    Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                    Self.advanceWhitespaceCounter(forSkipped: childElement)
                     // v0.19.4+ (#56 R3-NEW-4): also publish a typed Revision so
                     // MCP get_revisions / accept_revision / reject_revision tools
                     // see the wrapper. The flag tells accept/reject to strip /
@@ -1990,10 +2081,10 @@ public struct DocxReader {
 
                 if Self.hasNonRunChild(childElement) {
                     paragraph.unrecognizedChildren.append(
-                        UnrecognizedChild(name: "del", rawXML: childElement.xmlString, position: childPosition)
+                        UnrecognizedChild(name: "del", rawXML: childElement.xmlString(options: .nodeCompactEmptyElement), position: childPosition)
                     )
                     // v0.19.11+ (#59 B-CONT P0-B): see "ins" case for rationale.
-                    Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                    Self.advanceWhitespaceCounter(forSkipped: childElement)
                     // v0.19.4+ (#56 R3-NEW-4): publish typed Revision (see "ins" case).
                     var rev = Revision(
                         id: revId, type: .deletion, author: author,
@@ -2007,6 +2098,8 @@ public struct DocxReader {
 
                 var deletedText = ""
                 for delRun in childElement.elements(forName: "w:r") {
+                    var runDeletedTexts: [String] = []
+                    defer { deletedText += runDeletedTexts.joined() }
                     for delText in delRun.elements(forName: "w:delText") {
                         // v0.19.11+ (#59 B-CONT P1, R5 finding): consult
                         // WhitespaceOverlay for `<w:delText>` whitespace
@@ -2015,20 +2108,21 @@ public struct DocxReader {
                         if let ctx = Self.currentWhitespaceContext {
                             if observed.isEmpty,
                                let recovered = ctx.overlay.delText(forElementSequenceIndex: ctx.delTextCounter) {
-                                deletedText += recovered
+                                runDeletedTexts.append(recovered)
                             } else {
-                                deletedText += observed
+                                runDeletedTexts.append(observed)
                             }
                             ctx.delTextCounter += 1
                         } else {
-                            deletedText += observed
+                            runDeletedTexts.append(observed)
                         }
                     }
                     // v0.19.2+ (#56 F3): persist run with position + revisionId
                     // so sort-by-position emit can re-wrap with <w:del>. Without
                     // this, the deletion wrapper is silently dropped on round-trip
                     // and the deletion looks accepted in Word post-save.
-                    var parsedRun = try parseRun(from: delRun, relationships: relationships)
+                    var parsedRun = try parseRun(
+                        from: delRun, relationships: relationships, deletedTexts: runDeletedTexts)
                     parsedRun.position = childPosition
                     parsedRun.revisionId = revId
                     paragraph.runs.append(parsedRun)
@@ -2049,10 +2143,10 @@ public struct DocxReader {
 
                 if Self.hasNonRunChild(childElement) {
                     paragraph.unrecognizedChildren.append(
-                        UnrecognizedChild(name: "moveFrom", rawXML: childElement.xmlString, position: childPosition)
+                        UnrecognizedChild(name: "moveFrom", rawXML: childElement.xmlString(options: .nodeCompactEmptyElement), position: childPosition)
                     )
                     // v0.19.11+ (#59 B-CONT P0-B): see "ins" case for rationale.
-                    Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                    Self.advanceWhitespaceCounter(forSkipped: childElement)
                     // v0.19.4+ (#56 R3-NEW-4): publish typed Revision (see "ins" case).
                     var rev = Revision(
                         id: revId, type: .moveFrom, author: author,
@@ -2089,10 +2183,10 @@ public struct DocxReader {
 
                 if Self.hasNonRunChild(childElement) {
                     paragraph.unrecognizedChildren.append(
-                        UnrecognizedChild(name: "moveTo", rawXML: childElement.xmlString, position: childPosition)
+                        UnrecognizedChild(name: "moveTo", rawXML: childElement.xmlString(options: .nodeCompactEmptyElement), position: childPosition)
                     )
                     // v0.19.11+ (#59 B-CONT P0-B): see "ins" case for rationale.
-                    Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                    Self.advanceWhitespaceCounter(forSkipped: childElement)
                     // v0.19.4+ (#56 R3-NEW-4): publish typed Revision (see "ins" case).
                     var rev = Revision(
                         id: revId, type: .moveTo, author: author,
@@ -2176,36 +2270,36 @@ public struct DocxReader {
                 // v0.19.0+ (#56) Phase 4: smart tag raw-carrier. Stored verbatim
                 // because its <w:smartTagPr> child surface is vendor-specific.
                 paragraph.smartTags.append(
-                    SmartTagBlock(rawXML: childElement.xmlString, position: childPosition)
+                    SmartTagBlock(rawXML: childElement.xmlString(options: .nodeCompactEmptyElement), position: childPosition)
                 )
                 // v0.19.12+ (#59 B-CONT-2 P0, R2 finding): scanner counts inner
                 // `<w:t>` elements during pre-scan; parser doesn't descend into
                 // raw-carrier. Advance counter to keep alignment.
-                Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                Self.advanceWhitespaceCounter(forSkipped: childElement)
 
             case "customXml":
                 // v0.19.0+ (#56) Phase 4: custom XML wrapper raw-carrier.
                 paragraph.customXmlBlocks.append(
-                    CustomXmlBlock(rawXML: childElement.xmlString, position: childPosition)
+                    CustomXmlBlock(rawXML: childElement.xmlString(options: .nodeCompactEmptyElement), position: childPosition)
                 )
                 // v0.19.12+ (#59 B-CONT-2 P0): see smartTag case.
-                Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                Self.advanceWhitespaceCounter(forSkipped: childElement)
 
             case "dir":
                 // v0.19.0+ (#56) Phase 4: directional override (RTL / LTR) wrapper.
                 paragraph.bidiOverrides.append(
-                    BidiOverrideBlock(element: .dir, rawXML: childElement.xmlString, position: childPosition)
+                    BidiOverrideBlock(element: .dir, rawXML: childElement.xmlString(options: .nodeCompactEmptyElement), position: childPosition)
                 )
                 // v0.19.12+ (#59 B-CONT-2 P0): see smartTag case.
-                Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                Self.advanceWhitespaceCounter(forSkipped: childElement)
 
             case "bdo":
                 // v0.19.0+ (#56) Phase 4: bidirectional override wrapper.
                 paragraph.bidiOverrides.append(
-                    BidiOverrideBlock(element: .bdo, rawXML: childElement.xmlString, position: childPosition)
+                    BidiOverrideBlock(element: .bdo, rawXML: childElement.xmlString(options: .nodeCompactEmptyElement), position: childPosition)
                 )
                 // v0.19.12+ (#59 B-CONT-2 P0): see smartTag case.
-                Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                Self.advanceWhitespaceCounter(forSkipped: childElement)
 
             case "bookmarkStart":
                 // v0.19.0+ (PsychQuant/che-word-mcp#56) Phase 2: source-side
@@ -2241,9 +2335,11 @@ public struct DocxReader {
                 // round-trips at its source position via
                 // `Paragraph.toXMLSortedByPosition` (otherwise the post-content
                 // legacy emit forces it to end-of-paragraph).
-                paragraph.contentControls.append(
-                    try SDTParser.parseSDT(from: childElement, position: childPosition)
-                )
+                let control = try SDTParser.parseSDT(from: childElement, position: childPosition)
+                // Its `w:t` elements are in the scanner's count and no run
+                // is parsed for them.
+                Self.advanceWhitespaceCounter(forSkipped: control)
+                paragraph.contentControls.append(control)
 
             case "hyperlink":
                 // v0.19.0+ (PsychQuant/che-word-mcp#56) Phase 3: parse
@@ -2306,14 +2402,14 @@ public struct DocxReader {
                 paragraph.unrecognizedChildren.append(
                     UnrecognizedChild(
                         name: name,
-                        rawXML: childElement.xmlString,
+                        rawXML: childElement.xmlString(options: .nodeCompactEmptyElement),
                         position: childPosition
                     )
                 )
                 // v0.19.11+ (#59 B-CONT P0-B): scanner counted any `<w:t>`
                 // inside this raw-captured paragraph child during pre-scan,
                 // but parseRun won't visit them. Advance counter accordingly.
-                Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                Self.advanceWhitespaceCounter(forSkipped: childElement)
                 if DocxReader.debugLoggingEnabled {
                     let line = "DocxReader.parseParagraph: captured unmodeled element \(name) at position \(childPosition)\n"
                     if let data = line.data(using: .utf8) {
@@ -2340,6 +2436,7 @@ public struct DocxReader {
             styles: styles,
             numbering: numbering
         )
+        paragraph.rawInlineNotes = rawInlineNotes(for: paragraph, relationships: relationships)
 
         return paragraph
     }
@@ -2689,13 +2786,13 @@ public struct DocxReader {
                 // they round-trip byte-equivalent. Same architectural pattern as
                 // parseBodyChildren default: branch.
                 children.append(.rawBlockElement(
-                    RawElement(name: childElement.localName ?? "unknown", xml: childElement.xmlString)
+                    RawElement(name: childElement.localName ?? "unknown", xml: childElement.xmlString(options: .nodeCompactEmptyElement))
                 ))
                 // v0.19.12+ (#59 B-CONT-2 P0, Codex finding): mirror of body
                 // raw fallback fix — scanner counts inner `<w:t>` during pre-scan
                 // for container parts (header/footer/footnote/endnote), but
                 // parser doesn't descend into raw block elements. Advance counter.
-                Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                Self.advanceWhitespaceCounter(forSkipped: childElement)
             }
         }
         return children
@@ -2836,7 +2933,7 @@ public struct DocxReader {
                 runs.append(run)
                 children.append(.run(run))
             } else {
-                let raw = childElement.xmlString
+                let raw = childElement.xmlString(options: .nodeCompactEmptyElement)
                 children.append(.rawXML(raw))
                 // v0.19.12+ (#59 B-CONT-2 P0, R2 finding): nested non-`<w:r>`
                 // hyperlink children (e.g., `<w:fldSimple>`, `<mc:AlternateContent>`,
@@ -2925,26 +3022,32 @@ public struct DocxReader {
         }
 
         var runs: [Run] = []
+        var children: [HyperlinkChild] = []
         for child in element.children ?? [] {
             guard let childElement = child as? XMLElement else { continue }
             if childElement.localName == "r" {
-                runs.append(try parseRun(from: childElement, relationships: relationships))
+                let run = try parseRun(from: childElement, relationships: relationships)
+                runs.append(run)
+                children.append(.run(run))
             } else {
+                children.append(.rawXML(childElement.xmlString(options: .nodeCompactEmptyElement)))
                 // v0.19.12+ (#59 B-CONT-2 P0, R2 finding): non-`<w:r>` children
                 // (e.g., nested `<mc:AlternateContent>`, `<w:fldSimple>`) are
                 // silently skipped here. This is an independent content-loss
                 // bug, but at minimum advance the whitespace counter so any
                 // inner `<w:t>` doesn't desync subsequent overlay lookups.
-                Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                Self.advanceWhitespaceCounter(forSkipped: childElement)
             }
         }
 
-        return FieldSimple(
+        var field = FieldSimple(
             instr: instr,
             runs: runs,
             rawAttributes: rawAttributes,
             position: position
         )
+        if children.count > runs.count { field.content = FieldSimpleContent(children: children) }
+        return field
     }
 
     /// v0.19.0+ (PsychQuant/che-word-mcp#56) Phase 3: parse an
@@ -2964,7 +3067,9 @@ public struct DocxReader {
         // canonicalization). For Phase 3 this is acceptable; if we ever need
         // strict byte equality, callers can mark the part dirty and the original
         // ZIP entry stays preserved-by-default via overlay mode.
-        let rawXML = element.xmlString
+        let rawXML = element.xmlString(options: .nodeCompactEmptyElement)
+        // The whole element is what `inlineFragments` reads back.
+        noteLostWhitespace(in: rawXML)
 
         // Walk children to find <mc:Fallback> and extract its <w:r> children.
         // v0.19.11+ (#59 B-CONT P0-B): also count `<w:t>` in <mc:Choice> branches
@@ -2990,7 +3095,7 @@ public struct DocxReader {
             } else if childElement.localName == "Choice" {
                 // Skip Choice subtree but compensate the counter for any
                 // `<w:t>` elements scanner pre-scanned inside it.
-                Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                Self.advanceWhitespaceCounter(forSkipped: childElement)
             }
         }
 
@@ -2999,7 +3104,14 @@ public struct DocxReader {
 
     /// Parse a `<w:r>` element into a `Run`. Internal access (was private)
     /// so `@testable import OOXMLSwift` consumers can drive parser directly.
-    internal static func parseRun(from element: XMLElement, relationships: RelationshipsCollection) throws -> Run {
+    ///
+    /// `deletedTexts` are the texts of the run's `w:delText` children when the
+    /// caller has read them through the whitespace overlay.
+    internal static func parseRun(
+        from element: XMLElement,
+        relationships: RelationshipsCollection,
+        deletedTexts: [String] = []
+    ) throws -> Run {
         var run = Run(text: "")
 
         // PsychQuant/ooxml-swift#185: `<w:r>`'s own rsid attributes
@@ -3016,7 +3128,8 @@ public struct DocxReader {
         // Matched by namespace URI, not the literal `w:` QName: the raw-capture
         // loop below skips `rPr` / `t` by local name, so a QName-only lookup
         // silently dropped both for any other prefix bound to WordprocessingML.
-        if let rPr = wordChild(element, localName: "rPr") {
+        let rPr = wordChild(element, localName: "rPr")
+        if let rPr {
             run.properties = parseRunProperties(from: rPr)
         }
 
@@ -3031,20 +3144,22 @@ public struct DocxReader {
         let textElements = (element.children ?? []).compactMap { $0 as? XMLElement }.filter {
             $0.localName == "t" && isWordprocessingMLElement($0)
         }
+        var texts: [String] = []
         for t in textElements {
             let observed = t.stringValue ?? ""
             if let ctx = Self.currentWhitespaceContext {
                 if observed.isEmpty,
                    let recovered = ctx.overlay.text(forElementSequenceIndex: ctx.counter) {
-                    run.text += recovered
+                    texts.append(recovered)
                 } else {
-                    run.text += observed
+                    texts.append(observed)
                 }
                 ctx.counter += 1
             } else {
-                run.text += observed
+                texts.append(observed)
             }
         }
+        run.text = texts.joined()
 
         // 解析圖片 (w:drawing)
         if let drawingElement = element.elements(forName: "w:drawing").first {
@@ -3056,7 +3171,7 @@ public struct DocxReader {
         // 🆕 檢查是否為 OMML 公式 (m:oMath 或 m:oMathPara)
         // 使用 children 遍歷取代 XPath，避免 O(n²) 效能問題
         if let oMathElement = findFirstDescendant(of: element, localNames: ["oMath", "oMathPara"]) {
-            run.rawXML = oMathElement.xmlString
+            run.rawXML = oMathElement.xmlString(options: .nodeCompactEmptyElement)
             run.semantic = SemanticAnnotation.ommlFormula
         }
 
@@ -3097,6 +3212,27 @@ public struct DocxReader {
         // children) via complementary mechanisms. Keep local until parseRun
         // gains a second pre-consumer that would benefit from `@testable`
         // introspection.
+        //
+        // Foreign-namespace note (#19): the typed `rPr` lookup above matches by
+        // namespace URI (`wordChild`), so the `rPr` container is found under any
+        // prefix bound to the WordprocessingML URI. This allowlist
+        // matches by local name only. A lookalike such as
+        // `<x:rPr xmlns:x="other-ns">` is therefore neither parsed as run
+        // properties nor kept in `rawElements`; foreign children whose local
+        // name is not in this set are kept. Intentional, the same policy as the
+        // paragraph-level `pPr` note (#14, in `parseParagraph`): silent-drop is
+        // the conservative response to malformed input. If a real-world
+        // document ever carries a foreign `rPr` that matters, make this
+        // allowlist check the namespace too; the lookup already does.
+        //
+        // One other loss is not part of that policy: the input is valid OOXML
+        // and the typed lookups fall short. With another prefix for the
+        // WordprocessingML URI, `parseRunProperties` reads only `b`, `i`,
+        // `strike` and `noProof` by namespace URI inside `rPr`. Its other typed
+        // properties (`rStyle`, `rFonts`, `sz`, `color`, `u`, ...) are looked
+        // up by the literal `w:` name but skipped by local name, so they are
+        // neither parsed nor kept. `drawing` is lost the same way in this
+        // function.
         let recognizedRunChildren: Set<String> = ["rPr", "t", "drawing", "oMath", "oMathPara"]
         var collectedRawElements: [RawElement] = []
         for child in element.children ?? [] {
@@ -3106,7 +3242,7 @@ public struct DocxReader {
                 continue
             }
             collectedRawElements.append(
-                RawElement(name: localName, xml: childElement.xmlString)
+                RawElement(name: localName, xml: childElement.xmlString(options: .nodeCompactEmptyElement))
             )
             // v0.19.11+ (#59 B-CONT P0-B): scanner counted any `<w:t>` inside
             // this raw-captured `<w:r>` direct child during pre-scan, but
@@ -3127,19 +3263,81 @@ public struct DocxReader {
             // synthetic emission would produce empty `<w:delText></w:delText>`
             // because run.text is "" (parseRun's `<w:t>` loop never sees delText).
             let isDelText = (localName == "delText")
-            Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString, includeDelText: !isDelText)
+            Self.advanceWhitespaceCounter(forSkipped: childElement, includeDelText: !isDelText)
         }
         if !collectedRawElements.isEmpty {
             run.rawElements = collectedRawElements
+        }
+        // Most runs hold only `w:t`, besides `w:rPr`: nothing to order.
+        let formattingCount = rPr == nil ? 0 : 1
+        if element.childCount > textElements.count + formattingCount {
+            run.contentOrder = contentOrder(
+                of: element, in: run, texts: texts, deletedTexts: deletedTexts,
+                isRaw: { !recognizedRunChildren.contains($0) })
         }
 
         return run
     }
 
+    /// The order of the children of `element`, just read into `run`; nil when
+    /// it is the order in which `run` is written (PsychQuant/ooxml-swift#290).
+    @inline(never)
+    private static func contentOrder(
+        of element: XMLElement, in run: Run, texts: [String], deletedTexts: [String],
+        isRaw: (String) -> Bool
+    ) -> RunContentOrder? {
+        var texts = texts[...]
+        var deletedTexts = deletedTexts[...]
+        var rawIndex = 0
+        var hasDrawing = false
+        var items: [RunContentOrder.Item] = []
+        for case let child as XMLElement in element.children ?? [] {
+            guard let name = child.localName else { continue }
+            if name == "t", isWordprocessingMLElement(child) {
+                let text = texts.popFirst() ?? ""
+                if case .text(let previous)? = items.last {
+                    items[items.count - 1] = .text(previous + text)
+                } else if !text.isEmpty {
+                    items.append(.text(text))
+                }
+            } else if isRaw(name) {
+                let deletedText = child.name == "w:delText" ? deletedTexts.popFirst() : nil
+                if let deletedText, deletedText != child.stringValue ?? "" {
+                    items.append(.deletedText(deletedText))
+                } else {
+                    items.append(.rawElement(rawIndex))
+                }
+                rawIndex += 1
+            } else if name == "drawing", run.drawing != nil, !hasDrawing, child.name == "w:drawing" {
+                items.append(isPicture(child) ? .drawing : .xml(name: name, child.xmlString))
+                hasDrawing = true
+            } else if name != "rPr" {
+                items.append(.xml(name: name, child.xmlString))
+            }
+        }
+        return items == RunContentOrder.written(run) ? nil : RunContentOrder(items: items, run: run)
+    }
+
     // MARK: - Drawing Parsing
 
+    /// Whether a `w:drawing` is one picture. `parseDrawing` returns the first
+    /// picture anywhere inside, so for a group or a text box its result does
+    /// not stand for the whole drawing (PsychQuant/ooxml-swift#290).
+    static func isPicture(_ drawing: XMLElement) -> Bool {
+        func onlyChild(of element: XMLElement?, _ names: Set<String>, ignoringOthers: Bool) -> XMLElement? {
+            let children = (element?.children ?? []).compactMap { $0 as? XMLElement }
+            let matches = children.filter { names.contains($0.localName ?? "") }
+            guard matches.count == 1, ignoringOthers || children.count == 1 else { return nil }
+            return matches[0]
+        }
+        let frame = onlyChild(of: drawing, ["inline", "anchor"], ignoringOthers: false)
+        let graphic = onlyChild(of: frame, ["graphic"], ignoringOthers: true)
+        let data = onlyChild(of: graphic, ["graphicData"], ignoringOthers: true)
+        return onlyChild(of: data, ["pic"], ignoringOthers: false) != nil
+    }
+
     /// 解析 <w:drawing> 元素
-    private static func parseDrawing(from element: XMLElement, relationships: RelationshipsCollection) throws -> Drawing? {
+    static func parseDrawing(from element: XMLElement, relationships: RelationshipsCollection) throws -> Drawing? {
         // 尋找 inline 或 anchor 元素（使用 children 遍歷取代 XPath）
         if let inlineElement = findFirstDescendant(of: element, localNames: ["inline"]) {
             return try parseInlineDrawing(from: inlineElement, relationships: relationships)
@@ -3432,7 +3630,7 @@ public struct DocxReader {
     // (DA C4 — promised "single walker = no walker asymmetry" per
     // R5 design).
 
-    private static func parseRunProperties(from element: XMLElement) -> RunProperties {
+    static func parseRunProperties(from element: XMLElement) -> RunProperties {
         var props = RunProperties()
 
         // v0.19.3+ (#56 round 2 P0-1): rStyle reference (e.g., "Hyperlink"
@@ -3619,7 +3817,7 @@ public struct DocxReader {
     static let MAX_TABLE_NEST_DEPTH = 5
 
     private static func isWordprocessingMLElement(_ element: XMLElement) -> Bool {
-        element.uri == wordprocessingMLNamespace
+        isWordprocessingMLNamespace(element.uri)
             || (element.uri == nil && element.name?.hasPrefix("w:") == true)
     }
 
@@ -3638,7 +3836,7 @@ public struct DocxReader {
     ) -> String? {
         (element.attributes ?? []).first { attribute in
             guard attribute.localName == localName else { return false }
-            return attribute.uri == wordprocessingMLNamespace
+            return isWordprocessingMLNamespace(attribute.uri)
                 || (attribute.uri == nil && attribute.name?.hasPrefix("w:") == true)
         }?.stringValue
     }
@@ -4049,7 +4247,7 @@ public struct DocxReader {
                 namespaceBindings: namespaceBindingsUsed(
                     in: child,
                     inheritedNamespaces: namespaceContext),
-                xml: child.xmlString))
+                xml: child.xmlString(options: .nodeCompactEmptyElement)))
         }
 
         // Foundation serializes a child without namespace declarations that
@@ -4236,7 +4434,7 @@ public struct DocxReader {
                 // Not covered here: a `w:sdt` wrapping a whole `w:tr` or
                 // `w:tc` is skipped by `parseTable` / `parseTableRow`
                 // without being counted (#249).
-                Self.advanceWhitespaceCounter(forSkippedXML: childElement.xmlString)
+                Self.advanceWhitespaceCounter(forSkipped: childElement)
             }
         }
 
@@ -5230,6 +5428,11 @@ public struct DocxReader {
             attributes attributeDict: [String: String]
         ) {
             if captured == nil {
+#if canImport(FoundationXML)
+                // On Linux an element with a broken start tag is reported
+                // too, after the error (PsychQuant/ooxml-swift#289).
+                guard parser.parserError == nil else { return parser.abortParsing() }
+#endif
                 captured = attributeDict
                 parser.abortParsing()
             }

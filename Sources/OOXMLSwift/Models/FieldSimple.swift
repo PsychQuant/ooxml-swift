@@ -38,6 +38,10 @@ public struct FieldSimple: Equatable {
     /// sort-by-position emit. `nil` = "append at emit time" per F6.
     public var position: Int?
 
+    /// PsychQuant/ooxml-swift#290: every child in source order, when there
+    /// are others than runs. For `Paragraph.inlineFragments()`; not written.
+    @EqualityIgnored internal var content: FieldSimpleContent?
+
     public init(
         instr: String,
         runs: [Run] = [],

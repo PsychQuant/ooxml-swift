@@ -371,8 +371,11 @@ final class TablePropertyPreservationTests: XCTestCase {
         XCTAssertTrue(output.contains("mc:AlternateContent"))
         XCTAssertEqual(output.components(separatedBy: #"w:type="firstRow""#).count - 1, 1)
         XCTAssertEqual(output.components(separatedBy: #"w:type="lastRow""#).count - 1, 2)
-        XCTAssertTrue(output.contains("<w:b/>"))
-        XCTAssertTrue(output.contains("<w:i/>"))
+        // `xmlString` writes an empty element as `<w:b/>` on macOS and as
+        // `<w:b></w:b>` on Linux.
+        let compact = output.replacingOccurrences(of: #"<(w:[bi])></\1>"#, with: "<$1/>", options: .regularExpression)
+        XCTAssertTrue(compact.contains("<w:b/>"))
+        XCTAssertTrue(compact.contains("<w:i/>"))
     }
 
     func testForeignWrapperRemainsOpaqueWithoutProcessContent() throws {
