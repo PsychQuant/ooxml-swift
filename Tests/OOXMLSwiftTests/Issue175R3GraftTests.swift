@@ -73,7 +73,7 @@ final class Issue175R3GraftTests: XCTestCase {
     func testAppendImageKeepsDocumentTreeFreshAndBytesVerbatim() throws {
         let url = try docx(body: oddBody); defer { try? FileManager.default.removeItem(at: url) }
         let png = try pngPath(); defer { try? FileManager.default.removeItem(atPath: png) }
-        var doc = try DocxReader.read(from: url)
+        var doc = try readAutoClosing(from: url)
         _ = try doc.insertImage(path: png, widthPx: 10, heightPx: 10, at: nil)
         XCTAssertTrue(doc.treeFreshParts.contains("word/document.xml"), "append-image must not fall back to typed re-serialization of the whole part")
         let xml = try part("word/document.xml", of: try DocxWriter.writeData(doc))
@@ -89,7 +89,7 @@ final class Issue175R3GraftTests: XCTestCase {
         let url = try docx(body: existing, docRels: #"<Relationship Id="rId4" Type="\#(imageType)" Target="media/image1.png"/>"#, withImage: true)
         defer { try? FileManager.default.removeItem(at: url) }
         let png = try pngPath(); defer { try? FileManager.default.removeItem(atPath: png) }
-        var doc = try DocxReader.read(from: url, wireTreeBackedViews: true)
+        var doc = try readAutoClosing(from: url, wireTreeBackedViews: true)
         _ = try doc.insertImage(path: png, widthPx: 10, heightPx: 10, at: nil)
         let saved = try DocxWriter.writeData(doc)
         XCTAssertEqual(try part("word/document.xml", of: saved).components(separatedBy: "<w:drawing").count - 1, 2)
@@ -98,7 +98,7 @@ final class Issue175R3GraftTests: XCTestCase {
 
     func testTreeBackedRunIsNotFastPathed() throws {
         let url = try docx(body: #"<w:p w14:paraId="11111111"><w:r><w:t>One</w:t></w:r></w:p>"#); defer { try? FileManager.default.removeItem(at: url) }
-        var doc = try DocxReader.read(from: url)
+        var doc = try readAutoClosing(from: url)
         let runTree = try XmlTreeReader.parse(Data("<w:r xmlns:w=\"\(wNS)\"><w:rPr><w:b/></w:rPr><w:t>tree-run</w:t></w:r>".utf8))
         let p = Paragraph(runs: [Run(xmlNode: runTree.root)])
         let before = doc.operationLog.entries.count
@@ -113,7 +113,7 @@ final class Issue175R3GraftTests: XCTestCase {
     func testGraftDeclaresMissingNamespacePrefixesOnRoot() throws {
         let url = try docx(body: #"<w:p><w:r><w:t>One</w:t></w:r></w:p>"#, minimalRoot: true); defer { try? FileManager.default.removeItem(at: url) }
         let png = try pngPath(); defer { try? FileManager.default.removeItem(atPath: png) }
-        var doc = try DocxReader.read(from: url)
+        var doc = try readAutoClosing(from: url)
         _ = try doc.insertImage(path: png, widthPx: 10, heightPx: 10, at: nil)
         let data = try DocxWriter.writeData(doc)
         let xmlData = Data(try part("word/document.xml", of: data).utf8)
@@ -132,7 +132,7 @@ final class Issue175R3GraftTests: XCTestCase {
         let url = try docx(body: #"<w:p><w:r><w:t>One</w:t></w:r></w:p>"#, minimalRoot: true, crlfProlog: true); defer { try? FileManager.default.removeItem(at: url) }
         let png = try pngPath(); defer { try? FileManager.default.removeItem(atPath: png) }
         let original = Data(try part("word/document.xml", of: Data(contentsOf: url)).utf8)
-        var doc = try DocxReader.read(from: url)
+        var doc = try readAutoClosing(from: url)
         _ = try doc.insertImage(path: png, widthPx: 10, heightPx: 10, at: nil)
         let out = Data(try part("word/document.xml", of: try DocxWriter.writeData(doc)).utf8)
         XCTAssertEqual(out.prefix(70), original.prefix(70), "prolog (CRLF) and root open tag must be untouched")

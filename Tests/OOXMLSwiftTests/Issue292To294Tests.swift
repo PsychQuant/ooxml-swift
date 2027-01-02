@@ -142,7 +142,7 @@ final class Issue292To294Tests: XCTestCase {
         try doc.formatParagraph(at: 0, with: RunProperties(fontName: "First"))
         try DocxWriter.write(doc, to: url)
 
-        var reopened = try DocxReader.read(from: url)
+        var reopened = try readAutoClosing(from: url)
         try reopened.formatParagraph(at: 0, with: RunProperties(fontName: "Second"))
         try DocxWriter.write(reopened, to: url)
 

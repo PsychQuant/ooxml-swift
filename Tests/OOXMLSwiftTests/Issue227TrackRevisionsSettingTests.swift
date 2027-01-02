@@ -89,7 +89,7 @@ final class Issue227TrackRevisionsSettingTests: XCTestCase {
     private func read(_ settingsChildren: String) throws -> WordDocument {
         let fixture = try buildFixture(settingsChildren: settingsChildren)
         defer { try? FileManager.default.removeItem(at: fixture) }
-        return try DocxReader.read(from: fixture)
+        return try readAutoClosing(from: fixture)
     }
 
     // MARK: - Reader
@@ -237,7 +237,7 @@ final class Issue227TrackRevisionsSettingTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: fixture) }
         let source = try settingsXML(of: fixture)
 
-        let doc = try DocxReader.read(from: fixture)
+        let doc = try readAutoClosing(from: fixture)
         XCTAssertEqual(try savedSettingsXML(doc), source)
     }
 
@@ -246,7 +246,7 @@ final class Issue227TrackRevisionsSettingTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: fixture) }
         let source = try settingsXML(of: fixture)
 
-        let doc = try DocxReader.read(from: fixture)
+        let doc = try readAutoClosing(from: fixture)
         XCTAssertEqual(try savedSettingsXML(doc), source)
     }
 
@@ -283,6 +283,6 @@ final class Issue227TrackRevisionsSettingTests: XCTestCase {
             .appendingPathComponent("issue227-rt-\(UUID().uuidString).docx")
         defer { try? FileManager.default.removeItem(at: outURL) }
         try DocxWriter.write(doc, to: outURL)
-        XCTAssertTrue(try DocxReader.read(from: outURL).isTrackChangesEnabled())
+        XCTAssertTrue(try readAutoClosing(from: outURL).isTrackChangesEnabled())
     }
 }

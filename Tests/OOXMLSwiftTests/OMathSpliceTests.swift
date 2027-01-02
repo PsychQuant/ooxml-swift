@@ -551,7 +551,7 @@ final class OMathSpliceTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
         try DocxWriter.write(target, to: tempURL)
-        let reloaded = try DocxReader.read(from: tempURL)
+        let reloaded = try readAutoClosing(from: tempURL)
 
         guard case .paragraph(let reloadedPara) = reloaded.body.children[0] else { XCTFail(); return }
         guard let reloadedOMathRun = reloadedPara.runs.first(where: { isOMathRun($0) }) else {
@@ -907,7 +907,7 @@ final class OMathSpliceTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
         try DocxWriter.write(target, to: tempURL)
-        let reloaded = try DocxReader.read(from: tempURL)
+        let reloaded = try readAutoClosing(from: tempURL)
 
         // PsychQuant/ooxml-swift#117 fix: the spliced Run now serializes as a
         // proper `<w:r>...<m:oMath>...</m:oMath></w:r>` (rPr wrapper preserved,
@@ -967,7 +967,7 @@ final class OMathSpliceTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
         try DocxWriter.write(target, to: tempURL)
-        let reloaded = try DocxReader.read(from: tempURL)
+        let reloaded = try readAutoClosing(from: tempURL)
 
         guard case .paragraph(let reloadedPara) = reloaded.body.children[0] else { XCTFail(); return }
         guard let reloadedOMath = reloadedPara.runs.compactMap({ $0.rawXML }).first(where: { $0.contains("oMath") }) else {
@@ -1009,7 +1009,7 @@ final class OMathSpliceTests: XCTestCase {
                 .appendingPathComponent("OMathSpliceTests-attrorder-\(UUID().uuidString).docx")
             defer { try? FileManager.default.removeItem(at: tempURL) }
             try DocxWriter.write(target, to: tempURL)
-            let reloaded = try DocxReader.read(from: tempURL)
+            let reloaded = try readAutoClosing(from: tempURL)
 
             guard case .paragraph(let reloadedPara) = reloaded.body.children[0],
                   let reloadedOMath = reloadedPara.runs.compactMap({ $0.rawXML }).first(where: { $0.contains("oMath") }) else {
@@ -1053,7 +1053,7 @@ final class OMathSpliceTests: XCTestCase {
                 .appendingPathComponent("OMathSpliceTests-nsplacement-\(UUID().uuidString).docx")
             defer { try? FileManager.default.removeItem(at: tempURL) }
             try DocxWriter.write(target, to: tempURL)
-            let reloaded = try DocxReader.read(from: tempURL)
+            let reloaded = try readAutoClosing(from: tempURL)
 
             guard case .paragraph(let reloadedPara) = reloaded.body.children[0],
                   let reloadedOMath = reloadedPara.runs.compactMap({ $0.rawXML }).first(where: { $0.contains("oMath") }) else {
@@ -1083,7 +1083,7 @@ final class OMathSpliceTests: XCTestCase {
             .appendingPathComponent("OMathSpliceTests-prefixvariant-\(UUID().uuidString).docx")
         defer { try? FileManager.default.removeItem(at: tempURL) }
         try DocxWriter.write(target, to: tempURL)
-        let reloaded = try DocxReader.read(from: tempURL)
+        let reloaded = try readAutoClosing(from: tempURL)
 
         guard case .paragraph(let reloadedPara) = reloaded.body.children[0],
               let reloadedOMath = reloadedPara.runs.compactMap({ $0.rawXML }).first(where: { $0.contains("oMath") }) else {

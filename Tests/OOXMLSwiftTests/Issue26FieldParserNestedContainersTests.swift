@@ -101,7 +101,7 @@ final class Issue26FieldParserNestedContainersTests: XCTestCase {
 
     /// Reads a one-paragraph document and returns that paragraph.
     private func readParagraph(_ inner: String) throws -> Paragraph {
-        let doc = try DocxReader.read(from: makeDocx(paragraphs: [inner]))
+        let doc = try readAutoClosing(from: makeDocx(paragraphs: [inner]))
         let first = try XCTUnwrap(doc.body.children.first, "the reader returned no body child")
         var paragraph: Paragraph?
         if case .paragraph(let read) = first { paragraph = read }
@@ -535,7 +535,7 @@ final class Issue26FieldParserNestedContainersTests: XCTestCase {
     /// fldSimple's cached run 0).
     func testUpdateAllFieldsDoesNotRewriteDirectRunsForNestedFields() throws {
         let letters = ["a", "b", "c", "d", "e"]
-        var doc = try DocxReader.read(from: makeDocx(paragraphs: [
+        var doc = try readAutoClosing(from: makeDocx(paragraphs: [
             letters.map(textRun).joined() + hyperlink(fieldRuns(" SEQ Figure \\* ARABIC ", cached: "7")),
             letters.map(textRun).joined()
                 + "<w:fldSimple w:instr=\" SEQ Figure \\* ARABIC \"><w:r><w:t>8</w:t></w:r></w:fldSimple>",

@@ -198,7 +198,7 @@ final class Issue93WrapCaptionSeqPlacementTests: XCTestCase {
         // Write + Read round-trip
         let docxURL = tempDir.appendingPathComponent("test.docx")
         try DocxWriter.write(doc, to: docxURL)
-        let reloaded = try DocxReader.read(from: docxURL)
+        let reloaded = try readAutoClosing(from: docxURL)
 
         guard case .paragraph(let p) = reloaded.body.children[0] else {
             return XCTFail("expected paragraph after roundtrip")

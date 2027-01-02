@@ -89,7 +89,7 @@ final class Issue182UpdateCellMultiParagraphTests: XCTestCase {
         let outputURL = directory.appendingPathComponent("output.docx")
         try DocxWriter.write(document, to: outputURL)
 
-        let reloaded = try DocxReader.read(from: outputURL)
+        let reloaded = try readAutoClosing(from: outputURL)
         let paragraphs = reloaded.getTables()[0].rows[0].cells[0].paragraphs
         XCTAssertEqual(paragraphs.count, 3, "all three paragraphs must survive a save/reload cycle")
         XCTAssertEqual(paragraphs[0].getText(), "Updated")

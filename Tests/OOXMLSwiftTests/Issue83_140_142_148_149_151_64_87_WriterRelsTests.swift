@@ -168,7 +168,7 @@ final class Issue83_140_142_148_149_151_64_87_WriterRelsTests: XCTestCase {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("i83149-\(UUID().uuidString).docx")
         try data.write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
-        return try DocxReader.read(from: url)
+        return try readAutoClosing(from: url)
     }
 
     /// Save `document` (overlay mode requires a real file target — `writeData`
@@ -475,7 +475,7 @@ final class Issue83_140_142_148_149_151_64_87_WriterRelsTests: XCTestCase {
             let relsXML = try String(contentsOf: dir.appendingPathComponent("word/_rels/document.xml.rels"), encoding: .utf8)
             XCTAssertTrue(relsXML.contains(#"Target="\#(originalTarget)""#),
                           "round \(round): Target must stay exactly \(originalTarget), got:\n\(relsXML)")
-            document = try DocxReader.read(from: dest)
+            document = try readAutoClosing(from: dest)
         }
     }
 

@@ -408,7 +408,7 @@ final class Issue168PPrRawChildrenTests: XCTestCase {
     /// fail even on a correct implementation).
     func testRealTemplateUnrelatedEditDoesNotChangeUntouchedParagraphProperties() throws {
         let url = try TemplateFixtureGate.requireTemplate(TemplateFixtureGate.baselineTemplateName)
-        let before = try DocxReader.read(from: url)
+        let before = try readAutoClosing(from: url)
         // A paragraph with distinctive text, far from the paragraph this test
         // edits (index 0), so the edit cannot possibly touch it.
         guard let watchedIndex = before.body.children.firstIndex(where: {

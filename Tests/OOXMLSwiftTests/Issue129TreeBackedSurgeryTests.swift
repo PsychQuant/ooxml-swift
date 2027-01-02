@@ -62,7 +62,7 @@ final class Issue129TreeBackedSurgeryTests: XCTestCase {
     }
 
     private func readTreeBacked(body: String) throws -> WordDocument {
-        try DocxReader.read(from: makeDocx(body: body), wireTreeBackedViews: true)
+        try readAutoClosing(from: makeDocx(body: body), wireTreeBackedViews: true)
     }
 
     /// #242: bookmarks, content controls and other blocks between them do not

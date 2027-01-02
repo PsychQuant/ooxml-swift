@@ -276,7 +276,7 @@ final class Issue254ContentControlNamespaceCheckTests: XCTestCase {
             .appendingPathComponent("issue254-\(UUID().uuidString).docx")
         try DocxWriter.writeData(doc).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
-        let reread = try DocxReader.read(from: url)
+        let reread = try readAutoClosing(from: url)
 
         let controls = reread.getParagraphs().flatMap { $0.contentControls }
         let control = try XCTUnwrap(controls.first(where: { $0.sdt.id == 100000 }))
@@ -443,7 +443,7 @@ final class Issue254ContentControlNamespaceCheckTests: XCTestCase {
             .appendingPathComponent("issue254-r-\(UUID().uuidString).docx")
         try DocxWriter.writeData(doc).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
-        let reread = try DocxReader.read(from: url)
+        let reread = try readAutoClosing(from: url)
 
         let controls = reread.getParagraphs().flatMap { $0.contentControls }
         let control = try XCTUnwrap(controls.first(where: { $0.sdt.id == 100000 }))

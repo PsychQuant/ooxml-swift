@@ -43,7 +43,7 @@ final class ContentControlMutationTests: XCTestCase {
             .appendingPathComponent("update-\(UUID().uuidString).docx")
         try bytes.write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
-        let reread = try DocxReader.read(from: url)
+        let reread = try readAutoClosing(from: url)
 
         let controls = reread.getParagraphs().flatMap { $0.contentControls }
         guard let updated = controls.first(where: { $0.sdt.id == 100000 }) else {
@@ -247,7 +247,7 @@ final class ContentControlMutationTests: XCTestCase {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("block-\(UUID().uuidString).docx")
         defer { try? FileManager.default.removeItem(at: url) }
         try DocxWriter.writeData(doc).write(to: url)
-        return try DocxReader.read(from: url)
+        return try readAutoClosing(from: url)
     }
 
     /// The paragraphs in the control, and in the one inside it.

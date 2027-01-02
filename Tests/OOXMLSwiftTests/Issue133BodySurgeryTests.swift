@@ -82,7 +82,7 @@ final class Issue133BodySurgeryTests: XCTestCase {
     }
 
     private func read(_ xml: String) throws -> WordDocument {
-        try DocxReader.read(from: makeDocx(xml))
+        try readAutoClosing(from: makeDocx(xml))
     }
 
     // MARK: - Untouched blocks keep their bytes

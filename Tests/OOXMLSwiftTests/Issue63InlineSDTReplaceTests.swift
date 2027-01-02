@@ -135,7 +135,7 @@ final class Issue63InlineSDTReplaceTests: XCTestCase {
             let url = try injectDocumentXML(xml)
             defer { try? FileManager.default.removeItem(at: url) }
             for needle in ["[tab:foo]", "tab:foo", "[tab:foo", "tab:foo]"] {
-                var doc = try DocxReader.read(from: url)
+                var doc = try readAutoClosing(from: url)
                 let n = try doc.replaceText(find: needle, with: "REPLACED")
                 XCTAssertEqual(n, 1,
                     "\(name) wrapper: needle \(needle.debugDescription) expected 1 match, got \(n)")
@@ -148,7 +148,7 @@ final class Issue63InlineSDTReplaceTests: XCTestCase {
     func testReplaceTextDescendsIntoNestedInlineSDT() throws {
         let url = try injectDocumentXML(nestedInlineSDTFixture())
         defer { try? FileManager.default.removeItem(at: url) }
-        var doc = try DocxReader.read(from: url)
+        var doc = try readAutoClosing(from: url)
         let n = try doc.replaceText(find: "[tab:foo]", with: "REPLACED")
         XCTAssertEqual(n, 1, "nested SDT replacement count")
     }
@@ -158,7 +158,7 @@ final class Issue63InlineSDTReplaceTests: XCTestCase {
     func testInlineSDTReplaceRoundTripPreservesWrapper() throws {
         let url = try injectDocumentXML(inlineSDTFixture())
         defer { try? FileManager.default.removeItem(at: url) }
-        var doc = try DocxReader.read(from: url)
+        var doc = try readAutoClosing(from: url)
         _ = try doc.replaceText(find: "[tab:foo]", with: "REPLACED")
 
         let savedURL = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -166,7 +166,7 @@ final class Issue63InlineSDTReplaceTests: XCTestCase {
         try DocxWriter.write(doc, to: savedURL)
         defer { try? FileManager.default.removeItem(at: savedURL) }
 
-        let reread = try DocxReader.read(from: savedURL)
+        let reread = try readAutoClosing(from: savedURL)
         guard case .paragraph(let p) = reread.body.children[0] else {
             XCTFail("expected paragraph"); return
         }

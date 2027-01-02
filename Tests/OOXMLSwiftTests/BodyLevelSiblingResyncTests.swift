@@ -110,7 +110,7 @@ final class BodyLevelSiblingResyncTests: XCTestCase {
         let url = try bodyLevelSiblingDocx()
         defer { try? FileManager.default.removeItem(at: url) }
 
-        let doc = try DocxReader.read(from: url, wireTreeBackedViews: true)
+        let doc = try readAutoClosing(from: url, wireTreeBackedViews: true)
         XCTAssertEqual(kinds(doc), ["p", "bookmarkMarker", "bookmarkMarker", "p"],
                        "the reader SHALL surface body-level bookmark markers as typed body children")
     }
@@ -125,7 +125,7 @@ final class BodyLevelSiblingResyncTests: XCTestCase {
         let url = try bodyLevelSiblingDocx()
         defer { try? FileManager.default.removeItem(at: url) }
 
-        var doc = try DocxReader.read(from: url, wireTreeBackedViews: true)
+        var doc = try readAutoClosing(from: url, wireTreeBackedViews: true)
         let before = kinds(doc)
         XCTAssertEqual(before, ["p", "bookmarkMarker", "bookmarkMarker", "p"],
                        "precondition: the markers are present before the setter runs")
@@ -145,7 +145,7 @@ final class BodyLevelSiblingResyncTests: XCTestCase {
         let url = try bodyLevelSiblingDocx()
         defer { try? FileManager.default.removeItem(at: url) }
 
-        var doc = try DocxReader.read(from: url, wireTreeBackedViews: true)
+        var doc = try readAutoClosing(from: url, wireTreeBackedViews: true)
         let id = try XCTUnwrap(firstAddressableParagraph(doc))
         try doc.setParagraphText(id: id, "probe text")
 
@@ -176,7 +176,7 @@ final class BodyLevelSiblingResyncTests: XCTestCase {
             extraBodyXML: "<w:moveFromRangeStart w:id=\"7\" w:name=\"mv\"/>")
         defer { try? FileManager.default.removeItem(at: url) }
 
-        var doc = try DocxReader.read(from: url, wireTreeBackedViews: true)
+        var doc = try readAutoClosing(from: url, wireTreeBackedViews: true)
         let before = kinds(doc)
         let id = try XCTUnwrap(firstAddressableParagraph(doc))
         try doc.setParagraphText(id: id, "probe text")

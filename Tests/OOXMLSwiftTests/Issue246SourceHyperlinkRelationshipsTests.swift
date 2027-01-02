@@ -164,7 +164,7 @@ final class Issue246SourceHyperlinkRelationshipsTests: XCTestCase {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("i246-\(UUID().uuidString).docx")
         try data.write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
-        return try DocxReader.read(from: url)
+        return try readAutoClosing(from: url)
     }
 
     private struct Saved {

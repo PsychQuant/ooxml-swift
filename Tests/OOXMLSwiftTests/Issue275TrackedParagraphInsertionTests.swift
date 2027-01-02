@@ -114,7 +114,7 @@ final class Issue275TrackedParagraphInsertionTests: XCTestCase {
 
     private func openTracked(withLeadingTable: Bool = false, bodyXML: String? = nil) throws -> (WordDocument, URL) {
         let fixture = try buildFixture(withLeadingTable: withLeadingTable, bodyXML: bodyXML)
-        var doc = try DocxReader.read(from: fixture)
+        var doc = try readAutoClosing(from: fixture)
         doc.enableTrackChanges(author: "Editor B")
         return (doc, fixture)
     }
@@ -254,7 +254,7 @@ final class Issue275TrackedParagraphInsertionTests: XCTestCase {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("issue275-reopen-\(UUID().uuidString).docx")
         try DocxWriter.write(doc, to: url)
-        var again = try DocxReader.read(from: url)
+        var again = try readAutoClosing(from: url)
         again.enableTrackChanges(author: "Editor B")
         return (again, url)
     }

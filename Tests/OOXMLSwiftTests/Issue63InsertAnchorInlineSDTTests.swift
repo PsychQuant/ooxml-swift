@@ -89,7 +89,7 @@ final class Issue63InsertAnchorInlineSDTTests: XCTestCase {
         for (name, xml) in cases {
             let url = try injectDocumentXML(xml)
             defer { try? FileManager.default.removeItem(at: url) }
-            var doc = try DocxReader.read(from: url)
+            var doc = try readAutoClosing(from: url)
 
             // Try inserting a marker paragraph after the bracketed anchor.
             do {
@@ -119,7 +119,7 @@ final class Issue63InsertAnchorInlineSDTTests: XCTestCase {
     func testInsertBeforeTextResolvesInsideInlineSDT() throws {
         let url = try injectDocumentXML(inlineSDTAnchorFixture())
         defer { try? FileManager.default.removeItem(at: url) }
-        var doc = try DocxReader.read(from: url)
+        var doc = try readAutoClosing(from: url)
 
         try doc.insertParagraph(
             Paragraph(runs: [Run(text: "BEFORE")]),
@@ -139,7 +139,7 @@ final class Issue63InsertAnchorInlineSDTTests: XCTestCase {
     func testInsertImageAfterTextResolvesInsideInlineSDT() throws {
         let url = try injectDocumentXML(inlineSDTAnchorFixture())
         defer { try? FileManager.default.removeItem(at: url) }
-        var doc = try DocxReader.read(from: url)
+        var doc = try readAutoClosing(from: url)
 
         // Create a tiny PNG fixture (1x1 transparent pixel).
         let pngData = Data([

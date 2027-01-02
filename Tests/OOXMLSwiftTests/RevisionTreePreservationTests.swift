@@ -110,7 +110,7 @@ final class RevisionTreePreservationTests: XCTestCase {
     func testTypedRevisionAccessorsStillWork() throws {
         let fixture = try buildFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
-        let doc = try DocxReader.read(from: fixture)
+        let doc = try readAutoClosing(from: fixture)
 
         let revisions = doc.getRevisionsFull()
         XCTAssertTrue(revisions.contains { $0.author == "Alice" },
@@ -122,7 +122,7 @@ final class RevisionTreePreservationTests: XCTestCase {
     func testRevisionElementsRetainedInTree() throws {
         let fixture = try buildFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
-        let doc = try DocxReader.read(from: fixture)
+        let doc = try readAutoClosing(from: fixture)
 
         func collect(_ node: XmlNode, localName: String, into out: inout [XmlNode]) {
             if node.kind == .element && node.localName == localName { out.append(node) }
@@ -147,7 +147,7 @@ final class RevisionTreePreservationTests: XCTestCase {
         // save must reproduce <w:ins>/<w:del> byte-equal.
         let fixture = try buildFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
-        let doc = try DocxReader.read(from: fixture)
+        let doc = try readAutoClosing(from: fixture)
 
         let outURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("revision-tree-out-\(UUID().uuidString).docx")
@@ -168,7 +168,7 @@ final class RevisionTreePreservationTests: XCTestCase {
         // elements so a future writer regression names the culprit.
         let fixture = try buildFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
-        let doc = try DocxReader.read(from: fixture)
+        let doc = try readAutoClosing(from: fixture)
 
         let outURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("revision-tree-out-\(UUID().uuidString).docx")
@@ -191,7 +191,7 @@ final class RevisionTreePreservationTests: XCTestCase {
         // surfaces an opaque `unknown` sentinel for the extension element.
         let fixture = try buildFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
-        let doc = try DocxReader.read(from: fixture)
+        let doc = try readAutoClosing(from: fixture)
 
         for revision in doc.getRevisionsFull() {
             XCTAssertFalse(String(describing: revision.type).lowercased().contains("unknown"),
@@ -206,7 +206,7 @@ final class RevisionTreePreservationTests: XCTestCase {
         // body, header1, footnote1 revisions carry matching source enums.
         let fixture = try buildFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
-        let doc = try DocxReader.read(from: fixture)
+        let doc = try readAutoClosing(from: fixture)
 
         let revisions = doc.getRevisionsFull()
         XCTAssertTrue(revisions.contains { $0.author == "Alice" && $0.source == .body },

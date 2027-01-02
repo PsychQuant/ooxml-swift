@@ -159,7 +159,7 @@ final class Issue259PreserveSpaceTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: url) }
         try DocxWriter.write(materialized, to: url)
 
-        let reread = try DocxReader.read(from: url)
+        let reread = try readAutoClosing(from: url)
         let root = try XCTUnwrap(reread.xmlTrees["word/document.xml"]?.root)
         XCTAssertEqual(textsAsWordShowsThem(root), ["before ", "italic", " after", "  indented"])
         let texts = reread.getParagraphs().map { $0.runs.map(\.text).joined() }

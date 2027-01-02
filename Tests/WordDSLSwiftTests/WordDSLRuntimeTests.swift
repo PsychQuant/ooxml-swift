@@ -306,7 +306,7 @@ final class WordDSLRuntimeTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(
             atPath: SidecarStore.snapshotURL(for: url).path))
 
-        let reread = try DocxReader.read(from: url)
+        let reread = try readAutoClosing(from: url)
         XCTAssertTrue(reread.body.children.isEmpty, "empty document body")
     }
 
@@ -323,7 +323,7 @@ final class WordDSLRuntimeTests: XCTestCase {
         }
         try document.save(to: url)
 
-        let reread = try DocxReader.read(from: url, wireTreeBackedViews: true)
+        let reread = try readAutoClosing(from: url, wireTreeBackedViews: true)
         XCTAssertEqual(reread.body.children.count, 2)
         if case .paragraph(let p) = reread.body.children.first {
             XCTAssertEqual(p.text, "本章探討")
@@ -453,7 +453,7 @@ extension WordDSLRuntimeTests {
         // Word rewrote the package (rsids, settings, theme, …) — structural
         // equivalence of the typed views is the acceptance bar, and no
         // Word-side rejection dialog is implied by the successful save.
-        let reread = try DocxReader.read(from: url, wireTreeBackedViews: true)
+        let reread = try readAutoClosing(from: url, wireTreeBackedViews: true)
         XCTAssertEqual(reread.body.children.count, 2,
                        "both paragraphs survive a live Word re-save")
         if case .paragraph(let p) = reread.body.children.first {
@@ -531,7 +531,7 @@ final class StructuralCoverageTests: XCTestCase {
             }
         }.save(to: url)
 
-        let reread = try DocxReader.read(from: url)
+        let reread = try readAutoClosing(from: url)
         XCTAssertEqual(reread.body.children.count, 1, "one paragraph, no component artifact")
         if case .paragraph(let p) = reread.body.children.first {
             XCTAssertEqual(p.text, "note text")
@@ -624,9 +624,9 @@ final class StructuralCoverageTests: XCTestCase {
         try tableDoc.save(to: tableURL)
         try bookmarkDoc.save(to: bookmarkURL)
         try hyperlinkDoc.save(to: hyperlinkURL)
-        XCTAssertEqual(try DocxReader.read(from: tableURL).body.children.count, 1)
-        XCTAssertEqual(try DocxReader.read(from: bookmarkURL).body.children.count, 1)
-        XCTAssertEqual(try DocxReader.read(from: hyperlinkURL).body.children.count, 1)
+        XCTAssertEqual(try readAutoClosing(from: tableURL).body.children.count, 1)
+        XCTAssertEqual(try readAutoClosing(from: bookmarkURL).body.children.count, 1)
+        XCTAssertEqual(try readAutoClosing(from: hyperlinkURL).body.children.count, 1)
     }
 
     func testRealFixture10aAnd13aSyntaxParseability() throws {
@@ -677,5 +677,15 @@ extension WordDSLRuntimeTests {
             .appendingPathComponent("dsl-robust-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
+    }
+}
+
+extension XCTestCase {
+    /// `DocxReader.read`, with the extraction directory removed when the test
+    /// ends. The OOXMLSwiftTests target has the same helper (#152, #187).
+    func readAutoClosing(from url: URL, wireTreeBackedViews: Bool = false) throws -> OOXMLSwift.WordDocument {
+        var document = try DocxReader.read(from: url, wireTreeBackedViews: wireTreeBackedViews)
+        addTeardownBlock { document.close() }
+        return document
     }
 }

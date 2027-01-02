@@ -45,7 +45,7 @@ final class BodyChildrenResyncTests: XCTestCase {
     private func roundTrip(_ doc: WordDocument) throws -> WordDocument {
         let url = tempDir.appendingPathComponent("t-\(UUID().uuidString).docx")
         try DocxWriter.write(doc, to: url)
-        return try DocxReader.read(from: url)
+        return try readAutoClosing(from: url)
     }
 
     private func kinds(_ doc: WordDocument) -> [String] {

@@ -83,7 +83,7 @@ final class TypedSetterOpLogTests: XCTestCase {
     func testSetParagraphTextAppendsSwiftSourcedOp() throws {
         let fixture = try buildFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
-        var doc = try DocxReader.read(from: fixture, wireTreeBackedViews: true)
+        var doc = try readAutoClosing(from: fixture, wireTreeBackedViews: true)
         let pid = try firstParagraphID(doc)
         let countBefore = doc.operationLog.entries.count
 
@@ -106,7 +106,7 @@ final class TypedSetterOpLogTests: XCTestCase {
     func testSetParagraphTextMaterializesTreeAndTypedView() throws {
         let fixture = try buildFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
-        var doc = try DocxReader.read(from: fixture, wireTreeBackedViews: true)
+        var doc = try readAutoClosing(from: fixture, wireTreeBackedViews: true)
         let pid = try firstParagraphID(doc)
 
         try doc.setParagraphText(id: pid, "Hello")
@@ -144,7 +144,7 @@ final class TypedSetterOpLogTests: XCTestCase {
         let fixture = try buildFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
 
-        let baseDoc = try DocxReader.read(from: fixture, wireTreeBackedViews: true)
+        let baseDoc = try readAutoClosing(from: fixture, wireTreeBackedViews: true)
         guard let baseTree = baseDoc.xmlTrees["word/document.xml"] else {
             return XCTFail("base tree missing")
         }
@@ -164,7 +164,7 @@ final class TypedSetterOpLogTests: XCTestCase {
     func testSetParagraphTextPersistsThroughSave() throws {
         let fixture = try buildFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
-        var doc = try DocxReader.read(from: fixture, wireTreeBackedViews: true)
+        var doc = try readAutoClosing(from: fixture, wireTreeBackedViews: true)
         let pid = try firstParagraphID(doc)
         try doc.setParagraphText(id: pid, "Hello")
 
@@ -173,7 +173,7 @@ final class TypedSetterOpLogTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: outURL) }
         try DocxWriter.write(doc, to: outURL)
 
-        let reread = try DocxReader.read(from: outURL)
+        let reread = try readAutoClosing(from: outURL)
         guard case .paragraph(let p) = reread.body.children.first else {
             return XCTFail("first body child must be a paragraph after re-read")
         }
@@ -183,7 +183,7 @@ final class TypedSetterOpLogTests: XCTestCase {
     func testSetParagraphTextUnknownIDThrows() throws {
         let fixture = try buildFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
-        var doc = try DocxReader.read(from: fixture, wireTreeBackedViews: true)
+        var doc = try readAutoClosing(from: fixture, wireTreeBackedViews: true)
 
         XCTAssertThrowsError(
             try doc.setParagraphText(id: ElementID(rawString: "w14:paraId=DEADBEEF"), "x"),
@@ -195,7 +195,7 @@ final class TypedSetterOpLogTests: XCTestCase {
     func testParagraphElementIDDerivesFromParaId() throws {
         let fixture = try buildFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
-        let doc = try DocxReader.read(from: fixture, wireTreeBackedViews: true)
+        let doc = try readAutoClosing(from: fixture, wireTreeBackedViews: true)
 
         guard case .paragraph(let p) = doc.body.children.first else {
             return XCTFail("first body child must be a paragraph")

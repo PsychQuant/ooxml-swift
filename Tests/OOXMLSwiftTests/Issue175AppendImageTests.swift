@@ -135,7 +135,7 @@ final class Issue175AppendImageTests: XCTestCase {
             try? FileManager.default.removeItem(at: pngURL)
         }
 
-        var doc = try DocxReader.read(from: docURL, wireTreeBackedViews: true)
+        var doc = try readAutoClosing(from: docURL, wireTreeBackedViews: true)
         _ = try doc.insertImage(path: pngURL.path, widthPx: 100, heightPx: 100, at: nil)
 
         let saved = try DocxWriter.writeData(doc)
@@ -159,7 +159,7 @@ final class Issue175AppendImageTests: XCTestCase {
             try? FileManager.default.removeItem(at: pngB)
         }
 
-        var doc = try DocxReader.read(from: docURL, wireTreeBackedViews: true)
+        var doc = try readAutoClosing(from: docURL, wireTreeBackedViews: true)
         _ = try doc.insertImage(path: pngA.path, widthPx: 100, heightPx: 100, at: nil)
         _ = try doc.insertImage(path: pngB.path, widthPx: 100, heightPx: 100, at: nil)
 
@@ -179,7 +179,7 @@ final class Issue175AppendImageTests: XCTestCase {
             try? FileManager.default.removeItem(at: pngURL)
         }
 
-        var doc = try DocxReader.read(from: docURL, wireTreeBackedViews: true)
+        var doc = try readAutoClosing(from: docURL, wireTreeBackedViews: true)
         _ = try doc.insertImage(path: pngURL.path, widthPx: 100, heightPx: 100, at: nil)
         doc.appendParagraph(Paragraph(text: "trailing text"))
 
@@ -204,7 +204,7 @@ final class Issue175AppendImageTests: XCTestCase {
         let docURL = try threeParagraphDocx()
         defer { try? FileManager.default.removeItem(at: docURL) }
 
-        var doc = try DocxReader.read(from: docURL, wireTreeBackedViews: true)
+        var doc = try readAutoClosing(from: docURL, wireTreeBackedViews: true)
         let opsBefore = doc.operationLog.entries.count
         doc.appendParagraph(Paragraph(text: "plain"))
         XCTAssertGreaterThan(doc.operationLog.entries.count, opsBefore,
@@ -221,7 +221,7 @@ final class Issue175AppendImageTests: XCTestCase {
             try? FileManager.default.removeItem(at: pngURL)
         }
 
-        var doc = try DocxReader.read(from: docURL, wireTreeBackedViews: true)
+        var doc = try readAutoClosing(from: docURL, wireTreeBackedViews: true)
         _ = try doc.insertImage(path: pngURL.path, widthPx: 100, heightPx: 100,
                                 at: .afterText("Two", instance: 1))
 
@@ -242,7 +242,7 @@ final class Issue175AppendImageTests: XCTestCase {
             try? FileManager.default.removeItem(at: pngURL)
         }
 
-        var doc = try DocxReader.read(from: docURL, wireTreeBackedViews: true)
+        var doc = try readAutoClosing(from: docURL, wireTreeBackedViews: true)
         _ = try doc.insertImage(path: pngURL.path, widthPx: 100, heightPx: 100, at: nil)
 
         let report = try PackageInspector.imageConsistencyReport(of: try DocxWriter.writeData(doc))

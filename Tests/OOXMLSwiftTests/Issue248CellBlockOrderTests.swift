@@ -210,7 +210,7 @@ final class Issue248CellBlockOrderTests: XCTestCase {
 
     /// The reader records the kinds in document order.
     func testTheReaderRecordsTheBlockKindsInDocumentOrder() throws {
-        let doc = try DocxReader.read(from: makeDocx(documentXML(cell: p("A") + tbl(p("N1")) + p("B") + p("C"))))
+        let doc = try readAutoClosing(from: makeDocx(documentXML(cell: p("A") + tbl(p("N1")) + p("B") + p("C"))))
         let cell = try cellUnderTest(doc)
         XCTAssertEqual(cell._blockOrder, [.paragraph, .table, .paragraph, .paragraph])
         XCTAssertEqual(cell.paragraphs.count, 3)
@@ -226,7 +226,7 @@ final class Issue248CellBlockOrderTests: XCTestCase {
     /// a paragraph with text followed the table (shape 2b of #133).
     func testPreservedWhitespaceInsideANestedTableSurvivesAnEditToAnotherCell() throws {
         let spaced = #"<w:p><w:r><w:t xml:space="preserve">  </w:t></w:r><w:r><w:t>N1</w:t></w:r></w:p>"#
-        var doc = try DocxReader.read(from: makeDocx(documentXML(cell: p("A") + tbl(spaced) + p("TAIL"))))
+        var doc = try readAutoClosing(from: makeDocx(documentXML(cell: p("A") + tbl(spaced) + p("TAIL"))))
         try doc.updateCell(tableIndex: 0, row: 0, col: 0, text: "X1")
         let xml = try save(doc).xml
         XCTAssertTrue(xml.contains(#"<w:t xml:space="preserve">  </w:t>"#),
@@ -246,7 +246,7 @@ final class Issue248CellBlockOrderTests: XCTestCase {
     func testASkippedChildBeforeANestedTableDoesNotShiftTheWhitespaceOverlay() throws {
         let sdt = "<w:sdt><w:sdtContent><w:p><w:r><w:t>S</w:t></w:r></w:p></w:sdtContent></w:sdt>"
         let spaced = #"<w:p><w:r><w:t xml:space="preserve">  </w:t></w:r><w:r><w:t>N1</w:t></w:r></w:p>"#
-        var doc = try DocxReader.read(from: makeDocx(documentXML(cell: sdt + tbl(spaced) + p("Q"))))
+        var doc = try readAutoClosing(from: makeDocx(documentXML(cell: sdt + tbl(spaced) + p("Q"))))
         try doc.updateCell(tableIndex: 0, row: 0, col: 0, text: "X1")
         let xml = try save(doc).xml
         XCTAssertTrue(xml.contains(#"<w:t xml:space="preserve">  </w:t>"#),
@@ -259,7 +259,7 @@ final class Issue248CellBlockOrderTests: XCTestCase {
     func testASkippedChildDoesNotShiftTheWhitespaceOfALaterParagraph() throws {
         let sdt = "<w:sdt><w:sdtContent><w:p><w:r><w:t>S</w:t></w:r></w:p></w:sdtContent></w:sdt>"
         let spaced = #"<w:p><w:r><w:t xml:space="preserve">  </w:t></w:r><w:r><w:t>Q</w:t></w:r></w:p>"#
-        var doc = try DocxReader.read(from: makeDocx(documentXML(cell: sdt + p("A") + tbl(p("N1")) + spaced)))
+        var doc = try readAutoClosing(from: makeDocx(documentXML(cell: sdt + p("A") + tbl(p("N1")) + spaced)))
         try doc.updateCell(tableIndex: 0, row: 0, col: 0, text: "X1")
         let xml = try save(doc).xml
         XCTAssertTrue(xml.contains(#"<w:t xml:space="preserve">  </w:t>"#),
@@ -279,7 +279,7 @@ final class Issue248CellBlockOrderTests: XCTestCase {
         let second = #"<w:p><w:r><w:t xml:space="preserve">   </w:t></w:r><w:r><w:t/></w:r><w:r><w:t>end</w:t></w:r></w:p>"#
         let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
             + "<w:document \(Self.namespaces)><w:body>\(table)\(first)\(second)<w:sectPr/></w:body></w:document>"
-        let doc = try DocxReader.read(from: makeDocx(xml))
+        let doc = try readAutoClosing(from: makeDocx(xml))
 
         func runTexts(_ index: Int) throws -> [String] {
             guard case .paragraph(let paragraph) = doc.body.children[index] else {
@@ -310,7 +310,7 @@ final class Issue248CellBlockOrderTests: XCTestCase {
     /// A cell whose last block is a table gets one paragraph after it; the
     /// paragraph before the table stays before it.
     func testACellEndingWithATableKeepsItsParagraphBeforeTheTable() throws {
-        var doc = try DocxReader.read(from: makeDocx(documentXML(cell: p("A") + tbl(p("N1")))))
+        var doc = try readAutoClosing(from: makeDocx(documentXML(cell: p("A") + tbl(p("N1")))))
         try doc.updateCell(tableIndex: 0, row: 0, col: 0, text: "X1")
         XCTAssertEqual(try signature(save(doc).xml), "A,T[N1],<empty>")
     }
@@ -319,7 +319,7 @@ final class Issue248CellBlockOrderTests: XCTestCase {
 
     /// Replacing a paragraph in place keeps the recorded order valid.
     func testEditingAParagraphInPlaceKeepsTheOrder() throws {
-        var doc = try DocxReader.read(from: makeDocx(documentXML(cell: p("A") + tbl(p("N1")) + p("B") + p("C"))))
+        var doc = try readAutoClosing(from: makeDocx(documentXML(cell: p("A") + tbl(p("N1")) + p("B") + p("C"))))
         try doc.updateCellParagraph(tableIndex: 0, row: 1, col: 0, paragraphIndex: 1, text: "B2")
         XCTAssertEqual(try signature(save(doc).xml), "A,T[N1],B2,C")
     }
@@ -332,7 +332,7 @@ final class Issue248CellBlockOrderTests: XCTestCase {
     /// second half of the test shows that shape, which a cell with no
     /// record still has.
     func testUpdatingACellThatStartsWithATableWritesIntoTheParagraphAfterIt() throws {
-        var doc = try DocxReader.read(from: makeDocx(documentXML(cell: tbl(p("N1")) + emptyP)))
+        var doc = try readAutoClosing(from: makeDocx(documentXML(cell: tbl(p("N1")) + emptyP)))
         try doc.updateCell(tableIndex: 0, row: 1, col: 0, text: "X")
         XCTAssertEqual(try signature(save(doc).xml), "T[N1],X")
 
@@ -347,7 +347,7 @@ final class Issue248CellBlockOrderTests: XCTestCase {
     /// paragraph) instead of emitting against a stale order: nothing is
     /// lost and the cell still ends with a paragraph.
     func testAddingAParagraphFallsBackToTheFlattenedShape() throws {
-        let doc = try DocxReader.read(from: makeDocx(documentXML(cell: p("A") + tbl(p("N1")) + p("B"))))
+        let doc = try readAutoClosing(from: makeDocx(documentXML(cell: p("A") + tbl(p("N1")) + p("B"))))
         var cell = try cellUnderTest(doc)
         cell.paragraphs.append(Paragraph(text: "NEW"))
         XCTAssertEqual(try cellSignature(cell), "A,B,NEW,T[N1],<empty>")
@@ -355,7 +355,7 @@ final class Issue248CellBlockOrderTests: XCTestCase {
 
     /// Adding a nested table falls back the same way.
     func testAddingANestedTableFallsBackToTheFlattenedShape() throws {
-        let doc = try DocxReader.read(from: makeDocx(documentXML(cell: p("A") + tbl(p("N1")) + p("B"))))
+        let doc = try readAutoClosing(from: makeDocx(documentXML(cell: p("A") + tbl(p("N1")) + p("B"))))
         var cell = try cellUnderTest(doc)
         cell.nestedTables.append(Table(rows: [TableRow(cells: [TableCell(text: "N2")])]))
         XCTAssertEqual(try cellSignature(cell), "A,B,T[N1],T[N2],<empty>")
@@ -366,7 +366,7 @@ final class Issue248CellBlockOrderTests: XCTestCase {
     /// dropped by the first of the two writes, so the cell falls back
     /// instead of putting a paragraph on the wrong side of the table.
     func testRemovingThenAddingAParagraphFallsBack() throws {
-        let doc = try DocxReader.read(from: makeDocx(documentXML(cell: p("A") + tbl(p("N1")) + p("B"))))
+        let doc = try readAutoClosing(from: makeDocx(documentXML(cell: p("A") + tbl(p("N1")) + p("B"))))
 
         var front = try cellUnderTest(doc)
         front.paragraphs.removeLast()
@@ -383,7 +383,7 @@ final class Issue248CellBlockOrderTests: XCTestCase {
 
     /// The same for nested tables.
     func testRemovingThenAddingANestedTableFallsBack() throws {
-        let doc = try DocxReader.read(from: makeDocx(documentXML(cell: p("A") + tbl(p("N1")) + p("B"))))
+        let doc = try readAutoClosing(from: makeDocx(documentXML(cell: p("A") + tbl(p("N1")) + p("B"))))
         var cell = try cellUnderTest(doc)
         cell.nestedTables.removeAll()
         cell.nestedTables.append(Table(rows: [TableRow(cells: [TableCell(text: "N2")])]))
@@ -396,7 +396,7 @@ final class Issue248CellBlockOrderTests: XCTestCase {
     /// is the same write an in-place edit makes, and the two cannot be told
     /// apart.
     func testReplacingTheParagraphsWithTheSameNumberKeepsThePositions() throws {
-        let doc = try DocxReader.read(from: makeDocx(documentXML(cell: p("A") + tbl(p("N1")) + p("B"))))
+        let doc = try readAutoClosing(from: makeDocx(documentXML(cell: p("A") + tbl(p("N1")) + p("B"))))
         var cell = try cellUnderTest(doc)
         cell.paragraphs = [Paragraph(text: "X"), Paragraph(text: "Y")]
         XCTAssertEqual(try cellSignature(cell), "X,T[N1],Y")
@@ -407,7 +407,7 @@ final class Issue248CellBlockOrderTests: XCTestCase {
     /// The record is not part of a cell's value: a cell built by a caller
     /// equals the same content read from a file.
     func testTheRecordedOrderIsNotPartOfEquality() throws {
-        let doc = try DocxReader.read(from: makeDocx(documentXML(cell: p("A") + p("B"))))
+        let doc = try readAutoClosing(from: makeDocx(documentXML(cell: p("A") + p("B"))))
         var read = try cellUnderTest(doc)
         var built = TableCell(paragraphs: read.paragraphs, properties: read.properties)
         XCTAssertNotNil(read._blockOrder)
@@ -429,7 +429,7 @@ final class Issue248CellBlockOrderTests: XCTestCase {
 
     /// A tree-backed cell reads its order from its node.
     func testATreeBackedCellEmitsInNodeOrder() throws {
-        let doc = try DocxReader.read(
+        let doc = try readAutoClosing(
             from: makeDocx(documentXML(cell: p("A") + tbl(p("N1")) + p("B") + tbl(p("N2")) + p("C"))),
             wireTreeBackedViews: true)
         let cell = try cellUnderTest(doc)

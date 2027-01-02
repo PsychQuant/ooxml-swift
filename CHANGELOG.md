@@ -68,6 +68,7 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Changed
 
+- **測試讀過的文件都會清掉解壓目錄**（#187）— 直接呼叫 `DocxReader.read` 而沒有關閉文件的測試改用 `readAutoClosing`，跑完測試不再在暫存目錄留下解壓目錄。只改測試。
 - **DocxForm：自動推得的字級把繼承字級的欄位也算進去**（PsychQuant/macdoc#374）— 以前只算自己寫了 `w:sz` 的 run，所以十欄裡只有一欄寫了 14 pt 時，十欄都變成 14 pt。
   - `FormPlan.apply` 有給 `stylesXML` 時，沒寫字級的 run 依字元樣式、段落樣式、表格樣式、文件預設的順序取得實際字級；都沒有時是 10 pt。表格樣式只看整張表的字級，不看個別列或欄的條件格式。
   - 沒給或讀不出樣式時照舊只算有寫的，`FormResult.fieldSizeEvidence` 的 `fieldsWithUnknownSize` 說明有幾欄沒算到。

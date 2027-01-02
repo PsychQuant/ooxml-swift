@@ -123,7 +123,7 @@ final class Issue260MCPWrittenDocumentTests: XCTestCase {
         let first = directory.appendingPathComponent("first.docx")
         try DocxWriter.write(doc, to: first)
 
-        var reopened = try DocxReader.read(from: first)
+        var reopened = try readAutoClosing(from: first)
         try reopened.formatParagraph(at: 1, with: fontFormat("Georgia"))
         reopened.appendParagraph(Paragraph(text: "added"))
         try reopened.formatParagraph(at: 2, with: richFormat("Courier New"))

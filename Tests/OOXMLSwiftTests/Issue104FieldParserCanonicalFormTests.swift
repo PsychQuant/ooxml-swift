@@ -89,7 +89,7 @@ final class Issue104FieldParserCanonicalFormTests: XCTestCase {
         // Write + Read round-trip — this is what surfaces the canonical 5-run form
         let docxURL = tempDir.appendingPathComponent("test.docx")
         try DocxWriter.write(doc, to: docxURL)
-        let reloaded = try DocxReader.read(from: docxURL)
+        let reloaded = try readAutoClosing(from: docxURL)
 
         guard case .paragraph(let p) = reloaded.body.children[0] else {
             return XCTFail("expected paragraph after roundtrip")
@@ -161,7 +161,7 @@ final class Issue104FieldParserCanonicalFormTests: XCTestCase {
 
         let docxURL = tempDir.appendingPathComponent("test.docx")
         try DocxWriter.write(doc, to: docxURL)
-        let reloaded = try DocxReader.read(from: docxURL)
+        let reloaded = try readAutoClosing(from: docxURL)
 
         guard case .paragraph(let paragraph) = reloaded.body.children[0] else {
             return XCTFail("expected paragraph after roundtrip")
@@ -218,7 +218,7 @@ final class Issue104FieldParserCanonicalFormTests: XCTestCase {
 
         let docxURL = tempDir.appendingPathComponent("test.docx")
         try DocxWriter.write(doc, to: docxURL)
-        var reloaded = try DocxReader.read(from: docxURL)
+        var reloaded = try readAutoClosing(from: docxURL)
 
         let result = reloaded.updateAllFields()
 

@@ -62,7 +62,7 @@ final class ScalarEscapingTests: XCTestCase {
         linked.hyperlinks = [Hyperlink(id: "h", text: text, anchor: "x", tooltip: text)]
         document.appendParagraph(linked)
         try DocxWriter.write(document, to: url)
-        let read = try DocxReader.read(from: url)
+        let read = try readAutoClosing(from: url)
         XCTAssertEqual(read.getParagraphs().first?.text, text)
         XCTAssertEqual(read.getParagraphs().last?.hyperlinks.first?.text, text)
         XCTAssertEqual(read.getParagraphs().last?.hyperlinks.first?.tooltip, text)

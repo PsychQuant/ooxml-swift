@@ -159,7 +159,7 @@ final class AllPartsTreeLoadingTests: XCTestCase {
     func testReaderLoadsEveryXmlPartIntoTree() throws {
         let fixture = try buildFixture()
         defer { try? FileManager.default.removeItem(at: fixture.url) }
-        let doc = try DocxReader.read(from: fixture.url)
+        let doc = try readAutoClosing(from: fixture.url)
 
         let expectedParts = [
             "customXml/item1.xml",
@@ -182,7 +182,7 @@ final class AllPartsTreeLoadingTests: XCTestCase {
     func testBinaryPartsAreNotParsedIntoTree() throws {
         let fixture = try buildFixture()
         defer { try? FileManager.default.removeItem(at: fixture.url) }
-        let doc = try DocxReader.read(from: fixture.url)
+        let doc = try readAutoClosing(from: fixture.url)
 
         XCTAssertNil(doc.xmlTrees["word/media/image1.png"],
                      "binary parts must not be parsed as XML trees")
@@ -194,7 +194,7 @@ final class AllPartsTreeLoadingTests: XCTestCase {
         let fixture = try buildFixture()
         defer { try? FileManager.default.removeItem(at: fixture.url) }
 
-        var doc = try DocxReader.read(from: fixture.url)
+        var doc = try readAutoClosing(from: fixture.url)
         // Touch the body so this is a real save, not a no-op copy.
         doc.appendParagraph(Paragraph(text: "mutation"))
 
@@ -222,7 +222,7 @@ final class AllPartsTreeLoadingTests: XCTestCase {
 
         // Read must not throw: the malformed part is outside the typed model,
         // and its bytes are preserved by the overlay path regardless.
-        var doc = try DocxReader.read(from: fixture.url)
+        var doc = try readAutoClosing(from: fixture.url)
 
         XCTAssertNil(doc.xmlTrees["word/broken.xml"])
         XCTAssertNotNil(doc.xmlTreeLoadFailures["word/broken.xml"],

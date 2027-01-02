@@ -24,7 +24,7 @@ final class ReaderTreeLoadingTests: XCTestCase {
         let fixture = try CorpusFixtureBuilder.buildMultiSectionThesis()
         defer { try? FileManager.default.removeItem(at: fixture.url) }
 
-        let document = try DocxReader.read(from: fixture.url)
+        let document = try readAutoClosing(from: fixture.url)
 
         let tree = document.xmlTrees["word/document.xml"]
         XCTAssertNotNil(tree, "DocxReader MUST populate xmlTrees['word/document.xml']")
@@ -39,7 +39,7 @@ final class ReaderTreeLoadingTests: XCTestCase {
         let fixture = try CorpusFixtureBuilder.buildCJKSettings()
         defer { try? FileManager.default.removeItem(at: fixture.url) }
 
-        let document = try DocxReader.read(from: fixture.url)
+        let document = try readAutoClosing(from: fixture.url)
 
         XCTAssertNotNil(document.xmlTrees["word/document.xml"],
                         "document.xml MUST be in xmlTrees")
@@ -54,7 +54,7 @@ final class ReaderTreeLoadingTests: XCTestCase {
         let fixture = try CorpusFixtureBuilder.buildMultiSectionThesis()
         defer { try? FileManager.default.removeItem(at: fixture.url) }
 
-        let document = try DocxReader.read(from: fixture.url)
+        let document = try readAutoClosing(from: fixture.url)
 
         XCTAssertNil(document.partTree(at: "word/this-part-does-not-exist.xml"),
                      "partTree(at:) MUST return nil for unknown paths")
@@ -69,8 +69,8 @@ final class ReaderTreeLoadingTests: XCTestCase {
         let fixture = try CorpusFixtureBuilder.buildMultiSectionThesis()
         defer { try? FileManager.default.removeItem(at: fixture.url) }
 
-        let doc1 = try DocxReader.read(from: fixture.url)
-        let doc2 = try DocxReader.read(from: fixture.url)
+        let doc1 = try readAutoClosing(from: fixture.url)
+        let doc2 = try readAutoClosing(from: fixture.url)
 
         // Distinct XmlTree class instances even though same source bytes.
         XCTAssertFalse(doc1.xmlTrees["word/document.xml"]?.root === doc2.xmlTrees["word/document.xml"]?.root,
@@ -89,7 +89,7 @@ final class ReaderTreeLoadingTests: XCTestCase {
         let fixture = try CorpusFixtureBuilder.buildMultiSectionThesis()
         defer { try? FileManager.default.removeItem(at: fixture.url) }
 
-        let document = try DocxReader.read(from: fixture.url)
+        let document = try readAutoClosing(from: fixture.url)
 
         var paragraphCount = 0
         for child in document.body.children {
@@ -112,7 +112,7 @@ final class ReaderTreeLoadingTests: XCTestCase {
         let fixture = try CorpusFixtureBuilder.buildMultiSectionThesis()
         defer { try? FileManager.default.removeItem(at: fixture.url) }
 
-        let document = try DocxReader.read(from: fixture.url, wireTreeBackedViews: true)
+        let document = try readAutoClosing(from: fixture.url, wireTreeBackedViews: true)
 
         var paragraphCount = 0
         for child in document.body.children {
@@ -136,7 +136,7 @@ final class ReaderTreeLoadingTests: XCTestCase {
         let fixture = try CorpusFixtureBuilder.buildMultiSectionThesis()
         defer { try? FileManager.default.removeItem(at: fixture.url) }
 
-        let document = try DocxReader.read(from: fixture.url, wireTreeBackedViews: true)
+        let document = try readAutoClosing(from: fixture.url, wireTreeBackedViews: true)
 
         var tableCount = 0
         for child in document.body.children {

@@ -276,7 +276,7 @@ final class Issue232IdAllocatorCeilingTests: XCTestCase {
         let patched = dir.appendingPathComponent("patched.docx")
         try ZipHelper.zip(unzipped, to: patched)
 
-        var reread = try DocxReader.read(from: patched)
+        var reread = try readAutoClosing(from: patched)
         let ids = reread.getParagraphs().flatMap { $0.bookmarks.map { $0.id } }
             + reread.getParagraphs().flatMap { $0.bookmarkMarkers.map { $0.id } }
         XCTAssertTrue(ids.contains(Int.max), "the out-of-range id should survive the read")
