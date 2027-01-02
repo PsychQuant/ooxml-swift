@@ -146,4 +146,15 @@ final class MacdocIssue373To375Tests: XCTestCase {
         XCTAssertNil(given.fieldSizeEvidence)
         XCTAssertFalse(given.fieldSizeWasDerived)
     }
+
+    /// Took 10 s for 16,000 rows when every field looked at the whole table.
+    func testSizesOfALongTableAreCollectedInLinearTime() throws {
+        let ids = (1...20_000).map { String(format: "%08X", $0) }
+        let rows = ids.map { "<w:tr>\(TestXML.cell(TestXML.paragraph($0, TestXML.run("x"))))</w:tr>" }.joined()
+        let index = try XMLEditor(TestXML.document("<w:tbl><w:tblPr><w:tblStyle w:val=\"Grid\"/></w:tblPr>\(rows)</w:tbl>")).index
+        let sizes = try XCTUnwrap(StyleSizes(xml: styles(style("table", "Grid", size: 18))))
+        let start = Date()
+        XCTAssertEqual(try FormOperations.collectFieldSizes(ids, styles: sizes, in: index).sizes, Array(repeating: 18, count: ids.count))
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+    }
 }

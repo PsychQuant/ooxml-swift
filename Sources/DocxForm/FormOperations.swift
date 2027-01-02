@@ -247,6 +247,8 @@ enum FormOperations {
                                   in index: XMLTagIndex) throws -> (sizes: [Int], evidence: FieldSizeEvidence) {
         var sizes: [Int] = []
         var (explicit, inherited, unknown) = (0, 0, 0)
+        // Read once for each table: a look at its properties costs as much as it has rows.
+        var tableProperties: [Int: Int?] = [:]
         for id in ids {
             let before = sizes.count
             let p = try locate(id, in: index)
@@ -254,7 +256,12 @@ enum FormOperations {
             func style(_ name: String, of properties: Int?) -> String? {
                 properties.flatMap { index.child(of: $0, named: name) }.flatMap { index.attribute("w:val", of: $0) }
             }
-            let table = index.ancestor(of: p, named: "w:tbl").flatMap { index.child(of: $0, named: "w:tblPr") }
+            let table = index.ancestor(of: p, named: "w:tbl").flatMap { tbl -> Int? in
+                if let known = tableProperties[tbl] { return known }
+                let properties = index.child(of: tbl, named: "w:tblPr")
+                tableProperties[tbl] = .some(properties)
+                return properties
+            }
             let textRuns = FormLocator.ownRuns(of: p, in: index)
                 .filter { !FormLocator.runText($0, in: index).isEmpty }
             let properties = textRuns.isEmpty
