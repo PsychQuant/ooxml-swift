@@ -368,7 +368,7 @@ extension WordDocument {
             counters[id, default: 0] += 1
             let newValue = counters[id]!
 
-            let newText = "\(newValue)"
+            let newText = seq.format.text(for: newValue)
             switch field.location {
             case .paragraphRun:
                 var runs = para.runs

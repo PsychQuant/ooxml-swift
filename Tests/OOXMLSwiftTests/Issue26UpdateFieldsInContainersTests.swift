@@ -199,4 +199,22 @@ final class Issue26UpdateFieldsInContainersTests: XCTestCase {
         XCTAssertEqual(result.hyperlinks[0].text, "2")
         XCTAssertEqual(result.hyperlinks[0].children, result.hyperlinks[0].runs.map { .run($0) })
     }
+
+    /// The number is written in the format the field asks for.
+    func testNumbersKeepTheirFormat() throws {
+        var para = Paragraph(runs: [])
+        para.fieldSimples = ["ROMAN", "roman", "ALPHABETIC", "alphabetic"].flatMap { format in
+            (1...28).map { _ in FieldSimple(instr: " SEQ \(format) \\* \(format) ", runs: [Run(text: "0")]) }
+        }
+        para.contentControls = [ContentControl(
+            sdt: StructuredDocumentTag(id: 1, tag: "t"), content: fieldXML(" SEQ Other \\* ROMAN ", results: ["X"]))]
+        var doc = document(para)
+        doc.updateAllFields()
+        let texts = try paragraph(0, of: doc).fieldSimples.map { $0.runs[0].text }
+        XCTAssertEqual([texts[3], texts[8], texts[27]], ["IV", "IX", "XXVIII"])
+        XCTAssertEqual(texts[28 + 13], "xiv")
+        XCTAssertEqual([texts[56], texts[56 + 25], texts[56 + 27]], ["A", "Z", "BB"])
+        XCTAssertEqual(texts[84 + 2], "c")
+        XCTAssertEqual(try paragraph(0, of: doc).contentControls[0].content, fieldXML(" SEQ Other \\* ROMAN ", results: ["I"]))
+    }
 }
