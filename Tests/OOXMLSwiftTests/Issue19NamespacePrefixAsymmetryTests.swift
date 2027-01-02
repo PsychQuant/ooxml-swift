@@ -51,8 +51,8 @@ final class Issue19NamespacePrefixAsymmetryTests: XCTestCase {
     """
 
     /// The same document with `w` bound to another prefix.
-    private func read(prefix: String) throws -> WordDocument {
-        let url = try BodyFixture.makeDocx(body: content)
+    private func read(prefix: String, content: String? = nil) throws -> WordDocument {
+        let url = try BodyFixture.makeDocx(body: content ?? self.content)
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
         if prefix != "w" {
             let xml = String(decoding: try CorpusFixtureBuilder.readPart("word/document.xml", from: url), as: UTF8.self)
@@ -87,6 +87,31 @@ final class Issue19NamespacePrefixAsymmetryTests: XCTestCase {
         let paragraphs = try root.nodes(forXPath: "//*[local-name()='p']").compactMap { $0 as? XMLElement }
         XCTAssertEqual(paragraphs.count, 3)
         XCTAssertEqual(Set(paragraphs.map(\.uri)), ["http://schemas.openxmlformats.org/wordprocessingml/2006/main"])
+    }
+
+    /// The blocks are paired with their source nodes, and the change records
+    /// counted, by namespace: a bookmark between the paragraphs used to make a
+    /// save rewrite the whole body, and accepting everything left
+    /// `tblGridChange` in the file and said nothing was left.
+    func testBookmarksAndChangeRecordsUnderAnotherPrefix() throws {
+        let table = #"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/><w:tblGridChange w:id="9"><w:tblGrid><w:gridCol w:w="1000"/></w:tblGrid></w:tblGridChange></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>"#
+        let body = #"<w:bookmarkStart w:id="3" w:name="m"/><w:p><w:r><w:t>甲</w:t></w:r></w:p><w:bookmarkEnd w:id="3"/>"# + table + "<w:p/>"
+        let kept = table.replacingOccurrences(of: "w:", with: "ns0:").replacingOccurrences(of: "ns0:ns0:", with: "ns0:")
+            .replacingOccurrences(of: " ns0:ns0=", with: " ns0:w=")
+
+        var edited = try read(prefix: "ns0", content: body)
+        try edited.applyStyle(at: 0, style: "Title")
+        let xml = try BodyFixture.savedDocumentXML(edited)
+        XCTAssertTrue(xml.contains(kept), "an untouched block keeps its bytes: \(xml)")
+        XCTAssertTrue(xml.contains(#"<ns0:bookmarkEnd ns0:id="3"/>"#), xml)
+
+        edited.resyncBodyFromDocumentTree()
+        XCTAssertEqual(edited.body.children.count, 5)
+
+        var accepted = try read(prefix: "ns0", content: body)
+        XCTAssertEqual(accepted.revisionMarkupCounts(), ["tblGridChange": 1])
+        try accepted.tryAcceptAllRevisions()
+        XCTAssertFalse(try BodyFixture.savedDocumentXML(accepted).contains("tblGridChange"))
     }
 
     /// `w` bound to something else: nothing is renamed.

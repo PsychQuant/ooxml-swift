@@ -109,8 +109,8 @@ extension WordDocument {
     private static func revisionMarkup(in node: XmlNode) -> [Markup] {
         guard node.kind == .element else { return [] }
         var found: [Markup] = []
-        if node.prefix == "w", RevisionMarkup.isRevision(node.localName) {
-            let id = node.attributes.first { $0.prefix == "w" && $0.localName == "id" }?.value
+        if node.isWordElement, RevisionMarkup.isRevision(node.localName) {
+            let id = node.wordAttributeValue("id")
             found.append((node.localName, id.flatMap { Int($0) } ?? 0))
         }
         for child in node.children { found += revisionMarkup(in: child) }

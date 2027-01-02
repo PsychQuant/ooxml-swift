@@ -223,6 +223,23 @@ public final class XmlNode {
 
     // MARK: - Stable identity
 
+    /// Whether the element is WordprocessingML: by its prefix, or in a part that
+    /// binds another one to the namespace (#19).
+    internal var isWordElement: Bool {
+        prefix == "w" || namespaceURI == wordprocessingMLNamespace
+    }
+
+    /// The `w:` attribute `localName`, under the prefix the part uses for it. A
+    /// part that declares WordprocessingML as the default namespace still needs
+    /// some prefix on its attributes.
+    internal func wordAttributeValue(_ localName: String) -> String? {
+        if let value = attributeValue(prefix: "w", localName: localName) { return value }
+        guard prefix != "w", namespaceURI == wordprocessingMLNamespace else { return nil }
+        return attributes.first {
+            $0.localName == localName && $0.prefix != nil && (prefix == nil || $0.prefix == prefix)
+        }?.value
+    }
+
     /// Stable element ID derived from the OOXML attributes that act as
     /// document-level identifiers. Priority follows the `ooxml-operation-log`
     /// `ElementID derivation rules` requirement:

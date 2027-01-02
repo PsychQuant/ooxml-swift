@@ -169,8 +169,7 @@ struct BodySourceBaseline {
             case "bookmarkStart", "bookmarkEnd":
                 // The reader keeps a body-level bookmark marker only when its
                 // `w:id` is an integer.
-                guard let id = node.attributes.first(where: { $0.prefix == "w" && $0.localName == "id" })?.value,
-                      Int(id) != nil else { continue }
+                guard let id = node.wordAttributeValue("id"), Int(id) != nil else { continue }
                 index.append(i)
             default:
                 index.append(i)

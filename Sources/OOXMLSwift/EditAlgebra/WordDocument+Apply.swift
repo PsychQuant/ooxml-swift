@@ -675,7 +675,7 @@ extension WordDocument {
             switch child.localName {
             case "sectPr": return false   // sectionProperties
             case "bookmarkStart", "bookmarkEnd":
-                return child.attributeValue(prefix: "w", localName: "id").flatMap { Int($0) } != nil
+                return child.wordAttributeValue("id").flatMap { Int($0) } != nil
             default: return true
             }
         }
