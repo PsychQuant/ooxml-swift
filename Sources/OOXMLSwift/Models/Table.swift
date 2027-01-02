@@ -21,6 +21,8 @@ public struct Table: Equatable {
     /// instead and this buffer is ignored. Renamed from the previous public
     /// `rows` stored property in v0.31.1 (`sibling-types-tree-projection-impl`).
     internal var _legacyRows: [TableRow] = []
+    /// See `Paragraph.isReadInFull`.
+    internal var isReadInFull = false
     public var properties: TableProperties
 
     /// v0.17.0+ (#49): conditional formatting blocks (firstRow / lastRow / banded etc.)
@@ -95,15 +97,35 @@ public struct Table: Equatable {
     /// tree-backed mode the write is not visible through the getter;
     /// proper tree-mutating routing arrives with the op-log path in
     /// Phase 2.
+    ///
+    /// PsychQuant/ooxml-swift#250, #244: a table that `DocxReader` connected
+    /// to its node returns the rows it read as long as nobody edited the node,
+    /// and a write lets go of the node (`xmlNode` and `id` become nil).
     public var rows: [TableRow] {
         get {
-            guard let node = xmlNode else { return _legacyRows }
+            guard let node = xmlNode, !storedFieldsMatchNode else { return _legacyRows }
             return node.children.compactMap { child -> TableRow? in
                 guard child.kind == .element, child.localName == "tr" else { return nil }
                 return TableRow(xmlNode: child)
             }
         }
-        set { _legacyRows = newValue }
+        set {
+            _ = detachFromNode()
+            _legacyRows = newValue
+        }
+    }
+
+    /// Whether the stored fields say what `xmlNode` says.
+    internal var storedFieldsMatchNode: Bool {
+        guard isReadInFull, let node = xmlNode else { return false }
+        return !node.hasDirtyNode
+    }
+
+    /// See `Paragraph.detachFromNode()`.
+    internal mutating func detachFromNode() -> Bool {
+        guard storedFieldsMatchNode else { return false }
+        xmlNode = nil
+        return true
     }
 
     /// v0.31.1+ Stable identifier for this table.

@@ -102,6 +102,12 @@ All notable changes to ooxml-swift will be documented in this file.
 
 ### Fixed
 
+- **在尾端加內容之後再編輯，沒被碰的區塊仍沿用原 bytes**（#241）— 以前只要 append、op-log 編輯或套用格式設定檔動過 live tree，之後的 typed 編輯就整份重寫，沒被碰的區塊失去 typed model 沒有的內容。現在區塊的原 bytes 在讀檔時就記下，不看 live tree 後來怎麼變。
+- **tree-backed 讀法（`wireTreeBackedViews: true`）的修改會寫進存檔，也不再遺失格式與圖**（#244、#250）
+  - reader 接上樹節點的段落與表格，只要節點沒被直接改過，`runs` 與 `rows` 回傳讀到的完整內容，不再是只有文字的 stub。經由它們的修改（`updateParagraph`、`updateCell`、`updateCellParagraph`…）會生效，被改寫的段落保留其他 run 的格式、tab 與圖。
+  - **行為改變**：這樣改過的段落與表格不再連著樹節點，`xmlNode` 與 `id` 變成 `nil`。從這種表格取得的列與儲存格也沒有 `xmlNode`。
+  - 節點已被直接改過的段落，`runs` 的修改寫進樹；這種表格的 `updateCell` 改為拒絕，以前安靜地什麼都不做。
+  - 樹被直接改過之後的存檔，只重寫改過的區塊，而且由節點寫出，其他內容不變。
 - **包住整列或整格的內容控制項不再讓後面的保留空白錯位**（#249 的一部分）— 被略過的列與格裡的 `<w:t>` 現在計入空白 overlay 的序號。
 - **儲存格加減段落或巢狀表格之後，其他內容維持來源順序**（#252）— `A, 表格, B` 加一段，存成 `A, 表格, B, 新段`，以前是 `A, B, 新段, 表格, 空段`。加在中間的放在它後面那個同類 block 之前，移除的只拿掉自己的位置，所以移除再放回去會得到原來的儲存格。
 - **第一次新增註解、註腳、尾註、清單定義或設定時，存檔會登記這個 part**（#203、PsychQuant/che-word-mcp#301）— 從檔案讀入的文件以前只在新增頁首、頁尾、圖片、超連結，或呼叫端自己標記時，才重寫 `[Content_Types].xml` 與 `word/_rels/document.xml.rels`。所以第一個註解會寫出 `word/comments.xml`，卻沒有 Override 與 relationship，Word 顯示空白的註解。現在比對的是這次實際寫出的 part。

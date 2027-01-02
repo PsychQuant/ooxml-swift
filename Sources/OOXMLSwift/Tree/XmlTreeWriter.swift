@@ -73,6 +73,16 @@ public enum XmlTreeWriter {
         return output
     }
 
+    /// One node of a tree read from `sourceBytes`, without the namespace
+    /// declarations it inherits.
+    internal static func serialize(_ node: XmlNode, sourceBytes: Data) throws -> Data {
+        var dirtyMap: [ObjectIdentifier: Bool] = [:]
+        computeSubtreeDirty(node, into: &dirtyMap)
+        var output = Data()
+        try emit(node, sourceBytes: sourceBytes, dirtyMap: dirtyMap, into: &output)
+        return output
+    }
+
     // MARK: - Subtree-dirty pre-pass
 
     @discardableResult

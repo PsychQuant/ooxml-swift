@@ -464,11 +464,9 @@ final class Issue248CellBlockOrderTests: XCTestCase {
 
     /// A tree-backed cell reads its order from its node.
     func testATreeBackedCellEmitsInNodeOrder() throws {
-        let doc = try readAutoClosing(
-            from: makeDocx(documentXML(cell: p("A") + tbl(p("N1")) + p("B") + tbl(p("N2")) + p("C"))),
-            wireTreeBackedViews: true)
-        let cell = try cellUnderTest(doc)
-        XCTAssertNotNil(cell.xmlNode, "fixture: the cell must be tree-backed")
+        let source = p("A") + tbl(p("N1")) + p("B") + tbl(p("N2")) + p("C")
+        let root = try XmlTreeReader.parse(Data("<w:tc \(Self.namespaces)>\(source)</w:tc>".utf8)).root
+        let cell = TableCell(xmlNode: root)
         XCTAssertEqual(try cellSignature(cell), "A,T[N1],B,T[N2],C")
     }
 }

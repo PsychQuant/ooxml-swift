@@ -256,6 +256,11 @@ public final class XmlNode {
         sourceRange = nil
     }
 
+    /// Whether this node or one below it was changed or made in code.
+    internal var hasDirtyNode: Bool {
+        isDirty || children.contains(where: \.hasDirtyNode)
+    }
+
     /// Looks up an attribute value by namespace prefix + local name.
     public func attributeValue(prefix: String?, localName: String) -> String? {
         attributes.first { $0.prefix == prefix && $0.localName == localName }?.value

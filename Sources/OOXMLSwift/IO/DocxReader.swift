@@ -1166,10 +1166,12 @@ public struct DocxReader {
             case .paragraph(var paragraph):
                 guard let node = paragraphs.popFirst() else { continue }
                 paragraph.xmlNode = node
+                paragraph.isReadInFull = true
                 document.body.children[index] = .paragraph(paragraph)
             case .table(var table):
                 guard let node = tables.popFirst() else { continue }
                 table.xmlNode = node
+                table.isReadInFull = true
                 document.body.children[index] = .table(table)
             case .contentControl, .bookmarkMarker, .rawBlockElement:
                 continue

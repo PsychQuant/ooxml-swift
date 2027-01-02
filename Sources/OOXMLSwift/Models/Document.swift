@@ -1203,6 +1203,11 @@ public struct WordDocument: Equatable {
         let location = try cellLocation(tableIndex: tableIndex, row: row, col: col)
         let actualIndex = location.bodyIndex
         var table = location.table
+        // #244：XML 樹已被直接改過（或整張表只有 XML 樹）時，typed 寫入到不了
+        // 存檔，所以拒絕，不做安靜的空操作。
+        guard table.xmlNode == nil || table.storedFieldsMatchNode else {
+            throw WordError.invalidFormat("Table \(tableIndex) is edited through its XML tree; its cells cannot be updated through the typed model")
+        }
 
         // 只更新文字，保留 cell properties + run properties（粗體、字型等）
         let cell = table.rows[row].cells[col]
@@ -1253,8 +1258,8 @@ public struct WordDocument: Equatable {
     /// 無格式 run）；段落本身 typed model 認得的 pPr 與同一格其他段落一律不動。
     /// typed model 未建模的 pPr 子元素（如 `w:kinsoku`）會在 typed 寫入時從整份
     /// 文件消失，屬既有限制，見 #168。所有座標都在
-    /// 任何寫入之前檢查，錯誤型式與 `updateCell` 相同。tree-backed 的表格
-    /// 不接受這種 typed 寫入（寫入會被忽略），因此直接拒絕，不做靜默的空操作。
+    /// 任何寫入之前檢查，錯誤型式與 `updateCell` 相同。XML 樹已被直接改過的
+    /// 表格不接受這種 typed 寫入（寫入會被忽略），因此直接拒絕，不做靜默的空操作。
     public mutating func updateCellParagraph(tableIndex: Int, row: Int, col: Int, paragraphIndex: Int, text: String) throws {
         let location = try cellLocation(tableIndex: tableIndex, row: row, col: col)
         var table = location.table
@@ -1263,7 +1268,7 @@ public struct WordDocument: Equatable {
         guard paragraphIndex >= 0 && paragraphIndex < paragraphCount else {
             throw WordError.invalidFormat("Invalid paragraph index \(paragraphIndex) for cell (row \(row), col \(col)): cell has \(paragraphCount) paragraph(s)")
         }
-        guard table.xmlNode == nil, table.rows[row].xmlNode == nil, cell.xmlNode == nil,
+        guard table.xmlNode == nil || table.storedFieldsMatchNode, table.rows[row].xmlNode == nil, cell.xmlNode == nil,
               cell.paragraphs[paragraphIndex].xmlNode == nil else {
             throw WordError.invalidFormat("Table \(tableIndex) is tree-backed; cell paragraphs cannot be updated through the typed model")
         }
