@@ -168,6 +168,19 @@ final class Issue203NewPartRegistrationTests: XCTestCase {
         XCTAssertEqual(second.contentTypes, first.contentTypes)
     }
 
+    /// An operation leaves the relationships as a tree that is written as it
+    /// is; a part added through the typed API afterwards has to get into it.
+    func testAFootnoteAfterARelationshipOperationIsRegistered() throws {
+        var document = try readAutoClosing(from: package())
+        try document.apply(operations: [.addRelationship(
+            part: "word/_rels/document.xml.rels", id: "rId77", type: relBase + "hyperlink",
+            target: "https://example.com/", targetMode: "External")])
+        _ = try document.insertFootnote(text: "foot", paragraphIndex: 0)
+        let saved = try save(document)
+        assertRegistered("word/footnotes.xml", "footnotes", in: saved)
+        XCTAssertEqual(saved.rows("hyperlink"), ["rId77 https://example.com/"])
+    }
+
     // MARK: - A part the typed model does not list is not a deleted part
 
     private func notes(_ kind: String, extra: String = "") -> String {

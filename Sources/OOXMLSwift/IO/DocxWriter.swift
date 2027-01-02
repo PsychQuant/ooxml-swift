@@ -272,8 +272,14 @@ public struct DocxWriter {
         // refreshed live tree (written last), else the typed writer's output,
         // else the archive's own file.
         let relsPath = "word/_rels/document.xml.rels"
-        let relsTree = document.treeFreshParts.contains(relsPath) && (!overlayMode || dirty.contains(relsPath))
+        var relsTree = document.treeFreshParts.contains(relsPath) && (!overlayMode || dirty.contains(relsPath))
             ? document.xmlTrees[relsPath] : nil
+        if overlayMode, let tree = relsTree {
+            // The tree is published as it is, and a part added through the
+            // typed API after the last operation is not in it yet.
+            relsTree = registeringNewParts(of: document, in: tree)
+            document.xmlTrees[relsPath] = relsTree
+        }
         try source.validateRelationshipsBeforeWrite(rewritesRelationships: needsDocumentRels || relsTree != nil) {
             if let relsTree { return try XmlTreeWriter.serialize(relsTree) }
             if needsDocumentRels { return Data(try documentRelationshipsXML(document).utf8) }
@@ -575,6 +581,30 @@ public struct DocxWriter {
             SingletonPart(path: "word/endnotes.xml", type: EndnotesCollection.relationshipType,
                           isPresent: !document.endnotes.endnotes.isEmpty),
         ]
+    }
+
+    /// `tree` (the main part's relationships) with a row for every
+    /// `singletonParts` entry this save writes that no row names.
+    private static func registeringNewParts(of document: WordDocument, in tree: XmlTree) -> XmlTree {
+        let rows = tree.root.children.filter { $0.kind == .element && $0.localName == "Relationship" }
+        func value(_ row: XmlNode, _ name: String) -> String? { row.attributeValue(prefix: nil, localName: name) }
+        let targets = Set(rows.map { ProfileXML.normalizedRelationshipTarget(value($0, "Target") ?? "") })
+        let types = Set(rows.compactMap { value($0, "Type") })
+        let missing = singletonParts(of: document).filter {
+            $0.isPresent && overlayWrites($0.path, document) && !types.contains($0.type) && !targets.contains("/" + $0.path)
+        }
+        guard !missing.isEmpty else { return tree }
+        let allocator = RelationshipIdAllocator(
+            originalRelsXML: "", additionalReservedIds: rows.compactMap { value($0, "Id") })
+        let result = tree.deepCopy()
+        for part in missing {
+            result.root.children.append(.element(
+                prefix: tree.root.prefix, localName: "Relationship", namespaceURI: ProfileXML.relationshipsNS,
+                attributes: [XmlAttribute(localName: "Id", value: allocator.allocate()),
+                             XmlAttribute(localName: "Type", value: part.type),
+                             XmlAttribute(localName: "Target", value: part.target)]))
+        }
+        return result
     }
 
     /// Whether a source header or footer relationship is one `DocxReader`
