@@ -341,54 +341,68 @@ final class Issue248CellBlockOrderTests: XCTestCase {
         XCTAssertEqual(try cellSignature(withoutRecord), "X,T[N1],<empty>")
     }
 
-    /// Adding a paragraph changes how many blocks the cell holds, so the
-    /// recorded order no longer describes it. The cell falls back to the
-    /// shape it had before this issue (paragraphs, tables, a trailing
-    /// paragraph) instead of emitting against a stale order: nothing is
-    /// lost and the cell still ends with a paragraph.
-    func testAddingAParagraphFallsBackToTheFlattenedShape() throws {
-        let doc = try readAutoClosing(from: makeDocx(documentXML(cell: p("A") + tbl(p("N1")) + p("B"))))
-        var cell = try cellUnderTest(doc)
-        cell.paragraphs.append(Paragraph(text: "NEW"))
-        XCTAssertEqual(try cellSignature(cell), "A,B,NEW,T[N1],<empty>")
+    // MARK: - Adding and removing blocks (#252)
+
+    private func cell(_ content: String) throws -> TableCell {
+        try cellUnderTest(readAutoClosing(from: makeDocx(documentXML(cell: content))))
+    }
+    private func table(_ text: String) -> Table { Table(rows: [TableRow(cells: [TableCell(text: text)])]) }
+
+    /// A block added at the end goes to the end of the cell; the others stay.
+    func testAnAddedBlockGoesToTheEndOfTheCell() throws {
+        var first = try cell(p("A") + tbl(p("N1")) + p("B"))
+        first.paragraphs.append(Paragraph(text: "NEW"))
+        XCTAssertEqual(try cellSignature(first), "A,T[N1],B,NEW")
+
+        var second = try cell(p("A") + tbl(p("N1")) + p("B"))
+        second.nestedTables.append(table("N2"))
+        XCTAssertEqual(try cellSignature(second), "A,T[N1],B,T[N2],<empty>")
     }
 
-    /// Adding a nested table falls back the same way.
-    func testAddingANestedTableFallsBackToTheFlattenedShape() throws {
-        let doc = try readAutoClosing(from: makeDocx(documentXML(cell: p("A") + tbl(p("N1")) + p("B"))))
-        var cell = try cellUnderTest(doc)
-        cell.nestedTables.append(Table(rows: [TableRow(cells: [TableCell(text: "N2")])]))
-        XCTAssertEqual(try cellSignature(cell), "A,B,T[N1],T[N2],<empty>")
+    /// The same through the calls a client makes, saved and read back.
+    func testInsertingIntoACellKeepsItsOrderInTheSavedFile() throws {
+        var doc = try readAutoClosing(from: makeDocx(documentXML(cell: p("A") + tbl(p("N1")) + p("B"))))
+        try doc.insertParagraph(Paragraph(text: "NEW"), at: .intoTableCell(tableIndex: 0, row: 1, col: 0))
+        XCTAssertEqual(try signature(save(doc).xml), "A,T[N1],B,NEW")
+        try doc.insertNestedTable(parentTableIndex: 0, rowIndex: 1, colIndex: 0, rows: 1, cols: 1)
+        XCTAssertEqual(try signature(save(doc).xml), "A,T[N1],B,NEW,T[<empty>],<empty>")
     }
 
-    /// Removing one paragraph and adding another leaves the COUNT where it
-    /// was, but the record no longer describes the cell. The record is
-    /// dropped by the first of the two writes, so the cell falls back
-    /// instead of putting a paragraph on the wrong side of the table.
-    func testRemovingThenAddingAParagraphFallsBack() throws {
-        let doc = try readAutoClosing(from: makeDocx(documentXML(cell: p("A") + tbl(p("N1")) + p("B"))))
+    /// Removing and adding in any place moves no other block.
+    func testRemovingAndAddingBlocksKeepsTheOthersInPlace() throws {
+        let source = p("A") + tbl(p("N1")) + p("B")
 
-        var front = try cellUnderTest(doc)
+        var front = try cell(source)
         front.paragraphs.removeLast()
         front.paragraphs.insert(Paragraph(text: "NEWFIRST"), at: 0)
-        XCTAssertNil(front._blockOrder)
         XCTAssertEqual(try cellSignature(front), "NEWFIRST,A,T[N1],<empty>")
 
-        var back = try cellUnderTest(doc)
+        var back = try cell(source)
         back.paragraphs.remove(at: 0)
         back.paragraphs.append(Paragraph(text: "C"))
-        XCTAssertNil(back._blockOrder)
-        XCTAssertEqual(try cellSignature(back), "B,C,T[N1],<empty>")
+        XCTAssertEqual(try cellSignature(back), "T[N1],B,C")
+
+        var middle = try cell(source)
+        middle.paragraphs.insert(Paragraph(text: "M"), at: 1)
+        XCTAssertEqual(try cellSignature(middle), "A,T[N1],M,B")
+
+        var tables = try cell(p("A") + tbl(p("N1")) + p("B") + tbl(p("N2")) + p("C"))
+        tables.nestedTables.removeFirst()
+        XCTAssertEqual(try cellSignature(tables), "A,B,T[N2],C")
+        tables.nestedTables.removeAll()
+        XCTAssertEqual(try cellSignature(tables), "A,B,C")
     }
 
-    /// The same for nested tables.
-    func testRemovingThenAddingANestedTableFallsBack() throws {
-        let doc = try readAutoClosing(from: makeDocx(documentXML(cell: p("A") + tbl(p("N1")) + p("B"))))
-        var cell = try cellUnderTest(doc)
-        cell.nestedTables.removeAll()
-        cell.nestedTables.append(Table(rows: [TableRow(cells: [TableCell(text: "N2")])]))
-        XCTAssertNil(cell._blockOrder)
-        XCTAssertEqual(try cellSignature(cell), "A,B,T[N2],<empty>")
+    /// Taking a block out and putting it back gives the cell it was, so a later
+    /// save keeps the bytes of the table.
+    func testRemovingABlockAndPuttingItBackRestoresTheCell() throws {
+        var doc = try readAutoClosing(from: makeDocx(documentXML(cell: p("A") + tbl(p("N1")) + p("B"))))
+        guard case .table(var table) = doc.body.children[1] else { return XCTFail("fixture") }
+        let last = table.rows[1].cells[0].paragraphs.removeLast()
+        table.rows[1].cells[0].paragraphs.append(last)
+        doc.body.children[1] = .table(table)
+        try doc.updateParagraph(at: 0, text: "LEAD2")
+        XCTAssertEqual(try signature(save(doc).xml), "A,T[N1],B")
     }
 
     /// Replacing the whole array with one of the SAME length keeps the
