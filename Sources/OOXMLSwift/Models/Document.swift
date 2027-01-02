@@ -6142,9 +6142,12 @@ extension WordDocument {
     ///
     /// - Parameters:
     ///   - id: SDT id to remove.
-    ///   - keepContent: when `true` (default), the SDT's content is unwrapped
-    ///     into the parent container at the SDT's former position. When
-    ///     `false`, the SDT and its content are removed entirely.
+    ///   - keepContent: when `true` (default), the blocks of a block-level SDT
+    ///     are unwrapped into the parent container at the SDT's former
+    ///     position. An SDT in a paragraph, or nested in such a one, is
+    ///     removed with its content either way: read the content first if
+    ///     it is to stay. When `false`, the SDT and its content are removed
+    ///     entirely.
     /// - Throws: `WordError.contentControlNotFound(id)` when not found.
     public mutating func deleteContentControl(id: Int, keepContent: Bool = true) throws {
         let removed = removeContentControl(id: id, keepContent: keepContent, in: &body.children)
