@@ -1207,6 +1207,11 @@ public struct WordDocument: Equatable {
         let location = try cellLocation(tableIndex: tableIndex, row: row, col: col)
         let actualIndex = location.bodyIndex
         var table = location.table
+        // #244：XML 樹已被直接改過（或整張表只有 XML 樹）時，typed 寫入到不了
+        // 存檔，所以拒絕，不做安靜的空操作。
+        guard table.xmlNode == nil || table.storedFieldsMatchNode else {
+            throw WordError.invalidFormat("Table \(tableIndex) is edited through its XML tree; its cells cannot be updated through the typed model")
+        }
 
         // 只更新文字，保留 cell properties + run properties（粗體、字型等）
         let cell = table.rows[row].cells[col]
@@ -1257,8 +1262,8 @@ public struct WordDocument: Equatable {
     /// 無格式 run）；段落本身 typed model 認得的 pPr 與同一格其他段落一律不動。
     /// typed model 未建模的 pPr 子元素（如 `w:kinsoku`）會在 typed 寫入時從整份
     /// 文件消失，屬既有限制，見 #168。所有座標都在
-    /// 任何寫入之前檢查，錯誤型式與 `updateCell` 相同。tree-backed 的表格
-    /// 不接受這種 typed 寫入（寫入會被忽略），因此直接拒絕，不做靜默的空操作。
+    /// 任何寫入之前檢查，錯誤型式與 `updateCell` 相同。XML 樹已被直接改過的
+    /// 表格不接受這種 typed 寫入（寫入會被忽略），因此直接拒絕，不做靜默的空操作。
     public mutating func updateCellParagraph(tableIndex: Int, row: Int, col: Int, paragraphIndex: Int, text: String) throws {
         let location = try cellLocation(tableIndex: tableIndex, row: row, col: col)
         var table = location.table
@@ -1267,7 +1272,7 @@ public struct WordDocument: Equatable {
         guard paragraphIndex >= 0 && paragraphIndex < paragraphCount else {
             throw WordError.invalidFormat("Invalid paragraph index \(paragraphIndex) for cell (row \(row), col \(col)): cell has \(paragraphCount) paragraph(s)")
         }
-        guard table.xmlNode == nil, table.rows[row].xmlNode == nil, cell.xmlNode == nil,
+        guard table.xmlNode == nil || table.storedFieldsMatchNode, table.rows[row].xmlNode == nil, cell.xmlNode == nil,
               cell.paragraphs[paragraphIndex].xmlNode == nil else {
             throw WordError.invalidFormat("Table \(tableIndex) is tree-backed; cell paragraphs cannot be updated through the typed model")
         }
@@ -1853,6 +1858,11 @@ public struct WordDocument: Equatable {
         // 更新分節屬性中的頁首參照
         if type == .default {
             sectionProperties.headerReference = id
+            // The per-type field wins when both are set, as in a section read
+            // from a file that already had a default header.
+            if sectionProperties.headerReferences.defaultRef != nil {
+                sectionProperties.headerReferences.defaultRef = id
+            }
         }
 
         markTypedDirty("word/\(header.fileName)")
@@ -1873,6 +1883,11 @@ public struct WordDocument: Equatable {
 
         if type == .default {
             sectionProperties.headerReference = id
+            // The per-type field wins when both are set, as in a section read
+            // from a file that already had a default header.
+            if sectionProperties.headerReferences.defaultRef != nil {
+                sectionProperties.headerReferences.defaultRef = id
+            }
         }
 
         markTypedDirty("word/\(header.fileName)")
@@ -1894,6 +1909,23 @@ public struct WordDocument: Equatable {
         markTypedDirty("word/\(header.fileName)")
     }
 
+    /// 刪除頁首（PsychQuant/che-word-mcp#303）
+    ///
+    /// Removes the header with relationship id `id`, every `w:headerReference` to
+    /// it (the body's section and the sections that end at a paragraph, all
+    /// three types) and, when the document is saved, its part and relationship.
+    /// A section without a reference of a type shows the header of the section
+    /// before it. Throws, with nothing changed, when there is no such header.
+    public mutating func deleteHeader(id: String) throws {
+        guard let index = headers.firstIndex(where: { $0.id == id }) else {
+            throw WordError.invalidFormat("Header '\(id)' not found")
+        }
+        try removeBodyReferences(.headerFooter(id))
+        let fileName = headers.remove(at: index).fileName
+        _ = sectionProperties.removeHeaderFooterReference(id)
+        forgetContainerPart(fileName)
+    }
+
     /// 新增頁尾
     public mutating func addFooter(text: String, type: HeaderFooterType = .default) -> Footer {
         let id = nextRelationshipId
@@ -1906,6 +1938,11 @@ public struct WordDocument: Equatable {
         // 更新分節屬性中的頁尾參照
         if type == .default {
             sectionProperties.footerReference = id
+            // The per-type field wins when both are set, as in a section read
+            // from a file that already had a default footer.
+            if sectionProperties.footerReferences.defaultRef != nil {
+                sectionProperties.footerReferences.defaultRef = id
+            }
         }
 
         markTypedDirty("word/\(footer.fileName)")
@@ -1925,6 +1962,11 @@ public struct WordDocument: Equatable {
 
         if type == .default {
             sectionProperties.footerReference = id
+            // The per-type field wins when both are set, as in a section read
+            // from a file that already had a default footer.
+            if sectionProperties.footerReferences.defaultRef != nil {
+                sectionProperties.footerReferences.defaultRef = id
+            }
         }
 
         markTypedDirty("word/\(footer.fileName)")
@@ -1944,6 +1986,82 @@ public struct WordDocument: Equatable {
         footer.paragraphs = [Paragraph(text: text)]
         footers[index] = footer
         markTypedDirty("word/\(footer.fileName)")
+    }
+
+    /// 刪除頁尾（PsychQuant/che-word-mcp#303）
+    ///
+    /// Removes the footer with relationship id `id`, every `w:footerReference` to
+    /// it (the body's section and the sections that end at a paragraph, all
+    /// three types) and, when the document is saved, its part and relationship.
+    /// A section without a reference of a type shows the footer of the section
+    /// before it. Throws, with nothing changed, when there is no such footer.
+    public mutating func deleteFooter(id: String) throws {
+        guard let index = footers.firstIndex(where: { $0.id == id }) else {
+            throw WordError.invalidFormat("Footer '\(id)' not found")
+        }
+        try removeBodyReferences(.headerFooter(id))
+        let fileName = footers.remove(at: index).fileName
+        _ = sectionProperties.removeHeaderFooterReference(id)
+        forgetContainerPart(fileName)
+    }
+
+    /// Bookkeeping for a header or footer that is gone: the parts that named it
+    /// are rewritten, and nothing writes its own part again.
+    private mutating func forgetContainerPart(_ fileName: String) {
+        markTypedDirty("word/document.xml")
+        markTypedDirty("[Content_Types].xml")
+        markTypedDirty("word/_rels/document.xml.rels")
+        // Two relationships can lead to one part.
+        guard !(headers.map(\.fileName) + footers.map(\.fileName)).contains(fileName) else { return }
+        for part in ["word/\(fileName)", "word/_rels/\(fileName).rels"] {
+            modifiedParts.remove(part)
+            treeFreshParts.remove(part)
+            carriedParts.removeValue(forKey: part)
+            xmlTrees.removeValue(forKey: part)
+        }
+    }
+
+    /// PsychQuant/ooxml-swift#245: takes what the text says about a resource
+    /// out of `word/document.xml`, wherever it stands. Throws, with nothing
+    /// changed, when a reference cannot be taken out by itself.
+    private mutating func removeBodyReferences(_ reference: BodyReference) throws {
+        var children: [BodyChild] = []
+        var changed = false
+        for child in body.children {
+            // The source says more than the typed model, which reads a group of
+            // pictures as its first one and some drawings not at all.
+            let isInSource = try sourceHolds(reference, for: child)
+            var blocks = [child]
+            if try BodyReferenceRemoval.remove(reference, from: &blocks) {
+                changed = true
+            } else if isInSource {
+                // Written from the typed model, which has no reference.
+                blocks[0].bodySourceIdentity = BodySourceIdentity()
+                changed = true
+            }
+            children += blocks
+        }
+        guard changed else { return }
+        body.children = children
+        let tables = children.compactMap { child -> Table? in
+            if case .table(let table) = child { return table }
+            return nil
+        }
+        if tables.count == body.tables.count { body.tables = tables }
+    }
+
+    /// Whether `block`, unchanged since it was read, has `reference` in the
+    /// source bytes a save would keep. Throws when it cannot be taken out.
+    private func sourceHolds(_ reference: BodyReference, for block: BodyChild) throws -> Bool {
+        let identity = block.bodySourceIdentity
+        guard let base = bodySourceBaseline, identity.generation == base.generation,
+              base.snapshot.indices.contains(identity.index) else { return false }
+        let node = base.bodyChildren[base.blockNodeIndex[identity.index]]
+        guard !node.hasDirtyNode, BodyReferenceRemoval.contains(reference, in: node),
+              try DocxWriter.xmlForBodyChild(block) == DocxWriter.xmlForBodyChild(base.snapshot[identity.index])
+        else { return false }
+        try BodyReferenceRemoval.checkRemovable(reference, in: node)
+        return true
     }
 
     // MARK: - Image Operations
@@ -2112,20 +2230,18 @@ public struct WordDocument: Equatable {
     }
 
     /// 刪除圖片
+    ///
+    /// Removes the picture wherever `word/document.xml` shows it (#245): in
+    /// body paragraphs, table cells, content controls, hyperlinks and content
+    /// that is kept as raw XML. Throws, with nothing changed, when the picture
+    /// is part of a larger drawing or an object.
     public mutating func deleteImage(imageId: String) throws {
         // 移除圖片資源
         guard let resourceIndex = images.firstIndex(where: { $0.id == imageId }) else {
             throw WordError.invalidFormat("Image '\(imageId)' not found")
         }
+        try removeBodyReferences(.image(imageId))
         images.remove(at: resourceIndex)
-
-        // 搜尋並移除含有此圖片的 Run
-        for i in 0..<body.children.count {
-            if case .paragraph(var para) = body.children[i] {
-                para.runs.removeAll { $0.drawing?.imageId == imageId }
-                body.children[i] = .paragraph(para)
-            }
-        }
         markTypedDirty("word/document.xml")
         markTypedDirty("word/_rels/document.xml.rels")
         markTypedDirty("[Content_Types].xml")
@@ -3109,21 +3225,16 @@ public struct WordDocument: Equatable {
             throw CommentError.notFound(commentId)
         }
 
-        // 從段落中移除註解標記
-        let paragraphIndex = comments.comments[index].paragraphIndex
-        let paragraphIndices = body.children.enumerated().compactMap { (i, child) -> Int? in
-            if case .paragraph = child { return i }
-            return nil
+        // 移除正文裡的註解範圍與引用，表格、內容控制項與保留的原始 XML 裡的也算（#245）
+        try removeBodyReferences(.comment(commentId))
+        for index in footnotes.footnotes.indices {
+            guard try BodyReferenceRemoval.remove(.comment(commentId), from: &footnotes.footnotes[index].bodyChildren) else { continue }
+            markTypedDirty("word/footnotes.xml")
         }
-
-        if paragraphIndex >= 0 && paragraphIndex < paragraphIndices.count {
-            let actualIndex = paragraphIndices[paragraphIndex]
-            if case .paragraph(var para) = body.children[actualIndex] {
-                para.sessionCommentIds.removeAll { $0 == commentId }
-                body.children[actualIndex] = .paragraph(para)
-            }
+        for index in endnotes.endnotes.indices {
+            guard try BodyReferenceRemoval.remove(.comment(commentId), from: &endnotes.endnotes[index].bodyChildren) else { continue }
+            markTypedDirty("word/endnotes.xml")
         }
-
         comments.comments.remove(at: index)
         markTypedDirty("word/comments.xml")
         markTypedDirty("word/document.xml")
@@ -4675,21 +4786,8 @@ public struct WordDocument: Equatable {
             throw FootnoteError.notFound(footnoteId)
         }
 
-        // 從段落中移除腳註參照
-        let paragraphIndex = footnotes.footnotes[index].paragraphIndex
-        let paragraphIndices = body.children.enumerated().compactMap { (i, child) -> Int? in
-            if case .paragraph = child { return i }
-            return nil
-        }
-
-        if paragraphIndex >= 0 && paragraphIndex < paragraphIndices.count {
-            let actualIndex = paragraphIndices[paragraphIndex]
-            if case .paragraph(var para) = body.children[actualIndex] {
-                para.footnoteIds.removeAll { $0 == footnoteId }
-                body.children[actualIndex] = .paragraph(para)
-            }
-        }
-
+        // 移除正文裡的腳註引用，表格、內容控制項與保留的原始 XML 裡的也算（#245）
+        try removeBodyReferences(.footnote(footnoteId))
         footnotes.footnotes.remove(at: index)
         markTypedDirty("word/footnotes.xml")
         markTypedDirty("word/document.xml")
@@ -4745,21 +4843,8 @@ public struct WordDocument: Equatable {
             throw EndnoteError.notFound(endnoteId)
         }
 
-        // 從段落中移除尾註參照
-        let paragraphIndex = endnotes.endnotes[index].paragraphIndex
-        let paragraphIndices = body.children.enumerated().compactMap { (i, child) -> Int? in
-            if case .paragraph = child { return i }
-            return nil
-        }
-
-        if paragraphIndex >= 0 && paragraphIndex < paragraphIndices.count {
-            let actualIndex = paragraphIndices[paragraphIndex]
-            if case .paragraph(var para) = body.children[actualIndex] {
-                para.endnoteIds.removeAll { $0 == endnoteId }
-                body.children[actualIndex] = .paragraph(para)
-            }
-        }
-
+        // 移除正文裡的尾註引用，表格、內容控制項與保留的原始 XML 裡的也算（#245）
+        try removeBodyReferences(.endnote(endnoteId))
         endnotes.endnotes.remove(at: index)
         markTypedDirty("word/endnotes.xml")
         markTypedDirty("word/document.xml")

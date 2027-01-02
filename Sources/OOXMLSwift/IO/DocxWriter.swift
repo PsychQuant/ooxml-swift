@@ -289,6 +289,13 @@ public struct DocxWriter {
             return FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
         }
 
+        // A header or footer deleted from the model (che-word-mcp#303) leaves
+        // the package with its relationship, which the merge below drops.
+        let deletedParts = overlayMode && needsDocumentRels && relsTree == nil ? deletedContainerParts(of: document) : []
+        defer {
+            for part in deletedParts { try? FileManager.default.removeItem(at: tempDir.appendingPathComponent(part)) }
+        }
+
         if needsContentTypes {
             try writeContentTypes(to: tempDir, document: document, overlayMode: overlayMode)
             typedWrittenParts.append(contentsOf: ["[Content_Types].xml"])
@@ -913,6 +920,25 @@ public struct DocxWriter {
             .filter { containerTypes.contains($0.type) && $0.targetMode != "External"
                 && readerSkipsContainerRelationship(target: $0.target, targetMode: $0.targetMode) }
             .map { ProfileXML.normalizedRelationshipTarget($0.target) })
+    }
+
+    /// The header and footer parts of the source that `DocxReader` read and the
+    /// model no longer has, each with its relationships part.
+    private static func deletedContainerParts(of document: WordDocument) -> [String] {
+        let part = "word/_rels/document.xml.rels"
+        guard let archive = document.archiveTempDir,
+              let data = try? Data(contentsOf: archive.appendingPathComponent(part)) else { return [] }
+        let containerTypes = [Header.relationshipType, Footer.relationshipType]
+        let rows = PackageInspector.scanRelsDescriptors(data, part: part).descriptors
+        let containers = rows.filter {
+            containerTypes.contains($0.type) && !readerSkipsContainerRelationship(target: $0.target, targetMode: $0.targetMode)
+        }
+        let inUse = Set((document.headers.map(\.fileName) + document.footers.map(\.fileName)).map { "/word/\($0)" }
+            + rows.filter { !containerTypes.contains($0.type) }.map { ProfileXML.normalizedRelationshipTarget($0.target) })
+        return Set(containers.map { ProfileXML.normalizedRelationshipTarget($0.target) }).subtracting(inUse).sorted().flatMap { target in
+            let path = String(target.dropFirst()) as NSString
+            return [path as String, "\(path.deletingLastPathComponent)/_rels/\(path.lastPathComponent).rels"]
+        }
     }
 
     /// Compute the PartDescriptors the writer is about to emit (typed model

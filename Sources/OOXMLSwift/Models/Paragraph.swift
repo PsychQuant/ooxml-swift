@@ -32,6 +32,10 @@ public struct Paragraph: Equatable {
     /// instead and this buffer is ignored. Renamed from the previous public
     /// `runs` stored property in v0.31.0 (`paragraph-tree-projection-impl`).
     internal var _legacyRuns: [Run] = []
+    /// PsychQuant/ooxml-swift#250: `DocxReader` read every stored field of this
+    /// paragraph before it set `xmlNode`. Until the node is edited, the fields
+    /// and the node say the same.
+    internal var isReadInFull = false
     public var properties: ParagraphProperties
     public var hasPageBreak: Bool = false      // 是否為分頁符段落
     public var bookmarks: [Bookmark] = []      // 段落內的書籤
@@ -239,21 +243,64 @@ public struct Paragraph: Equatable {
     ///   `word-aligned-state-sync` adds `Run(xmlNode:)` and rewires this getter
     ///   so further accessors propagate freshly. Existing tests only assert on
     ///   `count`, so this stub is sufficient for Phase 1.
+    ///   **Exception (PsychQuant/ooxml-swift#250):** a paragraph that
+    ///   `DocxReader` connected to its node returns the runs it read, with
+    ///   formatting, drawings and the rest, as long as nobody edited the node.
     /// - Detached: returns the legacy stored buffer.
     ///
-    /// Setter writes to `_legacyRuns` in both modes. In tree-backed mode the
-    /// write is a "ghost" buffer (not visible through the getter); proper
-    /// tree-mutating routing arrives with the op-log path in Phase 2.
+    /// Setter (PsychQuant/ooxml-swift#244): a paragraph that `DocxReader`
+    /// connected to its node lets go of the node, whose content is no longer
+    /// what the paragraph holds (`xmlNode` and `id` become nil). Any other
+    /// tree-backed paragraph has the `<w:r>` children of its node replaced.
     public var runs: [Run] {
         get {
-            guard let node = xmlNode else { return _legacyRuns }
+            guard let node = xmlNode, !storedFieldsMatchNode else { return _legacyRuns }
             return node.children.compactMap { child -> Run? in
                 guard child.kind == .element, child.localName == "r" else { return nil }
                 let text = Self.concatenatedText(in: child)
                 return Run(text: text)
             }
         }
-        set { _legacyRuns = newValue }
+        set {
+            if let node = xmlNode, !detachFromNode() {
+                Self.replaceRuns(of: node, with: newValue)
+            }
+            _legacyRuns = newValue
+        }
+    }
+
+    /// Whether the stored fields say what `xmlNode` says.
+    internal var storedFieldsMatchNode: Bool {
+        guard isReadInFull, let node = xmlNode else { return false }
+        return !node.hasDirtyNode
+    }
+
+    /// Lets go of `xmlNode` when the stored fields hold all of its content, so
+    /// that the fields can be edited. False, with nothing changed, when they
+    /// do not.
+    internal mutating func detachFromNode() -> Bool {
+        guard storedFieldsMatchNode else { return false }
+        xmlNode = nil
+        return true
+    }
+
+    /// Puts `runs` where the first `<w:r>` child of `node` stands, or last,
+    /// and removes the other `<w:r>` children.
+    private static func replaceRuns(of node: XmlNode, with runs: [Run]) {
+        let declarations = WordDocument.standardWordNamespaces.filter { $0.key != "xml" }
+            .sorted { $0.key < $1.key }.map { "xmlns:\($0.key)=\"\($0.value)\"" }.joined(separator: " ")
+        let xml = "<w:p \(declarations)>" + runs.map { $0.toXML() }.joined() + "</w:p>"
+        let added = (try? XmlTreeReader.parse(Data(xml.utf8)))?.root.deepClone().children
+            ?? runs.map { run in
+                .element(prefix: "w", localName: "r", children: [
+                    .element(prefix: "w", localName: "t", children: [.text(run.text)])])
+            }
+        func isRun(_ child: XmlNode) -> Bool { child.kind == .element && child.localName == "r" }
+        let first = node.children.firstIndex(where: isRun) ?? node.children.count
+        let before = Array(node.children[..<first])
+        let after = node.children[first...].filter { !isRun($0) }
+        node.children = before + added + after
+        node.markDirty()
     }
 
     /// v0.31.0+ Mode-aware view of the paragraph's plain-text content.

@@ -1166,10 +1166,12 @@ public struct DocxReader {
             case .paragraph(var paragraph):
                 guard let node = paragraphs.popFirst() else { continue }
                 paragraph.xmlNode = node
+                paragraph.isReadInFull = true
                 document.body.children[index] = .paragraph(paragraph)
             case .table(var table):
                 guard let node = tables.popFirst() else { continue }
                 table.xmlNode = node
+                table.isReadInFull = true
                 document.body.children[index] = .table(table)
             case .contentControl, .bookmarkMarker, .rawBlockElement:
                 continue
@@ -3858,7 +3860,8 @@ public struct DocxReader {
         var table = Self.parseTablePropertiesBlock(from: element)
 
         // 解析表格行
-        for tr in element.elements(forName: "w:tr") {
+        for child in element.children ?? [] {
+            guard let tr = tableElement(child, named: "w:tr") else { continue }
             let row = try parseTableRow(
                 from: tr,
                 relationships: relationships,
@@ -3870,6 +3873,18 @@ public struct DocxReader {
         }
 
         return table
+    }
+
+    /// `child` when it is a `name` element. Anything else between the rows of
+    /// a table or the cells of a row (a `w:sdt` around a row or a cell) is not
+    /// read, and the `<w:t>` elements in it still count in the whitespace
+    /// overlay (PsychQuant/ooxml-swift#249).
+    @inline(never)
+    private static func tableElement(_ child: XMLNode, named name: String) -> XMLElement? {
+        guard let element = child as? XMLElement else { return nil }
+        if element.name == name { return element }
+        advanceWhitespaceCounter(forSkipped: element)
+        return nil
     }
 
     /// `@inline(never)`: PsychQuant/ooxml-swift#153 R — see the doc comment
@@ -4284,7 +4299,8 @@ public struct DocxReader {
         }
 
         // 解析儲存格
-        for tc in element.elements(forName: "w:tc") {
+        for child in element.children ?? [] {
+            guard let tc = tableElement(child, named: "w:tc") else { continue }
             let cell = try parseTableCell(
                 from: tc,
                 relationships: relationships,

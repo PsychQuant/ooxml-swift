@@ -486,7 +486,7 @@ final class Issue133BodySurgeryTests: XCTestCase {
     /// tree the baseline was read from, so a typed edit after the append
     /// falls back to the full writer and the untouched block loses its
     /// source bytes. When this starts failing, update the CHANGELOG.
-    func testATypedEditAfterAnAppendFallsBack() throws {
+    func testATypedEditAfterAnAppendKeepsUntouchedBlocks() throws {
         var doc = try read(documentXML(body: firstBlock + keptBlock))
         defer { doc.close() }
         doc.insertParagraph(Paragraph(text: "首段"), at: 0)
@@ -496,12 +496,11 @@ final class Issue133BodySurgeryTests: XCTestCase {
         for text in ["新首", "甲段", "乙段", "尾段"] {
             XCTAssertTrue(xml.contains(text), "\(text) missing:\n\(xml)")
         }
-        XCTAssertFalse(xml.contains(keptBlock), "known limit changed:\n\(xml)")
+        XCTAssertTrue(xml.contains(keptBlock), xml)
     }
 
-    /// An op-log edit makes the live tree the authority and the read-time
-    /// baseline stale; a later typed edit must fall back to the full typed
-    /// serialization and keep both edits.
+    /// An op-log edit changes the live tree; a later typed edit keeps both
+    /// edits and the bytes of the untouched block (#241).
     func testTypedEditAfterAnOpLogEditKeepsBothEdits() throws {
         var doc = try read(documentXML(body: firstBlock + keptBlock))
         defer { doc.close() }
@@ -512,10 +511,26 @@ final class Issue133BodySurgeryTests: XCTestCase {
             XCTAssertTrue(xml.contains(text), "\(text) missing:\n\(xml)")
         }
         XCTAssertNoThrow(try XMLDocument(xmlString: xml, options: []))
-        // Known limit (CHANGELOG): the read-time baseline does not follow the
-        // tree, so in this order the untouched block is rewritten and loses
-        // its source bytes. When this starts failing, the limit is gone:
-        // update the CHANGELOG.
-        XCTAssertFalse(xml.contains(keptBlock), "known limit changed:\n\(xml)")
+        XCTAssertTrue(xml.contains(keptBlock), xml)
+    }
+
+    /// The order an agent writes in: append, edit, save, append, edit, save.
+    /// A paragraph with formatting only the graft can add is among them (#241).
+    func testAlternatingAppendsAndEditsKeepUntouchedBlocks() throws {
+        var doc = try read(documentXML(body: firstBlock + keptBlock))
+        defer { doc.close() }
+        doc.appendParagraph(Paragraph(text: "尾一"))
+        try doc.updateParagraph(at: 0, text: "改一")
+        let first = try save(doc)
+        XCTAssertTrue(first.contains(keptBlock), first)
+        var page = Paragraph(text: "尾二")
+        page.hasPageBreak = true
+        doc.appendParagraph(page)
+        try doc.updateParagraph(at: 0, text: "改二")
+        try doc.deleteParagraph(at: 2)
+        let xml = try save(doc)
+        XCTAssertTrue(xml.contains(keptBlock), xml)
+        for text in ["改二", "尾二"] { XCTAssertEqual(xml.components(separatedBy: text).count, 2, "\(text):\n\(xml)") }
+        for text in ["甲段", "尾一", "改一"] { XCTAssertFalse(xml.contains(text), "\(text):\n\(xml)") }
     }
 }

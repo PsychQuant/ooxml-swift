@@ -21,6 +21,8 @@ public struct Table: Equatable {
     /// instead and this buffer is ignored. Renamed from the previous public
     /// `rows` stored property in v0.31.1 (`sibling-types-tree-projection-impl`).
     internal var _legacyRows: [TableRow] = []
+    /// See `Paragraph.isReadInFull`.
+    internal var isReadInFull = false
     public var properties: TableProperties
 
     /// v0.17.0+ (#49): conditional formatting blocks (firstRow / lastRow / banded etc.)
@@ -95,15 +97,35 @@ public struct Table: Equatable {
     /// tree-backed mode the write is not visible through the getter;
     /// proper tree-mutating routing arrives with the op-log path in
     /// Phase 2.
+    ///
+    /// PsychQuant/ooxml-swift#250, #244: a table that `DocxReader` connected
+    /// to its node returns the rows it read as long as nobody edited the node,
+    /// and a write lets go of the node (`xmlNode` and `id` become nil).
     public var rows: [TableRow] {
         get {
-            guard let node = xmlNode else { return _legacyRows }
+            guard let node = xmlNode, !storedFieldsMatchNode else { return _legacyRows }
             return node.children.compactMap { child -> TableRow? in
                 guard child.kind == .element, child.localName == "tr" else { return nil }
                 return TableRow(xmlNode: child)
             }
         }
-        set { _legacyRows = newValue }
+        set {
+            _ = detachFromNode()
+            _legacyRows = newValue
+        }
+    }
+
+    /// Whether the stored fields say what `xmlNode` says.
+    internal var storedFieldsMatchNode: Bool {
+        guard isReadInFull, let node = xmlNode else { return false }
+        return !node.hasDirtyNode
+    }
+
+    /// See `Paragraph.detachFromNode()`.
+    internal mutating func detachFromNode() -> Bool {
+        guard storedFieldsMatchNode else { return false }
+        xmlNode = nil
+        return true
     }
 
     /// v0.31.1+ Stable identifier for this table.
@@ -376,14 +398,14 @@ public struct TableCell: Equatable {
     /// to the many call sites that edit a paragraph in place. A record of
     /// kinds stays valid across those writes.
     ///
-    /// What ends it is a write that changes how many paragraphs or nested
-    /// tables the cell holds: the `paragraphs` and `nestedTables` setters
-    /// set it to `nil` when the new array has a different length, and it
-    /// stays `nil`. Comparing counts at emit time alone is not enough —
-    /// removing one paragraph and adding another brings the count back
-    /// while the record describes a cell that no longer exists, and the
-    /// paragraphs then land on the wrong side of the table. `toXML(depth:)`
-    /// still checks the counts before using the record, as a second guard.
+    /// A write that changes how many paragraphs or nested tables the cell
+    /// holds changes the record with them (#252): the `paragraphs` and
+    /// `nestedTables` setters compare the two arrays and add or remove the
+    /// places of the blocks that came or went. Comparing counts at emit time
+    /// alone is not enough — removing one paragraph and adding another
+    /// brings the count back while the record describes a cell that no
+    /// longer exists. `toXML(depth:)` still checks the counts before using
+    /// the record, as a second guard.
     ///
     /// One write it cannot see: replacing the whole array with another of
     /// the SAME length. That is indistinguishable from an in-place edit, so
@@ -452,8 +474,8 @@ public struct TableCell: Equatable {
         }
         set {
             // #248: a write that changes how many paragraphs the cell holds
-            // drops the order record for good. See `_blockOrder`.
-            if newValue.count != _legacyParagraphs.count { _blockOrder = nil }
+            // changes the order record with them. See `_blockOrder`.
+            _blockOrder = Self.order(_blockOrder, of: .paragraph, from: _legacyParagraphs, to: newValue)
             _legacyParagraphs = newValue
         }
     }
@@ -477,9 +499,37 @@ public struct TableCell: Equatable {
         }
         set {
             // #248: same rule as the `paragraphs` setter.
-            if newValue.count != _legacyNestedTables.count { _blockOrder = nil }
+            _blockOrder = Self.order(_blockOrder, of: .table, from: _legacyNestedTables, to: newValue)
             _legacyNestedTables = newValue
         }
+    }
+
+    /// PsychQuant/ooxml-swift#252: `order` after the blocks of one kind change
+    /// from `old` to `new`. What the two arrays have in common at the start
+    /// and at the end keeps its place. New blocks go where the blocks they
+    /// replace stood, otherwise right before the block that follows them in
+    /// `new`, or at the end of the cell when none does.
+    private static func order<Block: Equatable>(
+        _ order: [CellBlockKind]?, of kind: CellBlockKind, from old: [Block], to new: [Block]
+    ) -> [CellBlockKind]? {
+        guard let order, old.count != new.count else { return order }
+        let places = order.indices.filter { order[$0] == kind }
+        guard places.count == old.count else { return nil }
+        let shorter = min(old.count, new.count)
+        var start = 0
+        while start < shorter, old[start] == new[start] { start += 1 }
+        var end = 0
+        while end < shorter - start, old[old.count - 1 - end] == new[new.count - 1 - end] { end += 1 }
+        let removed = Set(places[start..<(old.count - end)])
+        let added = [CellBlockKind](repeating: kind, count: new.count - end - start)
+        let target = start < places.count ? places[start] : order.count
+        var result: [CellBlockKind] = []
+        for index in order.indices {
+            if index == target { result += added }
+            if !removed.contains(index) { result.append(order[index]) }
+        }
+        if target == order.count { result += added }
+        return result
     }
 
     /// v0.31.1+ Stable identifier for this cell. Same fallback chain as

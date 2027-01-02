@@ -5,8 +5,7 @@ import ZIPFoundation
 /// PsychQuant/ooxml-swift#129 (Decision (B), 2026-11-09): a document read with
 /// `wireTreeBackedViews: true` gets the same body surgery as the default read
 /// mode (#133). A typed-dirty save then keeps the source bytes of the blocks
-/// the edit did not touch, so their `<w:drawing>` survives, although a
-/// tree-backed paragraph's typed runs are a text-only stub. All fixtures are
+/// the edit did not touch, so their `<w:drawing>` survives. All fixtures are
 /// synthetic.
 final class Issue129TreeBackedSurgeryTests: XCTestCase {
 
@@ -25,6 +24,11 @@ final class Issue129TreeBackedSurgeryTests: XCTestCase {
     /// A second picture, on its own relationship.
     private var drawingParagraphB: String {
         drawingParagraph.replacingOccurrences(of: "11111111", with: "33333333").replacingOccurrences(of: "rId4", with: "rId5")
+    }
+    /// The same picture with a size, without which the reader has no typed
+    /// drawing and a rewritten paragraph loses it in either read mode.
+    private var readableDrawingParagraph: String {
+        drawingParagraph.replacingOccurrences(of: "<a:graphic ", with: #"<wp:extent cx="9525" cy="9525"/><a:graphic "#)
     }
     private let textParagraph = #"<w:p w14:paraId="22222222"><w:r><w:t>文字段</w:t></w:r></w:p>"#
 
@@ -189,17 +193,15 @@ final class Issue129TreeBackedSurgeryTests: XCTestCase {
     /// surgery keeps the paragraph's source bytes, so the saved file refers to
     /// a relationship that is gone. The fix belongs in the delete mutators
     /// (#245); a surgery-level scan was tried and withdrawn (verify R2 of
-    /// #129). Strict, so the fix shows up as an unexpected pass. The other
-    /// picture's paragraph keeps its bytes either way.
-    func testDeletingAnImageNeverLeavesADanglingReference_knownLimit() throws {
+    /// #129). The call now takes the references out itself. The other
+    /// picture's paragraph keeps its bytes.
+    func testDeletingAnImageNeverLeavesADanglingReference() throws {
         var doc = try readTreeBacked(body: drawingParagraph + drawingParagraphB + textParagraph)
         defer { doc.close() }
         XCTAssertTrue(doc.images.contains { $0.id == "rId4" }, "fixture: the image must be typed")
         try doc.deleteImage(imageId: "rId4")
         let xml = try save(doc)
-        XCTExpectFailure("PsychQuant/ooxml-swift#245 — delete mutators leave the body reference", strict: true) {
-            XCTAssertFalse(xml.contains(#"r:embed="rId4""#), "a dangling reference to the deleted image:\n\(xml)")
-        }
+        XCTAssertFalse(xml.contains(#"r:embed="rId4""#), "a dangling reference to the deleted image:\n\(xml)")
         XCTAssertTrue(xml.contains(drawingParagraphB + textParagraph), "the other picture keeps its bytes:\n\(xml)")
     }
 
@@ -234,11 +236,9 @@ final class Issue129TreeBackedSurgeryTests: XCTestCase {
         doc.body.children[index] = .paragraph(paragraph)
     }
 
-    /// A dirty tree means the read-time bytes may be stale, so a typed edit
-    /// after a tree edit falls back to the full typed writer and an untouched
-    /// paragraph's drawing is still lost. When this starts failing, the limit
-    /// is gone: update the CHANGELOG.
-    func testATypedEditAfterATreeEditFallsBack() throws {
+    /// Only the block whose node was edited is rewritten; the others keep their
+    /// bytes (#250).
+    func testATypedEditAfterATreeEditKeepsUntouchedBlocks() throws {
         var doc = try readTreeBacked(body: drawingParagraph + textParagraph)
         defer { doc.close() }
         try editTextThroughTheTree(&doc, at: 1, to: "改過")
@@ -246,7 +246,7 @@ final class Issue129TreeBackedSurgeryTests: XCTestCase {
         let xml = try save(doc)
         XCTAssertTrue(xml.contains("改過"), xml)
         XCTAssertTrue(xml.contains("新段"), xml)
-        XCTAssertEqual(drawingCount(xml), 0, "known limit changed:\n\(xml)")
+        XCTAssertTrue(xml.contains(drawingParagraph), xml)
     }
 
     /// A tree edit stays visible to later saves: the dirty mark is never
@@ -266,18 +266,91 @@ final class Issue129TreeBackedSurgeryTests: XCTestCase {
         XCTAssertTrue(xml.contains("新段"), xml)
     }
 
-    /// #244: `updateParagraph` sets `runs`, which a tree-backed paragraph
-    /// stores where its getter never reads, so the edit is lost (with or
-    /// without surgery). Strict, so the fix shows up as an unexpected pass.
-    func testUpdateParagraphOnATreeBackedParagraphKeepsTheEdit_knownBug() throws {
+    /// #244: `updateParagraph` sets `runs`, which a tree-backed paragraph used
+    /// to store where its getter never read, so the edit was lost.
+    func testUpdateParagraphOnATreeBackedParagraphKeepsTheEdit() throws {
         var doc = try readTreeBacked(body: drawingParagraph + textParagraph)
         defer { doc.close() }
         try doc.updateParagraph(at: 1, text: "改過")
         let xml = try save(doc)
-        XCTExpectFailure("PsychQuant/ooxml-swift#244 — tree-backed runs setter does not reach the tree", strict: true) {
-            XCTAssertTrue(xml.contains("改過"), xml)
-        }
+        XCTAssertTrue(xml.contains("改過"), xml)
+        XCTAssertFalse(xml.contains("文字段"), xml)
         XCTAssertEqual(drawingCount(xml), 1, "the untouched drawing survives either way:\n\(xml)")
+    }
+
+    /// #244: an edit after the node was changed directly goes into the tree.
+    func testAnEditAfterATreeEditIsKept() throws {
+        var doc = try readTreeBacked(body: drawingParagraph + textParagraph)
+        defer { doc.close() }
+        try editTextThroughTheTree(&doc, at: 1, to: "樹改")
+        try doc.updateParagraph(at: 1, text: "改過")
+        guard case .paragraph(let paragraph) = doc.body.children[1] else { return XCTFail("fixture") }
+        XCTAssertEqual(paragraph.runs.map(\.text), ["改過"])
+        XCTAssertEqual(paragraph.text, "改過")
+        let xml = try save(doc)
+        XCTAssertTrue(xml.contains("改過"), xml)
+        XCTAssertFalse(xml.contains("樹改"), xml)
+        XCTAssertTrue(xml.contains(drawingParagraph), xml)
+    }
+
+    /// #250: a tree-backed paragraph that is rewritten keeps what the edit did
+    /// not touch, as with the default read.
+    func testARewrittenParagraphKeepsItsFormattingAndDrawing() throws {
+        let mixed = readableDrawingParagraph.replacingOccurrences(
+            of: "</w:p>", with: #"<w:r><w:rPr><w:b/></w:rPr><w:t>粗</w:t><w:tab/></w:r></w:p>"#)
+        var doc = try readTreeBacked(body: mixed + textParagraph)
+        defer { doc.close() }
+        guard case .paragraph(var paragraph) = doc.body.children[0] else { return XCTFail("fixture") }
+        XCTAssertNotNil(paragraph.xmlNode)
+        XCTAssertEqual(paragraph.runs.map(\.text), ["", "粗"])
+        paragraph.runs[1].text = "更粗"
+        doc.body.children[0] = .paragraph(paragraph)
+        doc.markPartDirty("word/document.xml")
+        let xml = try save(doc)
+        XCTAssertEqual(drawingCount(xml), 1, xml)
+        XCTAssertTrue(xml.contains("<w:b/>") && xml.contains("更粗") && xml.contains("<w:tab/>"), xml)
+        XCTAssertTrue(xml.contains(textParagraph), xml)
+    }
+
+    /// #250: a block that was edited through its node is written from the node,
+    /// so the rest of it stays as it was, in a paragraph and in a table.
+    func testABlockEditedThroughItsNodeKeepsTheRest() throws {
+        let mixed = drawingParagraph.replacingOccurrences(
+            of: "</w:p>", with: #"<w:r><w:rPr><w:b/></w:rPr><w:t>原文</w:t></w:r></w:p>"#)
+        let cell = "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"5000\"/></w:tblGrid><w:tr><w:tc><w:tcPr/>\(mixed)</w:tc></w:tr></w:tbl>"
+        for block in [mixed, cell] {
+            var doc = try readTreeBacked(body: block + textParagraph)
+            defer { doc.close() }
+            func leaf(_ node: XmlNode) -> XmlNode? {
+                node.textContent == "原文" ? node : node.children.lazy.compactMap(leaf).first
+            }
+            let body = try XCTUnwrap(doc.xmlTrees["word/document.xml"]?.body)
+            try XCTUnwrap(leaf(body)).textContent = "葉改"
+            doc.insertParagraph(Paragraph(text: "新段"), at: 0)
+            let xml = try save(doc)
+            XCTAssertTrue(xml.contains(block.replacingOccurrences(of: "原文", with: "葉改") + textParagraph), xml)
+        }
+    }
+
+    /// #244: `updateCell` reaches the file; once the table's node was changed
+    /// directly it refuses instead of doing nothing.
+    func testUpdateCellOnATreeBackedTable() throws {
+        let cellTable = "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"5000\"/></w:tblGrid><w:tr><w:tc><w:tcPr/>"
+            + textParagraph + "</w:tc><w:tc><w:tcPr/>" + readableDrawingParagraph + "</w:tc></w:tr></w:tbl>"
+        var doc = try readTreeBacked(body: cellTable + textParagraph)
+        defer { doc.close() }
+        try doc.updateCell(tableIndex: 0, row: 0, col: 0, text: "改過")
+        try doc.updateCellParagraph(tableIndex: 0, row: 0, col: 0, paragraphIndex: 0, text: "再改")
+        let xml = try save(doc)
+        XCTAssertTrue(xml.contains("再改"), xml)
+        XCTAssertEqual(drawingCount(xml), 1, xml)
+
+        var changed = try readTreeBacked(body: cellTable)
+        defer { changed.close() }
+        guard case .table(let table) = changed.body.children[0] else { return XCTFail("fixture") }
+        table.xmlNode?.markDirty()
+        XCTAssertThrowsError(try changed.updateCell(tableIndex: 0, row: 0, col: 0, text: "改過"))
+        XCTAssertThrowsError(try changed.updateCellParagraph(tableIndex: 0, row: 0, col: 0, paragraphIndex: 0, text: "改過"))
     }
 }
 

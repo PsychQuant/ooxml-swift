@@ -65,11 +65,17 @@ struct BodySourceBaseline {
     /// Identifies this reading; a block stamped by another reading (a value
     /// taken from another document) never counts as one of these blocks.
     let generation: UInt64
-    /// Root and body of the live tree at read time (identity checked at write).
+    /// Root and body of the tree at read time.
     let root: XmlNode
     let body: XmlNode
-    /// `body.children` at read time, in order (identity checked at write).
+    /// The part as read, and the `xmlns:*` declarations of its root element.
+    let sourceBytes: Data
+    let rootBindings: [String: String]
+    /// `body.children` at read time, in order, and where each stands in
+    /// `sourceBytes`. Kept apart from the live tree, which an op may change or
+    /// replace: the typed blocks still say where they were read (#241).
     let bodyChildren: [XmlNode]
+    let ranges: [Range<Int>]
     /// For each block in `snapshot`, its index in `bodyChildren`.
     let blockNodeIndex: [Int]
     /// `document.body.children` at read time.
@@ -85,7 +91,11 @@ struct BodySourceBaseline {
     /// The document gets no baseline (so surgery never applies) when the
     /// typed body and the tree's body do not line up one to one.
     static func install(on document: inout WordDocument) {
-        guard let (root, body, index) = pairing(document) else {
+        guard let (root, body, index) = pairing(document),
+              let bytes = document.xmlTrees["word/document.xml"]?.sourceBytes, !bytes.isEmpty,
+              root.sourceRange != nil, !body.children.isEmpty,
+              case let ranges = body.children.compactMap(\.sourceRange), ranges.count == body.children.count
+        else {
             document.bodySourceBaseline = nil
             return
         }
@@ -94,7 +104,11 @@ struct BodySourceBaseline {
             document.body.children[k].bodySourceIdentity = BodySourceIdentity(generation: generation, index: k)
         }
         document.bodySourceBaseline = BodySourceBaseline(
-            generation: generation, root: root, body: body, bodyChildren: body.children,
+            generation: generation, root: root, body: body, sourceBytes: bytes,
+            rootBindings: Dictionary(
+                root.attributes.filter { $0.prefix == "xmlns" }.map { ($0.localName, $0.value) },
+                uniquingKeysWith: { first, _ in first }),
+            bodyChildren: body.children, ranges: ranges,
             blockNodeIndex: index, snapshot: document.body.children,
             sectionProperties: document.sectionProperties,
             rootAttributes: document.documentRootAttributes)
@@ -160,23 +174,27 @@ struct BodySourceBaseline {
 enum BodySurgery {
 
     /// `word/document.xml` with only the changed blocks rewritten, or nil when
-    /// surgery does not apply (no baseline, the tree was touched since read,
-    /// the root attributes changed, a block cannot be serialized, or a
-    /// rewritten block uses a namespace prefix with no known URI). Nil means:
-    /// use the full typed serializer.
+    /// surgery does not apply (no baseline, the tree was changed somewhere
+    /// the typed blocks do not cover, the root attributes changed, a block
+    /// cannot be serialized, or a rewritten block uses a namespace prefix with
+    /// no known URI). Nil means: use the full typed serializer.
+    ///
+    /// A block whose node was changed is rewritten, and so are the section
+    /// properties. What an op did to the live
+    /// tree otherwise is of no concern here: the typed model is what gets
+    /// written, with or without surgery (#241).
     static func surgicalDocumentXML(_ document: WordDocument) throws -> Data? {
         guard let base = document.bodySourceBaseline,
-              let tree = document.xmlTrees["word/document.xml"],
-              tree.root === base.root,
-              tree.root.sourceRange != nil,
-              !tree.sourceBytes.isEmpty,
-              document.documentRootAttributes == base.rootAttributes,
-              base.body.children.count == base.bodyChildren.count,
-              zip(base.body.children, base.bodyChildren).allSatisfy({ $0 === $1 }),
-              !base.bodyChildren.isEmpty,
-              base.bodyChildren.allSatisfy({ $0.sourceRange != nil }),
-              !hasDirtyNode(tree.root)
+              document.xmlTrees["word/document.xml"] != nil,
+              document.documentRootAttributes == base.rootAttributes
         else { return nil }
+        let blocks = Set(base.blockNodeIndex)
+        var sectionNodeChanged = false
+        for (i, node) in base.bodyChildren.enumerated() where !blocks.contains(i) && node.hasDirtyNode {
+            guard node.localName == "sectPr" else { return nil }
+            sectionNodeChanged = true
+        }
+        for node in base.root.children where node !== base.body && node.hasDirtyNode { return nil }
 
         // Typed serializations of the current blocks and of the section
         // properties. A block that cannot be serialized leaves the decision
@@ -186,7 +204,7 @@ enum BodySurgery {
         let sectionBefore: String
         let sectionAfter: String
         do {
-            after = try current.map { try DocxWriter.xmlForBodyChild($0) }
+            after = try current.map { try treeEditedXML($0, base) ?? DocxWriter.xmlForBodyChild($0) }
             sectionBefore = base.sectionProperties.toXML()
             sectionAfter = document.sectionProperties.toXML()
         } catch {
@@ -194,15 +212,13 @@ enum BodySurgery {
         }
         guard let matched = keptBlocks(current, after, base) else { return nil }
 
-        let rootBindings = Dictionary(
-            tree.root.attributes.filter { $0.prefix == "xmlns" }.map { ($0.localName, $0.value) },
-            uniquingKeysWith: { first, _ in first })
         func fragment(_ xml: String) -> Data? {
-            repairNamespaces(xml, rootBindings: rootBindings).map { Data($0.utf8) }
+            repairNamespaces(xml, rootBindings: base.rootBindings).map { Data($0.utf8) }
         }
 
-        let bytes = tree.sourceBytes
+        let bytes = base.sourceBytes
         let nodes = base.bodyChildren
+        let ranges = base.ranges
         var blockAt: [Int: Int] = [:]
         for (k, i) in base.blockNodeIndex.enumerated() { blockAt[i] = k }
         // For each block as read, the current index of the first kept block
@@ -216,17 +232,17 @@ enum BodySurgery {
         }
         let lastMatchedNode = base.blockNodeIndex.indices.last(where: { matched[$0] != nil })
             .map { base.blockNodeIndex[$0] } ?? -1
-        let sectionChanged = sectionBefore != sectionAfter
+        let sectionChanged = sectionNodeChanged || sectionBefore != sectionAfter
         var sectionWritten = false
 
         // span(i): node i's bytes plus whatever the source holds between it
         // and the node before, so untouched stretches reproduce the source.
         func span(_ i: Int) -> Data {
-            let start = i == 0 ? nodes[0].sourceRange!.lowerBound : nodes[i - 1].sourceRange!.upperBound
-            return bytes.subdata(in: start..<nodes[i].sourceRange!.upperBound)
+            let start = i == 0 ? ranges[0].lowerBound : ranges[i - 1].upperBound
+            return bytes.subdata(in: start..<ranges[i].upperBound)
         }
 
-        var out = bytes.subdata(in: 0..<nodes[0].sourceRange!.lowerBound)
+        var out = bytes.subdata(in: 0..<ranges[0].lowerBound)
         var nextCurrent = 0
         func emitCurrent(upTo end: Int) -> Bool {
             while nextCurrent < end {
@@ -259,8 +275,8 @@ enum BodySurgery {
                 guard emitCurrent(upTo: after.count) else { return nil }
             }
             if isSection, sectionChanged, !sectionWritten {
-                let start = i == 0 ? node.sourceRange!.lowerBound : nodes[i - 1].sourceRange!.upperBound
-                out.append(bytes.subdata(in: start..<node.sourceRange!.lowerBound))
+                let start = i == 0 ? ranges[0].lowerBound : ranges[i - 1].upperBound
+                out.append(bytes.subdata(in: start..<ranges[i].lowerBound))
                 guard let data = fragment(sectionAfter) else { return nil }
                 out.append(data)
                 sectionWritten = true
@@ -274,14 +290,37 @@ enum BodySurgery {
             guard let data = fragment(sectionAfter) else { return nil }
             out.append(data)
         }
-        out.append(bytes.subdata(in: nodes[nodes.count - 1].sourceRange!.upperBound..<bytes.count))
+        out.append(bytes.subdata(in: ranges[ranges.count - 1].upperBound..<bytes.count))
         return out
+    }
+
+    /// The node of a tree-backed block that was changed through its node only,
+    /// written as the tree writer would (#250). The typed view of such a block
+    /// has the text of its runs and nothing else. Nil for any other block, and
+    /// when the edit replaced the whole content of a paragraph, its `w:pPr`
+    /// included: the typed model still has those properties.
+    private static func treeEditedXML(_ block: BodyChild, _ base: BodySourceBaseline) throws -> String? {
+        let id = block.bodySourceIdentity
+        guard id.generation == base.generation, base.snapshot.indices.contains(id.index) else { return nil }
+        let node = base.bodyChildren[base.blockNodeIndex[id.index]]
+        switch block {
+        case .paragraph(let paragraph) where paragraph.xmlNode === node:
+            guard paragraph.properties == ParagraphProperties()
+                    || node.children.contains(where: { $0.kind == .element && $0.localName == "pPr" }) else { return nil }
+        case .table(let table) where table.xmlNode === node: break
+        default: return nil
+        }
+        // The block as read shares the node, so a difference is a typed edit.
+        guard node.hasDirtyNode,
+              try DocxWriter.xmlForBodyChild(block) == DocxWriter.xmlForBodyChild(base.snapshot[id.index]) else { return nil }
+        return String(decoding: try XmlTreeWriter.serialize(node, sourceBytes: base.sourceBytes), as: UTF8.self)
     }
 
     /// For each block as read, the index of the current block that is still
     /// that block, or nil when it was removed or must be rewritten. A current
     /// block is still block k when it carries this reading's identity k and
-    /// its typed serialization is unchanged. When two current blocks qualify
+    /// its typed serialization is unchanged and its node was not changed (the
+    /// block as read shares the node, so it would show the change too). When two current blocks qualify
     /// for the same k (an unchanged copy next to the original), they cannot
     /// be told apart, so both are rewritten. Kept blocks must stay in source
     /// order: the longest run in order is kept and a moved block is rewritten.
@@ -291,7 +330,8 @@ enum BodySurgery {
         var candidates: [Int: [Int]] = [:]
         for (c, block) in current.enumerated() {
             let id = block.bodySourceIdentity
-            guard id.generation == base.generation, base.snapshot.indices.contains(id.index) else { continue }
+            guard id.generation == base.generation, base.snapshot.indices.contains(id.index),
+                  !base.bodyChildren[base.blockNodeIndex[id.index]].hasDirtyNode else { continue }
             if before[id.index] == nil {
                 guard let xml = try? DocxWriter.xmlForBodyChild(base.snapshot[id.index]) else { return nil }
                 before[id.index] = xml
@@ -373,10 +413,5 @@ enum BodySurgery {
         }
         for child in node.children { out.formUnion(unboundPrefixes(child, scope: scope)) }
         return out
-    }
-
-    private static func hasDirtyNode(_ node: XmlNode) -> Bool {
-        if node.isDirty { return true }
-        return node.children.contains(where: hasDirtyNode)
     }
 }
