@@ -370,6 +370,8 @@ All notable changes to ooxml-swift will be documented in this file.
   - 帶有 typed model 沒有的段落屬性的段落，append 到讀進來的文件時不再遺失這些屬性。
   - 表格列的 `cantSplit`、`tblHeader`、`hidden` 也依 ST_OnOff 讀。
   - **行為改變**：這些值的 `keepNext`、`keepLines`、`pageBreakBefore`、`cantSplit`、`isHeader`、`hidden` 是 `false`，以前是 `true`。
+- **欄位指令裡的 `<`、`>`、`&` 寫成跳脫字元** — `FieldCode.toFieldXML()` 以前照原樣寫進 `<w:instrText>`，帶 `<`、`<=`、`<>` 的 IF 欄位或含 `&` 的文字讓 `word/document.xml` 無法解析。`fieldInstruction` 是純文字，呼叫端不要先跳脫。
+  - **行為改變**：`FieldParser` 回傳的 `instrText` 也是純文字，`&lt;` 還原成 `<`。以前回傳 XML 裡的寫法，所以檔案裡的 IF 欄位比較符號讀不出來。
 
 ## [3.22.0] - 2026-11-10
 

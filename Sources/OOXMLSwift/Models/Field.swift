@@ -526,10 +526,12 @@ public protocol FieldCode {
 
 extension FieldCode {
     /// 產生欄位 XML（5-run `<w:fldChar>` begin/separate/end structure）
+    ///
+    /// `fieldInstruction` and `cachedResult` are plain text and are escaped here.
     public func toFieldXML() -> String {
         var xml = ""
         xml += "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>"
-        xml += "<w:r><w:instrText xml:space=\"preserve\"> \(fieldInstruction) </w:instrText></w:r>"
+        xml += "<w:r><w:instrText xml:space=\"preserve\"> \(fieldInstruction.xmlEscaped(.text)) </w:instrText></w:r>"
         xml += "<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>"
         xml += "<w:r><w:t>\(escapeXMLForField(cachedResult ?? ""))</w:t></w:r>"
         xml += "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>"

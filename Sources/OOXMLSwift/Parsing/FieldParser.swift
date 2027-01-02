@@ -340,6 +340,13 @@ public enum FieldParser {
         var results: [NSRange] = []
     }
 
+    /// The text `escaped` stands for in XML.
+    private static func plainText(_ escaped: Substring) -> String {
+        guard escaped.contains("&") else { return String(escaped) }
+        let tree = try? XmlTreeReader.parse(Data("<x>\(escaped)</x>".utf8))
+        return tree?.root.children.map(\.textContent).joined() ?? String(escaped)
+    }
+
     private static func fieldsInXML(_ xml: String) -> [XMLField] {
         // Group 1: the kind of a `<w:fldChar>`. Group 2: the text of one
         // `<w:instrText>` element. Group 3: the text of one `<w:t>`.
@@ -375,7 +382,7 @@ public enum FieldParser {
                     }
                 }
             } else if let textRange = Range(match.range(at: 2), in: xml) {
-                let piece = XMLField(offset: match.range.location, instrText: String(xml[textRange]))
+                let piece = XMLField(offset: match.range.location, instrText: plainText(xml[textRange]))
                 if open.isEmpty {
                     found.append(piece)
                 } else {
@@ -503,7 +510,7 @@ public enum FieldParser {
             guard let match = regex.firstMatch(in: fragment, options: [], range: nsRange),
                   match.numberOfRanges >= 2,
                   let innerRange = Range(match.range(at: 1), in: fragment) else { return nil }
-            return String(fragment[innerRange])
+            return plainText(fragment[innerRange])
         }
 
         struct RunSignals {
@@ -648,7 +655,7 @@ public enum FieldParser {
         for match in matches {
             guard match.numberOfRanges >= 2,
                   let innerRange = Range(match.range(at: 1), in: rawXML) else { continue }
-            let instrText = String(rawXML[innerRange])
+            let instrText = plainText(rawXML[innerRange])
             let parsedValue = dispatchParse(instrText: instrText)
 
             // Try to extract cached result from the following <w:t>...</w:t> between
