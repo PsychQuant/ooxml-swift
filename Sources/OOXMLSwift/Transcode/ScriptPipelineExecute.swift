@@ -1,4 +1,5 @@
 import Foundation
+import ZIPFoundation
 
 /// Result of executing a `.mdocx.swift` rebuild script.
 ///
@@ -45,6 +46,21 @@ public enum ScriptPipelineError: LocalizedError {
     /// The output path is the script's own template, which writing would
     /// destroy.
     case outputIsTemplate(String)
+    /// The folder the output would go into does not exist. The value is the
+    /// folder's path.
+    case outputDirectoryMissing(String)
+    /// The folder the output would go into cannot be written to. The value is
+    /// the folder's path.
+    case outputDirectoryNotWritable(String)
+    /// The file system does not accept the output's name or path because of
+    /// its length.
+    case outputNameTooLong(String)
+    /// Writing the output failed for another reason. `reason` names the
+    /// system's error and no other path.
+    case outputWriteFailed(path: String, reason: String)
+    /// A file the run needs (the script, its template, the reference) exists
+    /// but cannot be read.
+    case inputUnreadable(path: String, reason: String)
 
     public var errorDescription: String? {
         switch self {
@@ -70,6 +86,16 @@ public enum ScriptPipelineError: LocalizedError {
             return "範本檔案和產生腳本時不同: \(path)（腳本記錄的 SHA-256 是 \(expected)，檔案是 \(actual)）"
         case .outputIsTemplate(let path):
             return "輸出路徑就是腳本的範本，寫出會覆蓋它: \(path)"
+        case .outputDirectoryMissing(let path):
+            return "輸出資料夾不存在: \(path)"
+        case .outputDirectoryNotWritable(let path):
+            return "沒有寫入輸出資料夾的權限: \(path)"
+        case .outputNameTooLong(let path):
+            return "輸出檔名或路徑太長，檔案系統不接受: \(path)"
+        case .outputWriteFailed(let path, let reason):
+            return "無法寫出檔案: \(path)（\(reason)）"
+        case .inputUnreadable(let path, let reason):
+            return "無法讀取檔案: \(path)（\(reason)）"
         }
     }
 }
@@ -79,6 +105,58 @@ extension ScriptPipelineError {
     private static func list(_ names: [String]) -> String {
         names.map { ZipHelper.displayName($0) }.joined(separator: "、")
     }
+}
+
+/// Runs `read` on the file at `path` and turns a file-system or ZIP error into
+/// `ScriptPipelineError.inputUnreadable` (#108). The library's own errors,
+/// such as `WordError`, already say what is wrong and pass through.
+private func readingInput<T>(_ path: String, _ read: () throws -> T) throws -> T {
+    do {
+        return try read()
+    } catch is Archive.ArchiveError {
+        throw ScriptPipelineError.inputUnreadable(path: path, reason: "not a readable ZIP package")
+    } catch let error where isFileSystemError(error) {
+        throw ScriptPipelineError.inputUnreadable(path: path, reason: ZipHelper.describeWithoutPaths(error))
+    }
+}
+
+/// Runs `write`, which puts the output at `output` or its staging file beside
+/// it, and turns a file-system error into one that names the output the
+/// caller asked for (#108). The staging file is not the caller's business.
+private func writingOutput<T>(to output: URL, path: String, _ write: () throws -> T) throws -> T {
+    do {
+        return try write()
+    } catch let error where isFileSystemError(error) {
+        let folder = output.deletingLastPathComponent().path
+        // Asked of the folder, not read off the error: the package is put
+        // together in the temporary directory first, and a failure there has
+        // the same codes.
+        guard FileManager.default.fileExists(atPath: folder) else {
+            throw ScriptPipelineError.outputDirectoryMissing(folder)
+        }
+        guard FileManager.default.isWritableFile(atPath: folder) else {
+            throw ScriptPipelineError.outputDirectoryNotWritable(folder)
+        }
+        if pathIsTooLong(output) { throw ScriptPipelineError.outputNameTooLong(path) }
+        let code = error as NSError
+        if code.domain == NSCocoaErrorDomain, code.code == CocoaError.Code.fileWriteFileExists.rawValue {
+            throw ScriptPipelineError.outputExists(path)
+        }
+        throw ScriptPipelineError.outputWriteFailed(path: path, reason: ZipHelper.describeWithoutPaths(error))
+    }
+}
+
+private func isFileSystemError(_ error: Error) -> Bool {
+    if error is CocoaError || error is POSIXError { return true }
+    let domain = (error as NSError).domain
+    return domain == NSCocoaErrorDomain || domain == NSPOSIXErrorDomain
+}
+
+/// Whether the file system refuses to look `url` up because of its length.
+/// The limit differs between volumes, so it is asked, not computed.
+private func pathIsTooLong(_ url: URL) -> Bool {
+    var status = stat()
+    return lstat(url.path, &status) != 0 && errno == ENAMETOOLONG
 }
 
 /// Whether two paths lead to one existing file, through links, letter case or
@@ -170,6 +248,9 @@ func describingScriptOperations(
 /// file must have the digest the script records, and `outputPath` must not be
 /// that file, whatever `overwrite` says.
 ///
+/// A file-system failure is a `ScriptPipelineError` like every other refusal
+/// here, and names a path the caller gave, never the staging file (#108).
+///
 /// An operation whose `op_type` this version does not know throws
 /// `ScriptPipelineError.unknownOperations`: the replay would skip it, and the
 /// document would lack whatever it was meant to add without anyone being told
@@ -213,7 +294,14 @@ public func scriptPipelineExecute(
         throw ScriptPipelineError.outputExists(outputPath)
     }
 
-    let source = try String(contentsOf: scriptURL, encoding: .utf8)
+    let outputFolder = outputURL.deletingLastPathComponent().path
+    var folderIsDirectory: ObjCBool = false
+    guard fm.fileExists(atPath: outputFolder, isDirectory: &folderIsDirectory), folderIsDirectory.boolValue else {
+        throw ScriptPipelineError.outputDirectoryMissing(outputFolder)
+    }
+    if pathIsTooLong(outputURL) { throw ScriptPipelineError.outputNameTooLong(outputPath) }
+
+    let source = try readingInput(scriptPath) { try String(contentsOf: scriptURL, encoding: .utf8) }
     let (log, origins) = try ScriptImporter.parseWithOrigins(
         source: source, slotValues: slotValues,
         templateLoader: { path, sha256 in
@@ -226,13 +314,13 @@ public func scriptPipelineExecute(
             }
             // Hashed and read from the same bytes: the file may change in
             // between.
-            let template = try Data(contentsOf: templateURL)
+            let template = try readingInput(templateURL.path) { try Data(contentsOf: templateURL) }
             let actual = SidecarStore.sha256Hex(of: template)
             guard actual == sha256 else {
                 throw ScriptPipelineError.templateChanged(
                     path: templateURL.path, expectedSHA256: sha256, actualSHA256: actual)
             }
-            return try RawPartChannel.readAllParts(from: template)
+            return try readingInput(templateURL.path) { try RawPartChannel.readAllParts(from: template) }
         })
     var unknownOperations: [String] = []
     for entry in log.entries {
@@ -247,8 +335,9 @@ public func scriptPipelineExecute(
     // Pin the reference BEFORE any write (see ordering contract above).
     var reference: [String: Data]?
     if let referencePath = verifyAgainst {
-        reference = try RawPartChannel.readAllParts(
-            from: URL(fileURLWithPath: referencePath))
+        reference = try readingInput(referencePath) {
+            try RawPartChannel.readAllParts(from: URL(fileURLWithPath: referencePath))
+        }
     }
 
     var document = WordDocument.emptyAuthoringDocument()
@@ -272,12 +361,14 @@ public func scriptPipelineExecute(
     // Staging lives beside the output so the publish below is a rename, not
     // a cross-device copy. Removed on every path — including the failing
     // verdict, which is the whole point of staging in the first place.
+    // The name does not contain the output's own (#108): that made the
+    // staging name longer than the output's, so an output name the file
+    // system accepts could still fail.
     let stagingURL = outputURL
         .deletingLastPathComponent()
-        .appendingPathComponent(
-            ".\(outputURL.lastPathComponent).mdocx-staging-\(UUID().uuidString)")
+        .appendingPathComponent(".mdocx-staging-\(UUID().uuidString)")
     defer { try? fm.removeItem(at: stagingURL) }
-    try document.writeAuthoringPackage(to: stagingURL)
+    try writingOutput(to: outputURL, path: outputPath) { try document.writeAuthoringPackage(to: stagingURL) }
 
     // The branch is on `overwrite`, NOT on whether the output currently
     // exists. Branching on existence re-opens the gate at write time: if the
@@ -297,10 +388,12 @@ public func scriptPipelineExecute(
         if fm.fileExists(atPath: outputURL.path, isDirectory: &isDirNow), isDirNow.boolValue {
             throw ScriptPipelineError.outputIsDirectory(outputPath)
         }
-        if overwrite, fm.fileExists(atPath: outputURL.path) {
-            try fm.replaceFile(at: outputURL, with: stagingURL)
-        } else {
-            try fm.moveItem(at: stagingURL, to: outputURL)
+        try writingOutput(to: outputURL, path: outputPath) {
+            if overwrite, fm.fileExists(atPath: outputURL.path) {
+                try fm.replaceFile(at: outputURL, with: stagingURL)
+            } else {
+                try fm.moveItem(at: stagingURL, to: outputURL)
+            }
         }
     }
 
