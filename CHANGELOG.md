@@ -35,7 +35,7 @@ All notable changes to ooxml-swift will be documented in this file.
   - 新段落的 `w14:paraId` 由錨點與序號算出，同一份腳本每次相同，且不與任何 part 裡的重複。
   - 空陣列與 `[""]` 同義。只有一個元素且等於原文時，一個位元組都不動。
 - **腳本可以參照範本檔，不內嵌它的內容**（PsychQuant/macdoc#329）— `ScriptExporter.exportTemplateReference(template:templatePath:slots:)` 寫出一行 `// @template <相對路徑> sha256=<雜湊>`，取代所有 `carryPart`。
-  - `scriptPipelineExecute` 以腳本所在的資料夾找範本。檔案不在、雜湊不符（`ScriptPipelineError.templateChanged`）或輸出路徑就是範本（`outputIsTemplate`，`overwrite` 也一樣）時拒絕，不寫出檔案。
+  - `scriptPipelineExecute` 以腳本所在的資料夾找範本，範本要在這個資料夾或它的子資料夾裡；路徑含 `..` 時匯出與執行都拒絕，所以腳本的內容不能讀到、也不能探測別處的檔案。檔案不在、雜湊不符（`ScriptPipelineError.templateChanged`）或輸出路徑就是範本（`outputIsTemplate`，`overwrite` 也一樣）時拒絕，不寫出檔案。
   - 這種腳本不能再有自己的操作或段落。直接呼叫 `ScriptImporter.parse(source:)` 會被拒絕，要改用 `parse(source:slotValues:templateLoader:)`。
   - 另新增 `RawPartChannel.readAllParts(from: Data)`。
 - **DocxForm：回報刪除後失去錨點的註解**（PsychQuant/macdoc#262）— `FormResult.commentsWithoutAnchor` 列出範圍標記與引用都被刪掉的註解 id，`commentsWithoutRange` 列出只剩引用的註解 id，都依第一次出現的順序。註解的內容仍留在 `word/comments.xml`：這個函式庫照舊只改 `word/document.xml`。

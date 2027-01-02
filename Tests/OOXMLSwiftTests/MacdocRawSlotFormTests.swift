@@ -552,6 +552,28 @@ final class MacdocRawSlotFormTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: space.output.path))
     }
 
+    /// The path is the script's text, so it must not reach a file outside the
+    /// script's folder, nor tell whether there is one.
+    func testAScriptCannotNameAFileOutsideItsFolder() throws {
+        let (space, _, script) = try makeWorkspace()
+        let inner = space.dir.appendingPathComponent("inner")
+        try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
+        let moved = inner.appendingPathComponent("form.mdocx.swift")
+        for path in ["../\(Self.templatePath)", "../docs/absent.docx"] {
+            try script.replacingOccurrences(of: "// @template \(Self.templatePath) ", with: "// @template \(path) ")
+                .write(to: moved, atomically: true, encoding: .utf8)
+            XCTAssertThrowsError(try scriptPipelineExecute(scriptPath: moved.path, outputPath: space.output.path)) {
+                guard case TranscodeError.unsupportedSyntax = $0 else { return XCTFail("\($0)") }
+            }
+        }
+        // Two dots inside a name are not a step up.
+        let dotted = space.dir.appendingPathComponent("docs/a..b.docx")
+        try FileManager.default.copyItem(at: space.template, to: dotted)
+        try script.replacingOccurrences(of: "// @template \(Self.templatePath) ", with: "// @template docs/a..b.docx ")
+            .write(to: space.script, atomically: true, encoding: .utf8)
+        _ = try scriptPipelineExecute(scriptPath: space.script.path, outputPath: space.output.path)
+    }
+
     func testTheOutputCannotBeTheTemplate() throws {
         let (space, _, _) = try makeWorkspace()
         let before = try Data(contentsOf: space.template)
@@ -578,6 +600,8 @@ final class MacdocRawSlotFormTests: XCTestCase {
                                ("// @template a.docx sha256=\(digest.dropLast())", "malformed"),
                                ("// @template a.docx sha256=\(digest.dropLast())G", "malformed"),
                                ("// @template /a.docx sha256=\(digest)", "malformed"),
+                               ("// @template ../a.docx sha256=\(digest)", "malformed"),
+                               ("// @template docs/../../a.docx sha256=\(digest)", "malformed"),
                                ("//@template a.docx sha256=\(digest)", "exactly one space"),
                                ("\(line)\n\(op)", "of its own"), ("\(op)\n\(line)", "of its own")] {
             let edited = script.replacingOccurrences(of: line, with: new)
@@ -587,7 +611,7 @@ final class MacdocRawSlotFormTests: XCTestCase {
             XCTAssertTrue(message.contains(mention) && message.contains("line: "), "\(new): \(message)")
         }
         XCTAssertTrue(reason { _ = try ScriptImporter.parse(source: script) }.contains("template file"))
-        for path in ["/a.docx", " a.docx", "a.docx ", "a\nb.docx", ""] {
+        for path in ["/a.docx", " a.docx", "a.docx ", "a\nb.docx", "", "../a.docx", "docs/../a.docx"] {
             XCTAssertTrue(reason {
                 _ = try ScriptExporter.exportTemplateReference(template: Data(contentsOf: space.template), templatePath: path)
             }.contains("template path"), path.debugDescription)

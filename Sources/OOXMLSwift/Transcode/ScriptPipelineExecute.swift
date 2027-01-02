@@ -1,5 +1,8 @@
 import Foundation
 import ZIPFoundation
+#if canImport(System)
+import System
+#endif
 
 /// Result of executing a `.mdocx.swift` rebuild script.
 ///
@@ -173,6 +176,26 @@ private func isSameFile(_ a: URL, _ b: URL) -> Bool {
     return first == second
 }
 
+/// The full path of a script's template, or nil when `path` leads out of the
+/// script's folder. The path comes from the script's text, so it is checked
+/// here as well as by the importer before any file is touched: a script must
+/// not be able to ask about, or read, files elsewhere on the machine.
+private func templatePath(_ path: String, inFolderOf script: URL) -> String? {
+    let folder = script.deletingLastPathComponent()
+    let joined = folder.appendingPathComponent(path).path
+    #if canImport(System)
+    let candidate = FilePath(joined)
+    if candidate.lexicallyNormalized().starts(with: FilePath(folder.path).lexicallyNormalized()) {
+        return candidate.string
+    }
+    return nil
+    #else
+    let base = folder.standardizedFileURL.path
+    let normalized = URL(fileURLWithPath: joined).standardizedFileURL.path
+    return normalized.hasPrefix(base.hasSuffix("/") ? base : base + "/") ? joined : nil
+    #endif
+}
+
 /// Rewrites every run-only op ID in a replay failure message as the script's
 /// own reference for that operation (#261): the `op_id` when the script wrote
 /// one, and the script line either way. Text that names no replayed op is
@@ -244,8 +267,8 @@ func describingScriptOperations(
 ///   not declare throws `ScriptPipelineError.unknownSlotNames`.
 ///
 /// A script that refers to its template (`// @template`, macdoc#329) finds it
-/// relative to the folder the script is in, not the working directory. The
-/// file must have the digest the script records, and `outputPath` must not be
+/// in the folder the script is in or below it, not relative to the working
+/// directory. The file must have the digest the script records, and `outputPath` must not be
 /// that file, whatever `overwrite` says.
 ///
 /// A file-system failure is a `ScriptPipelineError` like every other refusal
@@ -305,7 +328,10 @@ public func scriptPipelineExecute(
     let (log, origins) = try ScriptImporter.parseWithOrigins(
         source: source, slotValues: slotValues,
         templateLoader: { path, sha256 in
-            let templateURL = scriptURL.deletingLastPathComponent().appendingPathComponent(path)
+            guard let found = templatePath(path, inFolderOf: scriptURL) else {
+                throw ScriptPipelineError.fileNotFound(path)
+            }
+            let templateURL = URL(fileURLWithPath: found)
             guard fm.fileExists(atPath: templateURL.path) else {
                 throw ScriptPipelineError.fileNotFound(templateURL.path)
             }

@@ -444,7 +444,8 @@ public enum ScriptExporter {
     ///   - template: the `.docx` file's bytes. The digest and the slots'
     ///     default values both come from them.
     ///   - templatePath: where the template is, relative to the folder the
-    ///     script will be in.
+    ///     script will be in. It must be in that folder or below it: a path
+    ///     with a `..` step is refused.
     public static func exportTemplateReference(template: Data, templatePath: String,
                                                slots: [SlotDesignation] = []) throws -> String {
         let line = ScriptImporter.templateDirectiveLine(
@@ -452,7 +453,7 @@ public enum ScriptExporter {
         guard ScriptImporter.templateDirectiveReadsBack(path: templatePath, line: line) else {
             throw TranscodeError.unsupportedSyntax(
                 line: 1, column: 1,
-                reason: "template path \(quote(templatePath)) cannot be written on a `// @template` line: it must be relative, without line breaks, control characters or surrounding spaces")
+                reason: "template path \(quote(templatePath)) cannot be written on a `// @template` line: it must be relative, without `..`, line breaks, control characters or surrounding spaces")
         }
         var log = OperationLog()
         for operation in RawPartChannel.carriedPartOps(from: try RawPartChannel.readAllParts(from: template)) {
@@ -953,7 +954,7 @@ public enum ScriptImporter {
                     guard let template = template(in: directive.rest) else {
                         throw TranscodeError.unsupportedSyntax(
                             line: lineNo, column: column,
-                            reason: "malformed `// @template` line (expected `// @template <relative path> sha256=<64 lowercase hex digits>`)")
+                            reason: "malformed `// @template` line (expected `// @template <relative path without ..> sha256=<64 lowercase hex digits>`)")
                     }
                     guard let templateLoader else {
                         throw TranscodeError.unsupportedSyntax(
@@ -1507,11 +1508,13 @@ public enum ScriptImporter {
 
     /// The path and digest of a `// @template` line's text after its keyword
     /// (macdoc#329). The path may contain spaces, so the digest is taken from
-    /// the end. An absolute path is refused: a script and its template move
-    /// together.
+    /// the end. An absolute path, and one with a `..` step, is refused: a
+    /// script and its template move together, and a script's text must not be
+    /// able to name a file outside the folder it is in.
     private static func template(in rest: Substring) -> (path: String, sha256: String)? {
         guard let m = match(String(rest), #"^ (\S|\S.*\S) sha256=([0-9a-f]{64})$"#),
-              !m[0].hasPrefix("/") else { return nil }
+              !m[0].hasPrefix("/"),
+              !m[0].split(separator: "/").contains("..") else { return nil }
         return (m[0], m[1])
     }
 
