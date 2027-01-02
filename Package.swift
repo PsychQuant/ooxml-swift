@@ -2,10 +2,12 @@
 import PackageDescription
 
 // CryptoKit is part of macOS. On Linux its API comes from swift-crypto, which
-// only Linux resolves: the dependencies on macOS stay as they are (#289).
+// only Linux resolves: the dependencies on macOS stay as they are (#289). The
+// range is wide because other packages in a consumer's graph need it too; the
+// part used here, SHA-256, is the same in all of them.
 #if os(Linux)
 let linuxPackages: [Package.Dependency] = [
-    .package(url: "https://github.com/apple/swift-crypto.git", from: "3.0.0")
+    .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0"..<"6.0.0")
 ]
 let crypto: [Target.Dependency] = [.product(name: "Crypto", package: "swift-crypto")]
 #else
